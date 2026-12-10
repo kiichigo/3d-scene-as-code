@@ -318,6 +318,10 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 
 # アニメーションGIFプレビュー
 python3 tools/preview_gif.py examples/pendulum.scene
+
+# USD（USDAテキスト）エクスポート。既定の出力先は build/<シーン名>.usda
+python3 tools/export_usd.py examples/stairs.scene
+python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 ```
 
 出力形式（機械可読な行形式）：
@@ -345,6 +349,17 @@ PNG/GIF描画はピクセル単位のZバッファ（面内の深度を補間）
 SVG出力のみ面中心の画家アルゴリズムで、その誤描画がありうる。
 数値出力が正で、プレビューは
 目視確認用。遮蔽が邪魔な部品は `--hide 名前` で除外できる。
+
+USDエクスポートの写像：`/World`（defaultPrim、`metersPerUnit = 1`、
+`upAxis = "Y"`）配下に形状名ごとのグループ（Scope）を置き、部品ごとに
+Xform（`xformOp:transform` に行列）＋子Cube（`size = 1` の単位箱、
+色はプレビューと同じ形状名色）を出す。行列はUSDの行ベクトル規約へ
+転置される。形状名の `.` / `-` はプリム名では `_` に置換され、
+衝突時は `_2` 等が付く（元の形状名は復元できない）。
+`--frames N --dt D` では各部品の変換が timeSamples（timeCode 0..N-1、
+`timeCodesPerSecond = 1/D`）になる。フレーム間で部品数・形状列が
+変わるシーンはエラー。assert失敗時は書き出さない。
+数値出力が正で、USDAはそのビュー（実レンダラでの表示確認は未実施）。
 
 ## エラー例
 

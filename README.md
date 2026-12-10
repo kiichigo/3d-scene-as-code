@@ -42,6 +42,13 @@ python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 
 # アニメーションGIFプレビュー（+ 任意でフレームストリップPNG）
 python3 tools/preview_gif.py examples/pendulum.scene --strip build/pendulum_strip.png
+
+# USD（USDAテキスト）エクスポート。数値出力を写すビューで、正は数値出力
+python3 tools/export_usd.py examples/stairs.scene            # build/stairs.usda
+python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
+
+# USDエクスポートの検証（生成USDAと数値出力の一致。実レンダラ確認ではない）
+python3 tests/test_export_usd.py
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。
@@ -118,6 +125,8 @@ scene {
 - `tools/preview.py` — SVGプレビュー（上面図）
 - `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
+- `tools/export_usd.py` — USD（USDAテキスト）エクスポート
+  （形状名グループ＋部品ごとのXform/Cube、フレーム列はtimeSamples）
 - `build/` — 生成物（キャッシュ含む）
 
 ## 開発の約束

@@ -63,14 +63,8 @@ def run_frames(scene, frames, dt, t0):
 def render_frame(faces, grid, px, width, height):
     # No supersampling here (unlike preview_iso): 96 frames at 2x made
     # rendering ~150x slower for no visible gain in an animation.
-    from PIL import Image, ImageDraw
-    img = Image.new("RGB", (width, height), (24, 26, 30))
-    d = ImageDraw.Draw(img)
-    for line in grid:
-        d.line([px(line[0]), px(line[1])], fill=(44, 47, 54), width=1)
-    for _, poly, rgb in faces:
-        d.polygon([px(p) for p in poly], fill=rgb, outline=(16, 17, 20))
-    return img
+    # Occlusion is per-pixel (z-buffer), shared with preview_iso.
+    return iso.render_raster(faces, grid, px, width, height, ss=1)
 
 
 def main(argv):

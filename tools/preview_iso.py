@@ -5,9 +5,13 @@ Usage: preview_iso.py <scene-file> [-o out.png|out.svg] [--width N]
 
 Each instance is drawn as a unit box transformed by its matrix, so part
 sets built from scaled boxes (chair, desk, ...) read as solid shapes.
-Faces are shaded by orientation and colored by shape name. This is a
-verification view: the numeric instance output remains the source of
-truth.
+Faces are shaded by orientation and colored by shape name. PNG output
+rasterizes with a per-pixel z-buffer (depth interpolated across each
+face), so a large panel cannot paint over small parts in front of it
+just because its face center is nearer; SVG output keeps the simpler
+painter's-algorithm ordering and can still misorder such overlaps.
+This is a verification view: the numeric instance output remains the
+source of truth.
 """
 import colorsys
 import hashlib
@@ -96,7 +100,7 @@ def project(p):
 def collect_faces(instances):
     view = normalize(VIEW)
     light = normalize(LIGHT)
-    faces = []  # (depth, [screen pts], rgb)
+    faces = []  # (center depth, [screen pts], rgb, [vertex depths])
     for name, m in instances:
         corners = [transform(m, c) for c in CORNERS]
         base = shape_color(name)
@@ -115,7 +119,8 @@ def collect_faces(instances):
             rgb = tuple(min(255, int(c * shade)) for c in base)
             center = tuple(sum(p[k] for p in pts) / 4 for k in range(3))
             depth = sum(center[k] * view[k] for k in range(3))
-            faces.append((depth, [project(p) for p in pts], rgb))
+            vdepths = [sum(p[k] * view[k] for k in range(3)) for p in pts]
+            faces.append((depth, [project(p) for p in pts], rgb, vdepths))
     faces.sort(key=lambda f: f[0])  # far first
     return faces
 
@@ -135,7 +140,7 @@ def ground_grid(instances):
 
 
 def layout(faces, grid, width):
-    pts = [p for _, poly, _ in faces for p in poly]
+    pts = [p for _, poly, _, _ in faces for p in poly]
     pts += [p for line in grid for p in line]
     minx = min(p[0] for p in pts)
     maxx = max(p[0] for p in pts)
@@ -160,7 +165,7 @@ def write_svg(path, faces, grid, width):
         (x1, y1), (x2, y2) = px(line[0]), px(line[1])
         out.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
                    f'y2="{y2:.1f}" stroke="#2c2f36" stroke-width="1"/>')
-    for _, poly, rgb in faces:
+    for _, poly, rgb, _ in faces:
         pts = " ".join(f"{px(p)[0]:.1f},{px(p)[1]:.1f}" for p in poly)
         out.append(f'<polygon points="{pts}" '
                    f'fill="rgb{rgb}" stroke="#101114" stroke-width="0.7"/>')
@@ -169,19 +174,84 @@ def write_svg(path, faces, grid, width):
         f.write("\n".join(out))
 
 
-def write_png(path, faces, grid, width):
+def render_raster(faces, grid, px, width, height, ss=1):
+    """Rasterize faces with a per-pixel z-buffer; returns a PIL Image.
+
+    Depth is interpolated barycentrically across each face (larger =
+    nearer the camera), so occlusion is decided per pixel rather than
+    by face-center order. Edges are drawn only where the edge's own
+    depth is not hidden behind the winning face.
+    """
+    import numpy as np
     from PIL import Image, ImageDraw
-    ss = 2  # supersampling for antialiasing
-    height, px = layout(faces, grid, width)
-    img = Image.new("RGB", (width * ss, height * ss), (24, 26, 30))
+    w, h = width * ss, height * ss
+    img = Image.new("RGB", (w, h), (24, 26, 30))
     d = ImageDraw.Draw(img)
     for line in grid:
         d.line([tuple(c * ss for c in px(line[0])),
                 tuple(c * ss for c in px(line[1]))],
                fill=(44, 47, 54), width=ss)
-    for _, poly, rgb in faces:
+    color = np.asarray(img).astype(np.uint8).copy()
+    zbuf = np.full((h, w), -np.inf, dtype=np.float64)
+
+    def raster_tri(pts, depths, rgb):
+        (x0, y0), (x1, y1), (x2, y2) = pts
+        den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+        if abs(den) < 1e-12:
+            return
+        lo_x = max(0, int(math.floor(min(x0, x1, x2))))
+        hi_x = min(w - 1, int(math.ceil(max(x0, x1, x2))))
+        lo_y = max(0, int(math.floor(min(y0, y1, y2))))
+        hi_y = min(h - 1, int(math.ceil(max(y0, y1, y2))))
+        if lo_x > hi_x or lo_y > hi_y:
+            return
+        xs = np.arange(lo_x, hi_x + 1, dtype=np.float64)[None, :]
+        ys = np.arange(lo_y, hi_y + 1, dtype=np.float64)[:, None]
+        a = ((y1 - y2) * (xs - x2) + (x2 - x1) * (ys - y2)) / den
+        b = ((y2 - y0) * (xs - x2) + (x0 - x2) * (ys - y2)) / den
+        c = 1.0 - a - b
+        inside = (a >= -1e-9) & (b >= -1e-9) & (c >= -1e-9)
+        if not inside.any():
+            return
+        depth = a * depths[0] + b * depths[1] + c * depths[2]
+        region = zbuf[lo_y:hi_y + 1, lo_x:hi_x + 1]
+        win = inside & (depth > region)
+        if not win.any():
+            return
+        region[win] = depth[win]
+        color[lo_y:hi_y + 1, lo_x:hi_x + 1][win] = rgb
+
+    screen = []
+    for _, poly, rgb, vdepths in faces:
         pts = [tuple(c * ss for c in px(p)) for p in poly]
-        d.polygon(pts, fill=rgb, outline=(16, 17, 20), width=ss)
+        screen.append((pts, vdepths))
+        raster_tri(pts[0:3], vdepths[0:3], rgb)
+        raster_tri([pts[0], pts[2], pts[3]],
+                   [vdepths[0], vdepths[2], vdepths[3]], rgb)
+
+    edge_rgb = (16, 17, 20)
+    for pts, vdepths in screen:
+        for i in range(4):
+            (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % 4]
+            steps = max(1, int(max(abs(x1 - x0), abs(y1 - y0))) + 1)
+            for s_i in range(steps + 1):
+                t = s_i / steps
+                x = int(round(x0 + (x1 - x0) * t))
+                y = int(round(y0 + (y1 - y0) * t))
+                if not (0 <= x < w and 0 <= y < h):
+                    continue
+                depth = vdepths[i] + (vdepths[(i + 1) % 4]
+                                       - vdepths[i]) * t
+                if depth >= zbuf[y, x] - 1e-6:
+                    color[y:y + ss, x:x + ss] = edge_rgb
+    return Image.fromarray(color, "RGB")
+
+
+def write_png(path, faces, grid, width):
+    from PIL import Image
+    ss = 2  # supersampling for antialiasing
+    height, px = layout(faces, grid, width)
+    img = render_raster(faces, grid, px, width, height, ss=ss)
     img = img.resize((width, height), Image.LANCZOS)
     img.save(path)
 

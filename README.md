@@ -116,7 +116,7 @@ scene {
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
-- `tools/preview_iso.py` — 等角投影の箱プレビュー（PNG/SVG）
+- `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
 - `build/` — 生成物（キャッシュ含む）
 

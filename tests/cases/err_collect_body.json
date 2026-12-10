@@ -1,1 +1,1 @@
-{"error_contains": "collect body must produce an instances value"}
+{"error_contains": "collect body must produce an instances or splats value"}

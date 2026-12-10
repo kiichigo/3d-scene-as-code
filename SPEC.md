@@ -26,7 +26,7 @@ program    := (import | compound)* scene?
 import     := 'import' STRING ';'        // パスはこのファイル基準の相対パス
 compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
 ports      := IDENT ':' type (',' IDENT ':' type)*
-type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
 scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
               // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
 stmt       := 'let' IDENT '=' expr ';'
@@ -35,6 +35,7 @@ stmt       := 'let' IDENT '=' expr ';'
               | 'return' '(' expr (',' expr)* ')' ';'
 scene_stmt := 'let' ... ';'（分解束縛も可）
               | 'instance' STRING? expr ';'
+              | 'splats' expr ';'
               | 'output' expr ';'
               | 'assert' STRING? expr ';'   // 任意のラベル文字列
               | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
@@ -71,8 +72,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   instances を返す if や、else 側への if の入れ子も書ける
   （形状名の振り分け等に使える）。
 - `collect i in range(n) { ... }`：i は f32 で 0 から 1 刻み、
-  i < n の間繰り返す（n も f32）。本体は instances 型の値を返す式
-  （let束縛を前置できる）。結果は全反復分のマージ。
+  i < n の間繰り返す（n も f32）。本体は instances 型か splats 型の値を返す式
+  （let束縛を前置できる）。結果は全反復分のマージで、型は本体の型。
   n が非整数なら切り上げ回数になる（n=2.5 なら i=0,1,2 の3回）。
   n<=0 なら空集合。collect の入れ子も書ける（行×列の配置など）。
 - コンパウンド引数の妥当性（段数>=1 等）を言語側で検証する手段は無い
@@ -89,6 +90,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `vec3` | 3成分ベクトル。成分は `.x` `.y` `.z` |
 | `mat4` | 4x4行列（列優先）。トランスフォーム |
 | `instances` | 形状名＋mat4 の不変リスト（部品集合） |
+| `splats` | 3Dガウシアン（位置・共分散・不透明度・色）の不変リスト |
 
 演算子（これ以外は無い）：
 
@@ -99,6 +101,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 - `mat4`: `*`（合成。`A * B` は B を先に適用してから A）、
   `mat4 * vec3`（点として変換）
 - `instances`: `+`（マージ＝連結）、`mat4 * instances`（全体変換）
+- `splats`: `+`（マージ＝連結）、`mat4 * splats`（全体変換。
+  位置は点として、共分散は Σ' = A Σ A^T で正確に変換される）
 
 定数：`pi`、`tau`（f32）。
 
@@ -144,12 +148,40 @@ assert "top tread surface = total height (from geometry)"
 assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
 ```
 
+### splats の作り方（手続き的ガウシアンスプラッティング）
+
+写真群からの最適化ではなく、シーンプログラムからガウシアン集合を
+生成・合成する。値は instances と同じく不変リストで、コンパウンドが
+値として返せる。
+
+- `splats_one(pos, scale, rot, opacity, color)`：単一ガウシアン。
+  `pos` は中心（vec3）、`scale` は軸ごとの標準偏差σ（vec3、線形値。
+  3DGSのlog scaleではない）、`rot` は向きを与える mat4
+  （上位3x3を L として共分散 Σ = L diag(σ²) L^T。平行移動成分は
+  無視される。回転・基底・せん断いずれでもよい）、`opacity` は
+  0〜1（logitではない）、`color` は線形RGB 0〜1（SH係数ではない）。
+  変換規約の違いは PLY エクスポータが吸収する。
+- `splats_empty()`：空集合。`a + b` / `splats_merge(a, b)`：マージ。
+- `m * a` / `splats_transform(m, a)`：全体変換（共分散も正確に写る）。
+- `splats_count(a)`：要素数。
+- `splats_bounds_min/max(a)`：位置±3σ（共分散対角の平方根×3）の
+  AABB両コーナー。空集合は min=+inf / max=-inf。
+- クォータニオン型は無い。向きの構築は `mat4_rotation_*` /
+  `mat4_basis` で足り、クォータニオンは PLY 書き出し時に
+  共分散の固有分解から導出される。
+- 個数をパラメータの積で導出するときは `round()` を挟むこと
+  （`380.0 * 0.6` は f32 で 228 をわずかに超え、collect が
+  229回回る）。
+
 ### scene 文
 
 - `instance 式;`：mat4 なら単一インスタンス（名前なし）、
   instances なら全要素を形状名付きで出力。
 - `instance "名前" 式;`：mat4 に名前を付けて出力
   （instances 値への命名は禁止。形状名は値が運ぶ）。
+- `splats 式;`：splats 値の全要素を出力（`splat` 行）。
+  instances/mat4 を渡すとエラー（`instance` 文を使うこと。
+  逆も同様）。
 - `output 式;`：f32 / bool / vec3 / mat4 の数値を出力（検証用）。
 - `assert 式;` / `assert "ラベル" 式;`：bool 式。ラベル付きでは
   出力に行番号ではなくラベルが出る（編集で変わらず差分ノイズに
@@ -199,6 +231,15 @@ instances_filter(a, "name") -> instances       // 形状名で絞った部分集
 instances_count_shape(a, "name") -> f32        // 形状名ごとの個数
 instances_bounds_min(a) -> vec3                // AABB最小コーナー
 instances_bounds_max(a) -> vec3                // AABB最大コーナー
+
+splats_empty() -> splats
+splats_one(pos, scale, rot, opacity, color) -> splats
+    // vec3, vec3(σ), mat4(向き), f32(0..1), vec3(線形RGB)
+splats_merge(a, b) -> splats
+splats_transform(m, a) -> splats
+splats_count(a) -> f32
+splats_bounds_min(a) -> vec3                   // 位置±3σのAABB
+splats_bounds_max(a) -> vec3
 ```
 
 回転の向き：右手系（軸の正方向を見て反時計回りが正）。
@@ -255,6 +296,20 @@ compound stairs_switchback(steps1: f32, steps2: f32, total_h: f32,
     -> (parts: instances, top_y: f32, landing_y: f32,
         arrival: vec3, arrival_dir: vec3)
     // 折り返し：第2フライトは隣レーンを -Z 上昇。gap は吹き抜け幅
+
+// lib/splats.scene — 手続き的ガウシアンの部品（決定的分布）
+compound splat_sphere(radius: f32, count: f32, size: f32,
+                      color_bottom: vec3, color_top: vec3,
+                      opacity: f32)
+    -> (parts: splats)
+    // Fibonacci分布の球殻（接平面ディスク）、上下の色勾配。中心は原点
+compound splat_blob(radii: vec3, count: f32, size: f32,
+                    color: vec3, opacity: f32, seed: f32)
+    -> (parts: splats)
+    // 楕円体体積の柔らかい集合（葉・雲）。決定的ハッシュ標本、中心は原点
+compound splat_tree(height: f32, foliage_count: f32, seed: f32)
+    -> (parts: splats, top_y: f32)
+    // 幹＋葉blob3つの様式化した木。基部が原点
 
 // lib/pendulum.scene — 振り子（閉形式）。揺れ面は X-Y、pivot は吊り点。
 // angle = amplitude * cos(sqrt(9.81/length) * t + phase)
@@ -322,12 +377,19 @@ python3 tools/preview_gif.py examples/pendulum.scene
 # USD（USDAテキスト）エクスポート。既定の出力先は build/<シーン名>.usda
 python3 tools/export_usd.py examples/stairs.scene
 python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
+
+# ガウシアンスプラット：プレビュー（楕円投影＋深度ソート＋ブレンド）と
+# 3DGS形式PLYエクスポート（既定 build/<シーン名>.ply、--ascii も可）
+python3 tools/preview_splats.py examples/splats.scene
+python3 tools/export_ply.py examples/splats.scene
 ```
 
 出力形式（機械可読な行形式）：
 
 ```text
 instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>
+splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
+                                // 共分散は対称行列の上三角、opacity/colorは線形値
 output f32 <v>  /  output bool <0|1>  /  output vec3 <x> <y> <z>
 output mat4 <16 floats>
 assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺> is false
@@ -337,6 +399,9 @@ summary instances <n>           // 以下 --summary 指定時のみ
 summary shape <name> <count>    // 形状名ごとの個数（出現順、名前なしは (none)）
 summary bounds_min <x> <y> <z>
 summary bounds_max <x> <y> <z>
+summary splats <n>              // 以下スプラット出力がある場合のみ
+summary splat_bounds_min <x> <y> <z>
+summary splat_bounds_max <x> <y> <z>
 ```
 
 mat4 の16個は列優先（平行移動は13〜15番目、0始まりで12,13,14）。
@@ -361,6 +426,15 @@ Xform（`xformOp:transform` に行列）＋子Cube（`size = 1` の単位箱、
 変わるシーンはエラー。assert失敗時は書き出さない。
 数値出力が正で、USDAはそのビュー（実レンダラでの表示確認は未実施）。
 
+スプラットプレビューは等角投影で共分散を2Dに投影し（Σ2 = J Σ J^T）、
+深度ソートしてアルファブレンドする検証用表示（透視投影なし、
+視点依存のSHなし、3σで打ち切り）。PLYエクスポートは3DGSの保存規約
+（opacityはlogit、scaleはlog σ、色はSHのDC係数
+`(color - 0.5) / 0.28209479`、回転はクォータニオン wxyz、
+プロパティ順は x y z nx ny nz f_dc_* opacity scale_* rot_*）で書く。
+SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビュー
+（実ビューアでの表示確認は未実施）。
+
 ## エラー例
 
 コンパイルエラーは `ファイル:行:列: メッセージ` 形式で出る。例：
@@ -370,6 +444,8 @@ Xform（`xformOp:transform` に行列）＋子Cube（`size = 1` の単位箱、
 - ポート忘れ：コンパウンド結果をそのまま instance に渡すと
   `instance expects a mat4 transform or an instances value, got outputs
   of compound 'place'; select an output port ('.m')` のように候補が出る
+- スプラットの出し間違い：`instance` 文に splats 値を渡すと
+  `instance statement does not emit a splats value; use 'splats <expr>;'`
 - 型不一致：`operator '+' does not apply to f32 and vec3`
   （コンパウンド結果が相手なら `; select an output port ('.parts')`
   の候補提示付き）、

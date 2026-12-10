@@ -1,0 +1,1 @@
+{"args": ["--summary"], "splats": [[1, 2, 3, 0.09, 0, 0, 0.01, 0, 0.04, 0.8, 1, 0.5, 0.25]], "outputs": [{"kind": "f32", "v": 1}, {"kind": "vec3", "v": [0.1, 1.7, 2.4]}, {"kind": "vec3", "v": [1.9, 2.3, 3.6]}], "summary": {"instances": 0, "shapes": {}, "splats": 1, "splat_bounds_min": [0.1, 1.7, 2.4], "splat_bounds_max": [1.9, 2.3, 3.6]}}

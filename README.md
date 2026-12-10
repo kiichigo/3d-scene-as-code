@@ -49,6 +49,12 @@ python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 
 # USDエクスポートの検証（生成USDAと数値出力の一致。実レンダラ確認ではない）
 python3 tests/test_export_usd.py
+
+# 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
+python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
+python3 tools/export_ply.py examples/splats.scene      # build/splats.ply
+python3 tests/test_export_ply.py
+python3 tests/test_preview_splats.py
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。
@@ -77,7 +83,8 @@ scene {
 ```
 
 - 型：`f32`, `bool`, `vec3`, `mat4`（列優先）、`instances`
-  （形状名＋mat4の不変リスト。コンパウンドが部品集合を値として返せる）
+  （形状名＋mat4の不変リスト。コンパウンドが部品集合を値として返せる）、
+  `splats`（3Dガウシアンの不変リスト。手続き的に生成・合成できる）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
   繰り返し配置をマージ、`instances_count(x)` で個数。
@@ -89,7 +96,9 @@ scene {
   rotation_x/y/z/basis/transpose/inverse、transform_point/dir、translation_of、
   sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
   mod/floor/ceil/round、定数 pi/tau、
-  instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max
+  instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max、
+  splats_empty/one/merge/transform/count/bounds_min/bounds_max
+  （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）
 - `assert "ラベル" 式;` と書くと出力に行番号ではなくラベルが出て、
   f32比較の失敗時には両辺の値が表示される
 - `import "相対パス";` で他ファイルのコンパウンドを再利用できる
@@ -100,7 +109,9 @@ scene {
 - 出力は機械可読な行形式（`instance [name] <16 floats>` 等）で、
   数値アサーションで検証できる。フレーム列評価では
   `frame <i> t=<t>` 行が各フレームの前に出る
-- 実例：`examples/pendulum.scene`（振り子列の波。時間入力と
+- 実例：`examples/splats.scene`（色勾配球・木・雲・暖色球の
+  手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
+  `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、
   `examples/landing_stairs.scene`（踊り場付きL字・折り返し階段。
   直線階段コンパウンドの階層合成）、
@@ -118,7 +129,7 @@ scene {
 - `dcc.py` — ドライバ（IR生成→opt→llc→clang、ビルドキャッシュ付き）
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
-  landing_stairs / chair / desk / pendulum）。importして使う
+  landing_stairs / chair / desk / pendulum / splats）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース
@@ -127,6 +138,10 @@ scene {
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
 - `tools/export_usd.py` — USD（USDAテキスト）エクスポート
   （形状名グループ＋部品ごとのXform/Cube、フレーム列はtimeSamples）
+- `tools/preview_splats.py` — ガウシアンの等角投影プレビュー
+  （共分散の楕円投影＋深度ソート＋アルファブレンド）
+- `tools/export_ply.py` — 3DGS形式PLYエクスポート
+  （logit opacity / log scale / SH DC色 / クォータニオン回転）
 - `build/` — 生成物（キャッシュ含む）
 
 ## 開発の約束

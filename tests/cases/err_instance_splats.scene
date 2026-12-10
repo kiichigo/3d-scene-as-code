@@ -1,0 +1,4 @@
+scene {
+  instance splats_one(vec3(0.0), vec3(0.1), mat4_identity(),
+                      0.5, vec3(1.0));
+}

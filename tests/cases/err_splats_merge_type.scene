@@ -1,0 +1,4 @@
+scene {
+  let a = splats_empty() + instances_empty();
+  splats a;
+}

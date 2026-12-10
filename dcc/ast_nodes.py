@@ -67,12 +67,12 @@ class If(Node):
 
 @dataclass
 class Collect(Node):
-    # collect i in range(n) { expr } -- merge instances over iterations.
-    # Pure expression form of a loop, so compounds can build part sets
-    # procedurally without mutation or side effects.
+    # collect i in range(n) { expr } -- merge instances (or splats, v0.10)
+    # over iterations. Pure expression form of a loop, so compounds can
+    # build part sets procedurally without mutation or side effects.
     var: str = ""
     count: object = None
-    body: object = None  # expression; must have type instances
+    body: object = None  # expression; instances or splats
 
 
 @dataclass
@@ -99,6 +99,9 @@ class Return(Node):
 class Instance(Node):
     name: Optional[str] = None  # optional instance name (string literal)
     expr: object = None
+    # 'instance' emits a mat4 / instances value; 'splats' (v0.10) emits
+    # a splats value (Gaussian set). Same node, checker enforces the type.
+    kind: str = "instance"
 
 
 @dataclass
@@ -125,7 +128,7 @@ class For(Node):
 @dataclass
 class Port:
     name: str
-    ty: str  # 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+    ty: str  # 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
     line: int = 0
     col: int = 0
 

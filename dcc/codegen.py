@@ -7,6 +7,8 @@ Representation:
   mat4 -> <16 x float>, column-major (element col*4+row)
   instances -> ptr to an immutable runtime list of (shape name, mat4);
                merge/transform allocate new lists (arena, never freed)
+  splats    -> ptr to an immutable runtime list of Gaussians (position,
+               covariance, opacity, color); same list discipline (v0.10)
   compound outputs -> struct { ... } returned by value
 
 Each compound becomes an internal alwaysinline function; the scene block
@@ -23,6 +25,7 @@ IR_TYPE = {
     "vec3": "<3 x float>",
     "mat4": "<16 x float>",
     "instances": "ptr",
+    "splats": "ptr",
 }
 
 
@@ -132,6 +135,14 @@ class Codegen:
             "declare float @rt_instances_count_shape(ptr, ptr)",
             "declare void @rt_instances_bounds(ptr, ptr, ptr)",
             "declare void @rt_instances_emit(ptr)",
+            "declare ptr @rt_splats_empty()",
+            "declare ptr @rt_splats_one(float, float, float, float, float, "
+            "float, ptr, float, float, float, float)",
+            "declare ptr @rt_splats_merge(ptr, ptr)",
+            "declare ptr @rt_splats_transform(ptr, ptr)",
+            "declare float @rt_splats_count(ptr)",
+            "declare void @rt_splats_bounds(ptr, ptr, ptr)",
+            "declare void @rt_splats_emit(ptr)",
             "",
         ]
         for name, text in self.string_globals:
@@ -194,6 +205,10 @@ class Codegen:
             if isinstance(stmt, A.Let):
                 self.gen_let(fb, stmt, env)
             elif isinstance(stmt, A.Instance):
+                if stmt.kind == "splats":
+                    v = self.gen_expr(fb, stmt.expr, env)
+                    fb.emit(f"call void @rt_splats_emit(ptr {v})")
+                    continue
                 if stmt.expr.ty == "instances":
                     v = self.gen_expr(fb, stmt.expr, env)
                     fb.emit(f"call void @rt_instances_emit(ptr {v})")
@@ -407,7 +422,7 @@ class Codegen:
         return t
 
     def gen_collect(self, fb, expr, env):
-        """collect i in range(n) { body } -> merged instances value.
+        """collect i in range(n) { body } -> merged instances/splats value.
 
         Loop with an accumulator slot holding the instances built so far;
         each iteration merges the body value in. Pure from the language's
@@ -416,7 +431,7 @@ class Codegen:
         count = self.gen_expr(fb, expr.count, env)
         acc_slot = fb.alloca("ptr", "collect_acc")
         empty = fb.fresh("empty")
-        fb.emit(f"{empty} = call ptr @rt_instances_empty()")
+        fb.emit(f"{empty} = call ptr @rt_{expr.ty}_empty()")
         fb.emit(f"store ptr {empty}, ptr {acc_slot}")
         slot = fb.alloca("float", "loopvar")
         fb.emit(f"store float 0.0, ptr {slot}")
@@ -434,7 +449,7 @@ class Codegen:
         acc = fb.fresh("acc")
         fb.emit(f"{acc} = load ptr, ptr {acc_slot}")
         merged = fb.fresh("merged")
-        fb.emit(f"{merged} = call ptr @rt_instances_merge(ptr {acc}, "
+        fb.emit(f"{merged} = call ptr @rt_{expr.ty}_merge(ptr {acc}, "
                 f"ptr {body_val})")
         fb.emit(f"store ptr {merged}, ptr {acc_slot}")
         nxt = fb.fresh("inext")
@@ -465,9 +480,9 @@ class Codegen:
             pred = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}[op]
             return self.binop(fb, f"fcmp {pred}", "float", a, b)
         if op in ("+", "-"):
-            if lt == "instances":  # merge
+            if lt in ("instances", "splats"):  # merge
                 t = fb.fresh("merged")
-                fb.emit(f"{t} = call ptr @rt_instances_merge(ptr {a}, "
+                fb.emit(f"{t} = call ptr @rt_{lt}_merge(ptr {a}, "
                         f"ptr {b})")
                 return t
             ir_op = "fadd" if op == "+" else "fsub"
@@ -483,10 +498,10 @@ class Codegen:
                 return self.mat4_mul(fb, a, b)
             if lt == "mat4" and rt == "vec3":
                 return self.transform(fb, a, b, point=True)
-            if lt == "mat4" and rt == "instances":
+            if lt == "mat4" and rt in ("instances", "splats"):
                 ptr = self.store_mat4(fb, a)
                 t = fb.fresh("xformed")
-                fb.emit(f"{t} = call ptr @rt_instances_transform(ptr {ptr}, "
+                fb.emit(f"{t} = call ptr @rt_{rt}_transform(ptr {ptr}, "
                         f"ptr {b})")
                 return t
         if op == "/":
@@ -727,32 +742,49 @@ class Codegen:
             diff = self.binop(fb, "fsub", "float", args[1], args[0])
             scaled = self.binop(fb, "fmul", "float", diff, args[2])
             return self.binop(fb, "fadd", "float", args[0], scaled)
-        if name == "instances_empty":
-            t = fb.fresh("empty")
-            fb.emit(f"{t} = call ptr @rt_instances_empty()")
+        if name == "splats_one":
+            # (position, scale, rotation mat4, opacity, color); the
+            # runtime forms Sigma = L diag(scale^2) L^T from the
+            # rotation's upper 3x3.
+            pos = [self.extract_n(fb, args[0], i, 3) for i in range(3)]
+            scale = [self.extract_n(fb, args[1], i, 3) for i in range(3)]
+            ptr = self.store_mat4(fb, args[2])
+            color = [self.extract_n(fb, args[4], i, 3) for i in range(3)]
+            t = fb.fresh("splat")
+            fb.emit(f"{t} = call ptr @rt_splats_one("
+                    + ", ".join(f"float {c}" for c in pos + scale)
+                    + f", ptr {ptr}, float {args[3]}, "
+                    + ", ".join(f"float {c}" for c in color) + ")")
             return t
-        if name == "instances_merge":
+        if name in ("instances_empty", "splats_empty"):
+            t = fb.fresh("empty")
+            fb.emit(f"{t} = call ptr @rt_{name}()")
+            return t
+        if name in ("instances_merge", "splats_merge"):
             t = fb.fresh("merged")
-            fb.emit(f"{t} = call ptr @rt_instances_merge(ptr {args[0]}, "
+            fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     f"ptr {args[1]})")
             return t
-        if name == "instances_transform":
+        if name in ("instances_transform", "splats_transform"):
             ptr = self.store_mat4(fb, args[0])
             t = fb.fresh("xformed")
-            fb.emit(f"{t} = call ptr @rt_instances_transform(ptr {ptr}, "
+            fb.emit(f"{t} = call ptr @rt_{name}(ptr {ptr}, "
                     f"ptr {args[1]})")
             return t
-        if name == "instances_count":
+        if name in ("instances_count", "splats_count"):
             t = fb.fresh("count")
-            fb.emit(f"{t} = call float @rt_instances_count(ptr {args[0]})")
+            fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]})")
             return t
-        if name in ("instances_bounds_min", "instances_bounds_max"):
+        if name in ("instances_bounds_min", "instances_bounds_max",
+                    "splats_bounds_min", "splats_bounds_max"):
             # one runtime call fills both corners; take the one asked for
             min_slot = fb.alloca("[3 x float]", "bounds_min")
             max_slot = fb.alloca("[3 x float]", "bounds_max")
-            fb.emit(f"call void @rt_instances_bounds(ptr {args[0]}, "
+            rt = ("rt_instances_bounds" if name.startswith("instances")
+                  else "rt_splats_bounds")
+            fb.emit(f"call void @{rt}(ptr {args[0]}, "
                     f"ptr {min_slot}, ptr {max_slot})")
-            slot = min_slot if name == "instances_bounds_min" else max_slot
+            slot = min_slot if name.endswith("_min") else max_slot
             comps = []
             for i in range(3):
                 p = fb.fresh("p")

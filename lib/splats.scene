@@ -1,0 +1,101 @@
+// Library: procedural Gaussian splat parts (v0.10).
+//
+// Splats are generated, not fitted: deterministic distributions
+// (Fibonacci sphere, hashed volume samples) so the same parameters
+// always produce the same set. Orientation is built with mat4_basis,
+// like segment; no quaternion type is needed for construction.
+
+compound splat_hash01(k: f32, seed: f32) -> (v: f32) {
+  // Deterministic pseudo-random in [0, 1). Not a language builtin
+  // (hash01 is still a candidate); good enough for jittering splats.
+  let x = sin(k * 12.9898 + seed * 78.233) * 43758.5453;
+  return x - floor(x);
+}
+
+// Sphere shell of tangent discs (Fibonacci distribution), color
+// gradient from bottom to top. Center at origin. `count` is a splat
+// count: pass an integral value (collect rounds non-integral counts
+// up, and f32 products like 380*0.6 can land just above an integer --
+// round() derived counts, as splat_tree does).
+compound splat_sphere(radius: f32, count: f32, size: f32,
+                      color_bottom: vec3, color_top: vec3,
+                      opacity: f32)
+    -> (parts: splats) {
+  let golden_angle = 2.39996323;
+  let parts = collect i in range(count) {
+    let y = 1.0 - 2.0 * (i + 0.5) / count;
+    let r = sqrt(max(0.0, 1.0 - y * y));
+    let theta = i * golden_angle;
+    let n = vec3(r * cos(theta), y, r * sin(theta));
+    let helper = if abs(n.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+                 else { vec3(0.0, 1.0, 0.0) };
+    let tangent = normalize(cross(helper, n));
+    let bitangent = cross(n, tangent);
+    let k = (y + 1.0) * 0.5;
+    splats_one(n * radius, vec3(size, size, size * 0.35),
+               mat4_basis(tangent, bitangent, n, vec3(0.0)),
+               opacity, color_bottom * (1.0 - k) + color_top * k)
+  };
+  return parts;
+}
+
+// Volumetric ellipsoid cloud of soft isotropic splats (foliage, cloud,
+// fur-like masses). Center at origin, radii per axis. Deterministic
+// hashed samples; seed varies the arrangement.
+compound splat_blob(radii: vec3, count: f32, size: f32,
+                    color: vec3, opacity: f32, seed: f32)
+    -> (parts: splats) {
+  let parts = collect i in range(count) {
+    let u = splat_hash01(i, seed).v;
+    let v = splat_hash01(i + 1000.0, seed).v;
+    let w = splat_hash01(i + 2000.0, seed).v;
+    let s = splat_hash01(i + 3000.0, seed).v;
+    let theta = tau * u;
+    let y = 2.0 * v - 1.0;
+    let r = sqrt(max(0.0, 1.0 - y * y));
+    let frac = pow(w, 0.333333);
+    let pos = vec3(radii.x * r * cos(theta) * frac,
+                   radii.y * y * frac,
+                   radii.z * r * sin(theta) * frac);
+    let sigma = size * (0.6 + 0.8 * s);
+    let shade = 0.8 + 0.25 * splat_hash01(i + 4000.0, seed).v;
+    let c = vec3(clamp(color.x * shade, 0.0, 1.0),
+                 clamp(color.y * shade, 0.0, 1.0),
+                 clamp(color.z * shade, 0.0, 1.0));
+    splats_one(pos, vec3(sigma, sigma, sigma),
+               mat4_rotation_z(splat_hash01(i + 5000.0, seed).v * tau),
+               opacity, c)
+  };
+  return parts;
+}
+
+// Stylized tree: trunk of vertically elongated splats plus three
+// foliage blobs. Base at origin, total height about `height`.
+compound splat_tree(height: f32, foliage_count: f32, seed: f32)
+    -> (parts: splats, top_y: f32) {
+  let trunk_h = height * 0.45;
+  let trunk_segs = 8.0;
+  let trunk = collect i in range(trunk_segs) {
+    let seg = trunk_h / trunk_segs;
+    splats_one(vec3(0.0, (i + 0.5) * seg, 0.0),
+               vec3(0.055, seg * 0.62, 0.055),
+               mat4_identity(), 0.95, vec3(0.36, 0.24, 0.16))
+  };
+  let blob_r = height * 0.30;
+  let main = splat_blob(vec3(blob_r, blob_r * 0.9, blob_r),
+                        foliage_count, 0.07,
+                        vec3(0.22, 0.48, 0.20), 0.62, seed).parts;
+  let left = splat_blob(vec3(blob_r * 0.7, blob_r * 0.62, blob_r * 0.7),
+                        round(foliage_count * 0.6), 0.065,
+                        vec3(0.30, 0.56, 0.22), 0.62, seed + 1.0).parts;
+  let right = splat_blob(vec3(blob_r * 0.62, blob_r * 0.55, blob_r * 0.62),
+                         round(foliage_count * 0.5), 0.065,
+                         vec3(0.18, 0.42, 0.24), 0.62, seed + 2.0).parts;
+  let foliage =
+    mat4_translation(vec3(0.0, trunk_h + blob_r * 0.75, 0.0)) * main
+    + mat4_translation(vec3(-blob_r * 0.85, trunk_h + blob_r * 0.35, 0.1))
+        * left
+    + mat4_translation(vec3(blob_r * 0.8, trunk_h + blob_r * 1.05, -0.1))
+        * right;
+  return (trunk + foliage, trunk_h + blob_r * 1.65);
+}

@@ -1,11 +1,13 @@
 """Type checker. Annotates every expression node with .ty.
 
-Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
 | ('struct', compound_name).
 The struct type is the multi-output result of a compound call; its fields
 are the compound's output ports. 'instances' is an immutable list of
 (shape name, mat4) pairs passed by value -- compounds return part sets
-instead of emitting instances as a side effect.
+instead of emitting instances as a side effect. 'splats' (v0.10) is the
+same idea for 3D Gaussians: an immutable list of (position, covariance,
+opacity, color), generated procedurally instead of fitted to photos.
 """
 import difflib
 import re
@@ -59,6 +61,21 @@ BUILTINS = {
     # transformed unit boxes. Empty set: min = +inf, max = -inf.
     "instances_bounds_min": [(["instances"], "vec3")],
     "instances_bounds_max": [(["instances"], "vec3")],
+    # Gaussians (v0.10). splats_one(position, scale, rotation, opacity,
+    # color): scale is the per-axis standard deviation (linear, not
+    # log), rotation is a mat4 whose upper 3x3 orients/scales the
+    # covariance (Sigma = L diag(scale^2) L^T; translation ignored),
+    # opacity is 0..1 (not logit), color is linear RGB 0..1 (not SH).
+    # The PLY exporter converts to the 3DGS storage conventions.
+    "splats_empty": [([], "splats")],
+    "splats_one": [(["vec3", "vec3", "mat4", "f32", "vec3"], "splats")],
+    "splats_merge": [(["splats", "splats"], "splats")],
+    "splats_transform": [(["mat4", "splats"], "splats")],
+    "splats_count": [(["splats"], "f32")],
+    # Bounds cover position +- 3 sigma per axis (sqrt of the covariance
+    # diagonal). Empty set: min = +inf, max = -inf, as for instances.
+    "splats_bounds_min": [(["splats"], "vec3")],
+    "splats_bounds_max": [(["splats"], "vec3")],
 }
 
 # These take a shape name, which must be a string literal (a
@@ -246,7 +263,26 @@ class Checker:
                 self._check_let(stmt, env)
             elif isinstance(stmt, A.Instance):
                 ty = self._check_expr(stmt.expr, env)
-                if ty == "instances":
+                if stmt.kind == "splats":
+                    if ty != "splats":
+                        hint = ""
+                        if isinstance(ty, tuple):
+                            ports = ", ".join(
+                                f"'.{p.name}'"
+                                for p in self.compounds[ty[1]].outputs)
+                            hint = f"; select an output port ({ports})"
+                        elif ty in ("mat4", "instances"):
+                            hint = "; use 'instance <expr>;' for those"
+                        raise CompileError(
+                            f"splats statement expects a splats value, "
+                            f"got {type_name(ty)}{hint}",
+                            stmt.expr.line, stmt.expr.col)
+                elif ty == "splats":
+                    raise CompileError(
+                        "instance statement does not emit a splats "
+                        "value; use 'splats <expr>;'",
+                        stmt.expr.line, stmt.expr.col)
+                elif ty == "instances":
                     if stmt.name is not None:
                         raise CompileError(
                             "instance statement with an instances value "
@@ -275,6 +311,12 @@ class Checker:
                         "output does not accept an instances value; use "
                         "'instance <expr>;' to emit it or "
                         "instances_count(<expr>) for its size",
+                        stmt.expr.line, stmt.expr.col)
+                if ty == "splats":
+                    raise CompileError(
+                        "output does not accept a splats value; use "
+                        "'splats <expr>;' to emit it or "
+                        "splats_count(<expr>) for its size",
                         stmt.expr.line, stmt.expr.col)
             elif isinstance(stmt, A.Assert):
                 ty = self._check_expr(stmt.expr, env)
@@ -380,12 +422,12 @@ class Checker:
             inner = dict(env)
             inner[expr.var] = "f32"
             body_ty = self._check_expr(expr.body, inner)
-            if body_ty != "instances":
+            if body_ty not in ("instances", "splats"):
                 raise CompileError(
-                    f"collect body must produce an instances value, got "
-                    f"{type_name(body_ty)}",
+                    f"collect body must produce an instances or splats "
+                    f"value, got {type_name(body_ty)}",
                     expr.body.line, expr.body.col)
-            return "instances"
+            return body_ty
         if isinstance(expr, A.Block):
             inner = dict(env)
             for stmt in expr.stmts:
@@ -496,6 +538,8 @@ class Checker:
                 result = lt
             elif op == "+" and lt == rt == "instances":
                 result = "instances"  # merge (concatenation)
+            elif op == "+" and lt == rt == "splats":
+                result = "splats"  # merge (concatenation)
         elif op == "*":
             if lt == rt == "f32":
                 result = "f32"
@@ -507,6 +551,8 @@ class Checker:
                 result = "vec3"
             elif lt == "mat4" and rt == "instances":
                 result = "instances"  # transform whole set
+            elif lt == "mat4" and rt == "splats":
+                result = "splats"  # transform whole set
         elif op == "/":
             if lt == rt == "f32":
                 result = "f32"

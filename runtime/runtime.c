@@ -31,6 +31,19 @@
  * set has bounds_min = +inf, bounds_max = -inf (the fold identity;
  * an assert against it fails loudly with the value shown).
  *
+ * Splats (v0.10): procedural 3D Gaussians as a value type, parallel to
+ * instances. A splat is (position, covariance, opacity, color); the
+ * covariance (symmetric 3x3, stored xx xy xz yy yz zz) is the internal
+ * and output representation because it transforms exactly under any
+ * affine map (Sigma' = A Sigma A^T), including shear and non-uniform
+ * scale. Scale/rotation (quaternion) are derived views, computed by
+ * the PLY exporter. Emitted line:
+ *   splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
+ * Opacity is linear 0..1 and color linear RGB 0..1 here; the 3DGS
+ * storage conventions (logit opacity, log scale, SH DC color) are
+ * applied only by tools/export_ply.py. Bounds cover position +- 3
+ * sigma per axis (sqrt of the covariance diagonal).
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -247,6 +260,159 @@ void rt_instances_bounds(RtInstances *a, float *mn, float *mx) {
         bounds_grow(a->items[i].m, mn, mx);
 }
 
+
+/* ---- splats values (v0.10): procedural 3D Gaussians ---- */
+
+typedef struct {
+    float pos[3];
+    float cov[6]; /* xx xy xz yy yz zz */
+    float opacity;
+    float color[3];
+} RtSplat;
+
+typedef struct {
+    int count;
+    RtSplat *items;
+} RtSplats;
+
+static RtSplats *splats_alloc(int count) {
+    RtSplats *r = malloc(sizeof(RtSplats));
+    r->count = count;
+    r->items = count ? malloc(sizeof(RtSplat) * (size_t)count) : NULL;
+    return r;
+}
+
+RtSplats *rt_splats_empty(void) { return splats_alloc(0); }
+
+/* Sigma = L diag(scale^2) L^T, L = upper 3x3 of m (column-major:
+ * L[row][col] = m[col*4+row]). The translation part of m is ignored:
+ * position is a separate argument. Any L works (rotation, basis,
+ * shear); a pure rotation gives the usual oriented ellipsoid. */
+RtSplats *rt_splats_one(float px, float py, float pz,
+                        float sx, float sy, float sz,
+                        const float *m, float opacity,
+                        float r, float g, float b) {
+    RtSplats *out = splats_alloc(1);
+    RtSplat *s = &out->items[0];
+    s->pos[0] = px; s->pos[1] = py; s->pos[2] = pz;
+    float var[3] = {sx * sx, sy * sy, sz * sz};
+    /* cov[row][col] = sum_k L[row][k] var[k] L[col][k] */
+    float full[3][3];
+    for (int row = 0; row < 3; row++)
+        for (int col = 0; col < 3; col++) {
+            float acc = 0.0f;
+            for (int k = 0; k < 3; k++)
+                acc += m[k * 4 + row] * var[k] * m[k * 4 + col];
+            full[row][col] = acc;
+        }
+    s->cov[0] = full[0][0]; s->cov[1] = full[0][1]; s->cov[2] = full[0][2];
+    s->cov[3] = full[1][1]; s->cov[4] = full[1][2]; s->cov[5] = full[2][2];
+    s->opacity = opacity;
+    s->color[0] = r; s->color[1] = g; s->color[2] = b;
+    return out;
+}
+
+RtSplats *rt_splats_merge(RtSplats *a, RtSplats *b) {
+    RtSplats *r = splats_alloc(a->count + b->count);
+    if (a->count)
+        memcpy(r->items, a->items, sizeof(RtSplat) * (size_t)a->count);
+    if (b->count)
+        memcpy(r->items + a->count, b->items,
+               sizeof(RtSplat) * (size_t)b->count);
+    return r;
+}
+
+/* Exact affine transform: pos' = M pos, Sigma' = A Sigma A^T with
+ * A the upper 3x3 of M. Opacity and color are carried unchanged. */
+RtSplats *rt_splats_transform(const float *m, RtSplats *a) {
+    RtSplats *r = splats_alloc(a->count);
+    float A[3][3]; /* A[row][col] */
+    for (int row = 0; row < 3; row++)
+        for (int col = 0; col < 3; col++)
+            A[row][col] = m[col * 4 + row];
+    for (int i = 0; i < a->count; i++) {
+        const RtSplat *s = &a->items[i];
+        RtSplat *o = &r->items[i];
+        for (int row = 0; row < 3; row++) {
+            float acc = m[12 + row];
+            for (int col = 0; col < 3; col++)
+                acc += A[row][col] * s->pos[col];
+            o->pos[row] = acc;
+        }
+        float S[3][3] = {{s->cov[0], s->cov[1], s->cov[2]},
+                         {s->cov[1], s->cov[3], s->cov[4]},
+                         {s->cov[2], s->cov[4], s->cov[5]}};
+        float AS[3][3], full[3][3];
+        for (int row = 0; row < 3; row++)
+            for (int col = 0; col < 3; col++) {
+                float acc = 0.0f;
+                for (int k = 0; k < 3; k++)
+                    acc += A[row][k] * S[k][col];
+                AS[row][col] = acc;
+            }
+        for (int row = 0; row < 3; row++)
+            for (int col = 0; col < 3; col++) {
+                float acc = 0.0f;
+                for (int k = 0; k < 3; k++)
+                    acc += AS[row][k] * A[col][k]; /* (A S) A^T */
+                full[row][col] = acc;
+            }
+        o->cov[0] = full[0][0]; o->cov[1] = full[0][1];
+        o->cov[2] = full[0][2]; o->cov[3] = full[1][1];
+        o->cov[4] = full[1][2]; o->cov[5] = full[2][2];
+        o->opacity = s->opacity;
+        o->color[0] = s->color[0]; o->color[1] = s->color[1];
+        o->color[2] = s->color[2];
+    }
+    return r;
+}
+
+float rt_splats_count(RtSplats *a) { return (float)a->count; }
+
+/* Bounds: position +- 3 sigma per axis. Empty set: +inf / -inf. */
+void rt_splats_bounds(RtSplats *a, float *mn, float *mx) {
+    bounds_init(mn, mx);
+    static const int diag[3] = {0, 3, 5};
+    for (int i = 0; i < a->count; i++) {
+        const RtSplat *s = &a->items[i];
+        for (int axis = 0; axis < 3; axis++) {
+            float ext = 3.0f * sqrtf(fmaxf(s->cov[diag[axis]], 0.0f));
+            if (s->pos[axis] - ext < mn[axis]) mn[axis] = s->pos[axis] - ext;
+            if (s->pos[axis] + ext > mx[axis]) mx[axis] = s->pos[axis] + ext;
+        }
+    }
+}
+
+/* Emitted-splat record (for --summary): count + bounds only. */
+static int emitted_splats = 0;
+static float splat_mn[3], splat_mx[3];
+
+void rt_splats_emit(RtSplats *a) {
+    for (int i = 0; i < a->count; i++) {
+        const RtSplat *s = &a->items[i];
+        printf("splat %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g "
+               "%.9g %.9g %.9g %.9g\n",
+               (double)s->pos[0], (double)s->pos[1], (double)s->pos[2],
+               (double)s->cov[0], (double)s->cov[1], (double)s->cov[2],
+               (double)s->cov[3], (double)s->cov[4], (double)s->cov[5],
+               (double)s->opacity,
+               (double)s->color[0], (double)s->color[1],
+               (double)s->color[2]);
+    }
+    if (a->count) {
+        float mn[3], mx[3];
+        rt_splats_bounds(a, mn, mx);
+        if (emitted_splats == 0) {
+            bounds_init(splat_mn, splat_mx);
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            if (mn[axis] < splat_mn[axis]) splat_mn[axis] = mn[axis];
+            if (mx[axis] > splat_mx[axis]) splat_mx[axis] = mx[axis];
+        }
+        emitted_splats += a->count;
+    }
+}
+
 /* ---- --summary ---- */
 
 static void print_summary(void) {
@@ -281,6 +447,15 @@ static void print_summary(void) {
            (double)mn[0], (double)mn[1], (double)mn[2]);
     printf("summary bounds_max %.9g %.9g %.9g\n",
            (double)mx[0], (double)mx[1], (double)mx[2]);
+    if (emitted_splats > 0) {
+        printf("summary splats %d\n", emitted_splats);
+        printf("summary splat_bounds_min %.9g %.9g %.9g\n",
+               (double)splat_mn[0], (double)splat_mn[1],
+               (double)splat_mn[2]);
+        printf("summary splat_bounds_max %.9g %.9g %.9g\n",
+               (double)splat_mx[0], (double)splat_mx[1],
+               (double)splat_mx[2]);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -313,6 +488,7 @@ int main(int argc, char **argv) {
         if (frames > 1)
             printf("frame %ld t=%.9g\n", f, t);
         emitted_count = 0;
+        emitted_splats = 0;
         scene_eval((float)t);
         if (summary)
             print_summary();

@@ -1,0 +1,3 @@
+scene {
+  splats instances_one("leg", mat4_identity());
+}

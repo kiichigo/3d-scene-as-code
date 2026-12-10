@@ -18,8 +18,12 @@ Optional keys:
          substring (labeled assert / failure value display checks);
          instances/outputs expectations still apply
   "summary": {"instances": N, "shapes": {"leg": 4, ...},
-              "bounds_min": [x, y, z], "bounds_max": [x, y, z]}
+              "bounds_min": [x, y, z], "bounds_max": [x, y, z],
+              "splats": M, "splat_bounds_min": [...],
+              "splat_bounds_max": [...]}
       -- for --summary runs: the compact outliner block
+  "splats": [[13 floats], ...]
+      -- expected `splat` lines (pos3, cov6, opacity, color3), v0.10
 
 Also verifies whole-graph optimization: after opt -O2, no call to a
 compound__ function may remain (boundaries erased by inlining).
@@ -50,6 +54,7 @@ def close(a, b):
 
 def parse_output(text):
     instances, outputs, asserts, frames, summaries = [], [], [], [], []
+    splats = []
     summary = None
     for line in text.strip().splitlines():
         parts = line.split()
@@ -61,14 +66,19 @@ def parse_output(text):
                 summaries.append(summary)
             elif parts[1] == "shape":
                 summary["shapes"][parts[2]] = int(parts[3])
-            elif parts[1] in ("bounds_min", "bounds_max"):
+            elif parts[1] in ("bounds_min", "bounds_max",
+                              "splat_bounds_min", "splat_bounds_max"):
                 summary[parts[1]] = [float(x) for x in parts[2:5]]
+            elif parts[1] == "splats":
+                summary["splats"] = int(parts[2])
             else:
                 raise AssertionError(f"unparsed summary line: {line!r}")
         elif parts[0] == "frame":
             frames.append({"index": int(parts[1]),
                            "t": float(parts[2].split("=")[1]),
                            "instances": 0})
+        elif parts[0] == "splat":
+            splats.append([float(x) for x in parts[1:]])
         elif parts[0] == "instance":
             rest = parts[1:]
             name = None
@@ -88,7 +98,7 @@ def parse_output(text):
             asserts.append(line)
         else:
             raise AssertionError(f"unparsed output line: {line!r}")
-    return instances, outputs, asserts, frames, summaries
+    return instances, outputs, asserts, frames, summaries, splats
 
 
 def check_case(name, src, expected, workdir):
@@ -124,7 +134,8 @@ def check_case(name, src, expected, workdir):
                 f"stdout does not contain {sub!r}:\n{r.stdout}"
     else:
         assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
-    instances, outputs, asserts, frames, summaries = parse_output(r.stdout)
+    instances, outputs, asserts, frames, summaries, splats = \
+        parse_output(r.stdout)
     if "assert_fail_contains" not in expected:
         for a in asserts:
             assert a.startswith("assert ok"), f"scene assert failed: {a}"
@@ -138,7 +149,11 @@ def check_case(name, src, expected, workdir):
             f"summary instances {got['instances']} != {exp['instances']}"
         assert got["shapes"] == exp["shapes"], \
             f"summary shapes {got['shapes']} != {exp['shapes']}"
-        for key in ("bounds_min", "bounds_max"):
+        if "splats" in exp:
+            assert got.get("splats") == exp["splats"], \
+                f"summary splats {got.get('splats')} != {exp['splats']}"
+        for key in ("bounds_min", "bounds_max",
+                    "splat_bounds_min", "splat_bounds_max"):
             if key in exp:
                 for g, e in zip(got[key], exp[key]):
                     assert close(g, e), f"summary {key} {got[key]} != {exp[key]}"
@@ -166,6 +181,14 @@ def check_case(name, src, expected, workdir):
             for i, (g, e) in enumerate(zip(got["m"], exp["m"])):
                 assert close(g, e), f"instance matrix[{i}] {g} != {e}"
 
+    exp_splats = expected.get("splats", [])
+    assert len(splats) == len(exp_splats), \
+        f"splat count {len(splats)} != expected {len(exp_splats)}"
+    for got, exp in zip(splats, exp_splats):
+        assert len(got) == 13
+        for i, (g, e) in enumerate(zip(got, exp)):
+            assert close(g, e), f"splat[{i}] {g} != {e}"
+
     exp_out = expected.get("outputs", [])
     assert len(outputs) == len(exp_out), \
         f"output count {len(outputs)} != expected {len(exp_out)}: {outputs}"
@@ -177,8 +200,8 @@ def check_case(name, src, expected, workdir):
         assert len(gv) == len(ev)
         for g, e in zip(gv, ev):
             assert close(g, e), f"output {got['kind']} {g} != {e}"
-    return f"{len(instances)} instance(s), {len(outputs)} output(s), " \
-           f"{len(asserts)} assert(s)"
+    return f"{len(instances)} instance(s), {len(splats)} splat(s), " \
+           f"{len(outputs)} output(s), {len(asserts)} assert(s)"
 
 
 def main():

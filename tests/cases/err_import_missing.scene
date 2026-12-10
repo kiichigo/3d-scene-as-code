@@ -1,0 +1,5 @@
+import "lib/does_not_exist.scene";
+
+scene {
+  output 1.0;
+}

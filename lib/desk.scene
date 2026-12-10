@@ -1,0 +1,18 @@
+// Library: parametric desk (top + 4 legs + drawer) returning an
+// instances value. 6 parts. Origin at floor center under the top.
+compound desk(w: f32, d: f32, h: f32) -> (parts: instances) {
+  let top = instances_one("desk_top",
+    mat4_translation(vec3(0.0, h, 0.0)) * mat4_scale(vec3(w, 0.05, d)));
+  let legs = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { 1.0 } else { -1.0 };
+    let sz = if i < 2.0 { 1.0 } else { -1.0 };
+    instances_one("desk_leg",
+      mat4_translation(vec3(sx * (w * 0.5 - 0.04), h * 0.5,
+                            sz * (d * 0.5 - 0.04)))
+        * mat4_scale(vec3(0.05, h, 0.05)))
+  };
+  let drawer = instances_one("desk_drawer",
+    mat4_translation(vec3(w * 0.28, h - 0.14, 0.0))
+      * mat4_scale(vec3(w * 0.36, 0.18, d * 0.85)));
+  return top + legs + drawer;
+}

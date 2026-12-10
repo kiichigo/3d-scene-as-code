@@ -1,0 +1,370 @@
+# llvm-dcc 言語仕様（著者向け）
+
+シーンプログラムを書くために必要な情報だけをまとめた仕様書。
+開発経緯・設計理由は DESIGN.md / CHANGES.md（著者は読まなくてよい）。
+
+## 概要
+
+- ファイルは `.scene` テキスト。`import` と `compound` 定義の列の後に
+  `scene` ブロックをちょうど1つ置く（ライブラリファイルは scene なし）。
+- **コンパウンド**は型付き入出力ポートを持つ純粋関数。部品集合は
+  副作用で発行せず、`instances` 型の値として返す。
+- **scene** は配線と出力の場：let束縛、`instance` 文（出力）、
+  `output`（数値出力）、`assert`（検証）、`for` ループ。
+- 座標系：Y-up、右手系。単位は任意（実例はメートル想定）。
+  角度はラジアン。部品は「単位箱をトランスフォームでスケールしたもの」
+  として扱う（形状名＋mat4）。**単位箱は中心原点で各軸 -0.5〜0.5**。
+  つまり `mat4_translation(c) * mat4_scale(vec3(w, h, d))` は
+  中心 c・寸法 w×h×d の箱になる。mat4 は列優先。
+- 数値はすべて f32（整数型は無い。個数・段数も f32 で書く：`4.0`）。
+  数値リテラルは `1.0` でも `1` でもよい（値は f32 になる）。
+
+## 構文
+
+```text
+program    := (import | compound)* scene?
+import     := 'import' STRING ';'        // パスはこのファイル基準の相対パス
+compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
+ports      := IDENT ':' type (',' IDENT ':' type)*
+type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
+              // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
+stmt       := 'let' IDENT '=' expr ';'
+              | 'let' '(' IDENT (',' IDENT)* ')' '=' expr ';'   // 分解束縛
+              | 'return' expr ';'
+              | 'return' '(' expr (',' expr)* ')' ';'
+scene_stmt := 'let' ... ';'（分解束縛も可）
+              | 'instance' STRING? expr ';'
+              | 'output' expr ';'
+              | 'assert' STRING? expr ';'   // 任意のラベル文字列
+              | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
+expr       := or_expr
+              // 演算子優先順位: || < && < == != < < <= > >= < + - < * / < 単項 - !
+              // 後置: '.' IDENT（ポート参照・vec3成分）
+primary    := NUMBER | 'true' | 'false'
+              | IDENT ('(' args? ')')?
+              | '(' expr ')'
+              | 'if' expr '{' expr '}' 'else' '{' expr '}'
+              | 'collect' IDENT 'in' 'range' '(' expr ')' '{' block_body '}'
+              | '{' block_body '}'
+              | STRING   // instances_one の形状名としてのみ
+block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし）
+```
+
+コメントは `//` 行コメント。
+
+### 規則
+
+- **シャドウイング禁止**：既存の名前を let / collect / for 変数で
+  再束縛できない（エラー）。別名を付けること。
+- コンパウンド呼び出しは DAG 必須（再帰・相互再帰はエラー）。
+- コンパウンド名は組み込み関数名と衝突できない。
+- import は DAG 必須（循環はチェーン付きエラー）。ダイヤモンド import は
+  1回だけ読み込む。名前空間は全ファイル共通のフラットな1つで、
+  同名コンパウンドが2ファイルにあると両ファイル名付きエラー。
+  import 先ファイルに scene があるとエラー。
+- コンパウンド本体は let と return のみ（instance / output / assert /
+  for は scene 専用）。return は本体の最後に1つ置くのが通常形
+  （出力ポートが複数なら `return (a, b);`、単一なら `return a;`。
+  タプルは出力ポート宣言順の位置対応）。
+- if 式は両枝必須で、両枝の型が一致すること。条件は bool。
+  instances を返す if や、else 側への if の入れ子も書ける
+  （形状名の振り分け等に使える）。
+- `collect i in range(n) { ... }`：i は f32 で 0 から 1 刻み、
+  i < n の間繰り返す（n も f32）。本体は instances 型の値を返す式
+  （let束縛を前置できる）。結果は全反復分のマージ。
+  n が非整数なら切り上げ回数になる（n=2.5 なら i=0,1,2 の3回）。
+  n<=0 なら空集合。collect の入れ子も書ける（行×列の配置など）。
+- コンパウンド引数の妥当性（段数>=1 等）を言語側で検証する手段は無い
+  （assert は scene 専用）。呼び出し側の責任で、必要なら scene 側で
+  assert するか、出力ポートに検証用の値を返して確認する。
+- `for i in range(n) { ... }` は scene 専用文で、本体に scene 文を書く。
+
+### 型と演算
+
+| 型 | 意味 |
+|---|---|
+| `f32` | 浮動小数点数（個数・段数もこれ） |
+| `bool` | `true` / `false` |
+| `vec3` | 3成分ベクトル。成分は `.x` `.y` `.z` |
+| `mat4` | 4x4行列（列優先）。トランスフォーム |
+| `instances` | 形状名＋mat4 の不変リスト（部品集合） |
+
+演算子（これ以外は無い）：
+
+- `f32`: `+ - * /`、比較 `< <= > >= == !=`、単項 `-`
+- `bool`: `&& || == !=`、単項 `!`
+- `vec3`: `+ -`（vec3同士）、`*`（f32とのスカラー倍、順序どちらでも）、
+  `/`（f32で割る）、単項 `-`
+- `mat4`: `*`（合成。`A * B` は B を先に適用してから A）、
+  `mat4 * vec3`（点として変換）
+- `instances`: `+`（マージ＝連結）、`mat4 * instances`（全体変換）
+
+定数：`pi`、`tau`（f32）。
+
+コンパウンド呼び出しは出力ポートの構造体を返す。取り出しは
+`result.port` か分解束縛 `let (a, b) = f(...);`。
+構造体そのものは演算・instance・output の対象にできない
+（ポートを選ぶこと）。
+
+### instances の作り方
+
+- `instances_one("leg", m)`：形状名（文字列リテラルのみ。変数不可。
+  英数字・`_`・`.`・`-` のみ、空白禁止）と mat4 から単一要素の集合。
+  部品の寸法は mat4 のスケールで表す：
+  `mat4_translation(center) * mat4_scale(vec3(w, h, d))` が定型。
+- `instances_empty()`：空集合。
+- `a + b` / `instances_merge(a, b)`：マージ。
+- `m * a` / `instances_transform(m, a)`：全体変換。
+- `instances_count(a)`：要素数（f32）。
+
+### instances への問い合わせ
+
+部品集合を調べるための組み込み。形状名は `instances_one` と同じく
+文字列リテラルのみ（コンパイル時シンボル）。
+
+- `instances_filter(a, "tread")`：形状名が一致する要素だけの部分集合
+  （順序保持）。存在しない名前なら空集合（エラーではない）。
+- `instances_count_shape(a, "tread")`：形状名が一致する要素数（f32）。
+  存在しない名前なら 0。
+- `instances_bounds_min(a)` / `instances_bounds_max(a)`：軸並行
+  バウンディングボックスの最小・最大コーナー（vec3）。各要素の
+  単位箱（-0.5〜0.5）をトランスフォームした8頂点すべてを覆う。
+  空集合では min が (+inf, +inf, +inf)、max が (-inf, -inf, -inf)
+  （畳み込みの単位元。空集合に対する寸法 assert は値付きで失敗する）。
+  全体の寸法は `instances_bounds_max(a) - instances_bounds_min(a)`。
+
+これで、コンパウンドが返した検証用ポート（`top_y` 等）を信じず、
+生成された形状そのものから検証できる：
+
+```text
+let treads = instances_filter(s.parts, "tread");
+assert "top tread surface = total height (from geometry)"
+  abs(instances_bounds_max(treads).y - 2.16) < 0.0001;
+assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
+```
+
+### scene 文
+
+- `instance 式;`：mat4 なら単一インスタンス（名前なし）、
+  instances なら全要素を形状名付きで出力。
+- `instance "名前" 式;`：mat4 に名前を付けて出力
+  （instances 値への命名は禁止。形状名は値が運ぶ）。
+- `output 式;`：f32 / bool / vec3 / mat4 の数値を出力（検証用）。
+- `assert 式;` / `assert "ラベル" 式;`：bool 式。ラベル付きでは
+  出力に行番号ではなくラベルが出る（編集で変わらず差分ノイズに
+  ならない）。式が f32 の比較（`==` `<` 等）の場合、失敗時に
+  両辺の値が表示される。数値の近似比較は許容誤差を明示して書く：
+  `assert "top height" abs(x - expected) < 0.0001;`
+  失敗すると例えば
+  `assert FAIL "top height": 0.034 < 0.0001 is false` と出る
+  （左辺が実際の誤差の大きさ）。
+
+### 時間（アニメーション）
+
+`scene(t: f32) { ... }` と書くと t が評価時刻（秒想定）。
+コンパウンドへは通常の f32 引数として渡す。静的シーン
+（`scene { ... }`）は時刻指定を受けても無視する。
+
+## 組み込み関数
+
+```text
+vec3(x, y, z) -> vec3          vec3(s) -> vec3   // 全成分 s
+dot(a, b) -> f32               cross(a, b) -> vec3
+length(v) -> f32               normalize(v) -> vec3
+
+mat4_identity() -> mat4
+mat4_translation(v: vec3) -> mat4
+mat4_scale(v: vec3) -> mat4
+mat4_rotation_x(angle) / mat4_rotation_y(angle) / mat4_rotation_z(angle) -> mat4
+mat4_basis(x_axis, y_axis, z_axis, origin) -> mat4
+    // 3軸がそのまま列になる。正規化・直交化はしない
+mat4_transpose(m) -> mat4      mat4_inverse(m) -> mat4
+transform_point(m, v) -> vec3  // 平行移動あり
+transform_dir(m, v) -> vec3    // 平行移動なし（方向用）
+translation_of(m) -> vec3      // 平行移動成分
+
+sin cos tan asin acos sqrt abs floor ceil round : (f32) -> f32
+atan2(y, x) pow(a, b) mod(a, b) min(a, b) max(a, b) : (f32, f32) -> f32
+    // mod は剰余（frem）：符号は被除数に従う。mod(-1.0, 2.0) = -1.0。
+    // 非負の剰余が要る場合は入力を非負に保つこと
+clamp(x, lo, hi) lerp(a, b, t) : (f32, f32, f32) -> f32
+
+instances_empty() -> instances
+instances_one("name", m: mat4) -> instances   // 形状名はリテラルのみ
+instances_merge(a, b) -> instances
+instances_transform(m, a) -> instances
+instances_count(a) -> f32
+instances_filter(a, "name") -> instances       // 形状名で絞った部分集合
+instances_count_shape(a, "name") -> f32        // 形状名ごとの個数
+instances_bounds_min(a) -> vec3                // AABB最小コーナー
+instances_bounds_max(a) -> vec3                // AABB最大コーナー
+```
+
+回転の向き：右手系（軸の正方向を見て反時計回りが正）。
+`mat4_rotation_y(tau / 4.0)` は +Z を +X へ回す、など。
+
+## ライブラリ（lib/）
+
+import して使う共通部品。パスは書くファイル基準
+（examples/ からは `import "../lib/chair.scene";`）。
+
+```text
+// lib/segment.scene
+compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
+    -> (m: mat4, len: f32)
+// a から b への箱セグメント。局所+Z が a->b 方向、断面 w（局所X）× d（局所Y）、
+// 長さは extend だけ延長（継ぎ目用）。手すり・棒などに。
+
+// lib/chair.scene — 13部品。原点は座面下の床中心、前面 +Z、背もたれ -Z。
+// seat_h は座面中心の高さ（座面板の厚さ0.04、上面は seat_h+0.02）。
+// 脚・背柱は座面端から0.02内側。付加部品の接合はこの値を基準に
+compound chair(seat_w: f32, seat_d: f32, seat_h: f32, back_h: f32)
+    -> (parts: instances)
+
+// lib/desk.scene — 6部品。原点は天板下の床中心
+compound desk(w: f32, d: f32, h: f32) -> (parts: instances)
+
+// lib/stairs.scene — 直線階段。原点は初段鼻先下の床、+Z へ上昇、幅はX中心。
+// 最上段上面 y = total_h、総踏み面 run = steps * tread_d。部品数 4*steps+6
+compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
+    -> (parts: instances, top_y: f32, run: f32, angle: f32)
+compound stairs_by_height(total_h: f32, target_riser: f32,
+                          width: f32, tread_d: f32)
+    -> (parts: instances, steps: f32, top_y: f32)
+    // 段数を round(total_h / target_riser) で導出
+
+// lib/spiral_stairs.scene — 螺旋階段。中心柱はY軸上、初段は +X 中心。
+// total_angle は steps 区間で累積する総回転角（正=右手系螺旋、負=左回り）。
+// radius は外半径。部品数 4*steps+2
+compound spiral_stairs(steps: f32, total_h: f32, radius: f32,
+                       total_angle: f32, tread_w: f32, tread_d: f32)
+    -> (parts: instances, top_y: f32, angle_step: f32,
+        top_center: vec3, arrival: vec3)
+
+// lib/landing_stairs.scene — 踊り場付き階段。部品数 4*(steps1+steps2)+17。
+// 蹴上げ共有、踊り場高さ landing_y = steps1 * total_h/(steps1+steps2)
+compound stairs_l(steps1: f32, steps2: f32, total_h: f32, width: f32,
+                  tread_d: f32, landing_d: f32)
+    -> (parts: instances, top_y: f32, landing_y: f32,
+        arrival: vec3, arrival_dir: vec3)
+    // L字：第1フライト +Z 上昇、踊り場、第2フライト +X 上昇
+compound stairs_switchback(steps1: f32, steps2: f32, total_h: f32,
+                           width: f32, tread_d: f32, landing_d: f32,
+                           gap: f32)
+    -> (parts: instances, top_y: f32, landing_y: f32,
+        arrival: vec3, arrival_dir: vec3)
+    // 折り返し：第2フライトは隣レーンを -Z 上昇。gap は吹き抜け幅
+
+// lib/pendulum.scene — 振り子（閉形式）。揺れ面は X-Y、pivot は吊り点。
+// angle = amplitude * cos(sqrt(9.81/length) * t + phase)
+compound pendulum(t: f32, length: f32, amplitude: f32, phase: f32,
+                  pivot: vec3)
+    -> (parts: instances, bob: vec3, angle: f32)
+```
+
+## 最小の実例
+
+```text
+import "../lib/chair.scene";
+
+scene {
+  let standard = chair(0.45, 0.45, 0.45, 0.45);
+  let counter  = chair(0.42, 0.42, 0.65, 0.30);
+  instance standard.parts;
+  instance mat4_translation(vec3(1.1, 0.0, 0.0)) * counter.parts;
+  output instances_count(standard.parts);
+  assert "chair part count" instances_count(standard.parts) == 13.0;
+  assert "four legs" instances_count_shape(standard.parts, "leg") == 4.0;
+}
+```
+
+新しい部品コンパウンドの定型：
+
+```text
+compound bench(width: f32, seat_h: f32) -> (parts: instances) {
+  let t = 0.04;
+  let seat = instances_one("bench_seat",
+    mat4_translation(vec3(0.0, seat_h, 0.0))
+      * mat4_scale(vec3(width, t, 0.4)));
+  let legs = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("bench_leg",
+      mat4_translation(vec3(sx * (width * 0.5 - 0.05), seat_h * 0.5, 0.0))
+        * mat4_scale(vec3(0.05, seat_h, 0.35)))
+  };
+  return seat + legs;
+}
+```
+
+## 実行・プレビュー
+
+作業ディレクトリはプロジェクトルート（`dcc.py` のある場所）。
+
+```sh
+# ビルドして実行（数値出力が stdout、ビルド情報は stderr）
+python3 dcc.py run examples/chair.scene
+
+# 要約表示：instance行の全量ではなく、総数・形状名ごとの個数・
+# 全体バウンディングボックスだけを末尾に追加（フレーム列では各フレーム）
+python3 dcc.py run examples/desk_room.scene --summary
+
+# 時間入力のあるシーン
+python3 dcc.py run examples/pendulum.scene --time 1.0
+python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
+
+# 等角投影プレビュー（PNG。形状名で色分け、--hide 名前,名前 で除外）
+python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
+
+# アニメーションGIFプレビュー
+python3 tools/preview_gif.py examples/pendulum.scene
+```
+
+出力形式（機械可読な行形式）：
+
+```text
+instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>
+output f32 <v>  /  output bool <0|1>  /  output vec3 <x> <y> <z>
+output mat4 <16 floats>
+assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺> is false
+assert ok line=N  /  assert FAIL line=N   // ラベル無しの場合
+frame <i> t=<t>                 // フレーム列評価の各フレーム冒頭
+summary instances <n>           // 以下 --summary 指定時のみ
+summary shape <name> <count>    // 形状名ごとの個数（出現順、名前なしは (none)）
+summary bounds_min <x> <y> <z>
+summary bounds_max <x> <y> <z>
+```
+
+mat4 の16個は列優先（平行移動は13〜15番目、0始まりで12,13,14）。
+
+プレビューの注意：等角投影は +X が画面右下、+Z が画面左下、+Y が上
+（正面は +X/+Z 側から見る形）。色は形状名から決まる（既知の名前は
+パレット、それ以外は名前のハッシュ色なので `book_red` が赤とは限らない）。
+描画はインスタンス単位の画家アルゴリズムで、大きな板状部品が
+小さい部品を覆って見えることがある。数値出力が正で、プレビューは
+目視確認用。遮蔽が邪魔な部品は `--hide 名前` で除外できる。
+
+## エラー例
+
+コンパイルエラーは `ファイル:行:列: メッセージ` 形式で出る。例：
+
+- 未知の名前：`unknown name 'ofset' (did you mean 'offset'?)`
+  （近い候補があれば提示される）
+- ポート忘れ：コンパウンド結果をそのまま instance に渡すと
+  `instance expects a mat4 transform or an instances value, got outputs
+  of compound 'place'; select an output port ('.m')` のように候補が出る
+- 型不一致：`operator '+' does not apply to f32 and vec3`
+  （コンパウンド結果が相手なら `; select an output port ('.parts')`
+  の候補提示付き）、
+  `if branches must have the same type: ...`
+- 形状名：`invalid shape name 'my leg': use letters, digits, '_', '.', '-'`
+- シャドウイング：`collect variable 'i' shadows an existing name` 等
+- 循環：コンパウンド呼び出し循環・import循環は経路付きで報告される
+
+## 無いもの（書けないこと）
+
+- 整数型、文字列型（形状名リテラル以外）、配列型
+- ミューテーション（再代入）、while ループ、再帰
+- ジオメトリ（頂点）操作。部品は形状名＋トランスフォームのみ
+- 乱数（決定的評価）
+- else の無い if、早期 return の分岐（return は最後に1つが通常形）

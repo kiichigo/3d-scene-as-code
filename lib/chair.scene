@@ -1,0 +1,56 @@
+// Library: parametric chair (seat + legs + back posts + slats +
+// stretchers) returning an instances value. 13 parts.
+//
+// Local frame: origin at floor center under the seat, front faces +Z,
+// backrest at -Z. All parts are unit boxes scaled by their transform.
+compound chair(seat_w: f32, seat_d: f32, seat_h: f32, back_h: f32)
+    -> (parts: instances) {
+  let t = 0.04;  // member thickness
+
+  let seat = instances_one("seat",
+    mat4_translation(vec3(0.0, seat_h, 0.0))
+      * mat4_scale(vec3(seat_w, t, seat_d)));
+
+  // four legs, one per corner
+  let legs = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { 1.0 } else { -1.0 };
+    let sz = if i < 2.0 { 1.0 } else { -1.0 };
+    instances_one("leg",
+      mat4_translation(vec3(sx * (seat_w * 0.5 - t * 0.5),
+                            seat_h * 0.5,
+                            sz * (seat_d * 0.5 - t * 0.5)))
+        * mat4_scale(vec3(t, seat_h, t)))
+  };
+
+  // back posts rising from the rear corners
+  let posts = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    instances_one("back_post",
+      mat4_translation(vec3(sx * (seat_w * 0.5 - t * 0.5),
+                            seat_h + back_h * 0.5,
+                            -(seat_d * 0.5 - t * 0.5)))
+        * mat4_scale(vec3(t, back_h, t)))
+  };
+
+  // three horizontal back slats between the posts
+  let slats = collect i in range(3.0) {
+    let f = (i + 1.0) / 3.0;
+    instances_one("back_slat",
+      mat4_translation(vec3(0.0,
+                            seat_h + back_h * f,
+                            -(seat_d * 0.5 - t * 0.5)))
+        * mat4_scale(vec3(seat_w - t, t * 1.6, t * 0.6)))
+  };
+
+  // side stretchers + front stretcher
+  let side = instances_one("stretcher",
+    mat4_translation(vec3(seat_w * 0.5 - t * 0.5, seat_h * 0.3, 0.0))
+      * mat4_scale(vec3(t * 0.7, t * 0.7, seat_d - t)));
+  let stretchers = side
+    + mat4_scale(vec3(-1.0, 1.0, 1.0)) * side
+    + instances_one("stretcher",
+        mat4_translation(vec3(0.0, seat_h * 0.3, seat_d * 0.5 - t * 0.5))
+          * mat4_scale(vec3(seat_w - t, t * 0.7, t * 0.7)));
+
+  return seat + legs + posts + slats + stretchers;
+}

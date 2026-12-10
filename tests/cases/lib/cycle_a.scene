@@ -1,0 +1,5 @@
+import "cycle_b.scene";
+
+compound cycle_a(x: f32) -> (v: f32) {
+  return x;
+}

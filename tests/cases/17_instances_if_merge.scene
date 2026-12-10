@@ -1,0 +1,11 @@
+scene {
+  let a = if 1.0 < 2.0 {
+    instances_one("x", mat4_identity())
+  } else {
+    instances_empty()
+  };
+  let b = instances_merge(
+    a, instances_transform(mat4_translation(vec3(5.0, 0.0, 0.0)), a));
+  instance b;
+  output instances_count(b);
+}

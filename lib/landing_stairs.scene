@@ -1,0 +1,131 @@
+// Library: landing staircases composed from the straight-flight
+// stairs compound plus a landing slab and landing guard rails.
+//
+// Local frame (both): first flight ascends toward +Z from the origin,
+// width centered on X, top tread surface at y = total_h. The riser
+// height is shared: riser = total_h / (steps1 + steps2), so the
+// landing sits at landing_y = steps1 * riser. Part count is
+// 4*(steps1+steps2) + 17.
+import "stairs.scene";
+import "segment.scene";
+
+// L-shaped stairs: flight 1 ascends +Z, landing, flight 2 ascends +X.
+// landing_d is the landing depth along Z (typically = width; the guard
+// rail endpoints are computed from the flight-2 rail start, so rail
+// continuity holds even when landing_d != width).
+compound stairs_l(steps1: f32, steps2: f32, total_h: f32, width: f32,
+                  tread_d: f32, landing_d: f32)
+    -> (parts: instances, top_y: f32, landing_y: f32,
+        arrival: vec3, arrival_dir: vec3) {
+  let riser = total_h / (steps1 + steps2);
+  let h1 = steps1 * riser;
+  let h2 = steps2 * riser;
+  let rail_h = 0.85;
+  let f1 = stairs(steps1, h1, width, tread_d);
+  let f2 = stairs(steps2, h2, width, tread_d);
+  let run1 = f1.run;
+  let run2 = f2.run;
+
+  // flight 2: local +Z (ascent) rotated onto +X, origin at the landing
+  // edge (x = width/2) at landing height, centered on the landing.
+  let origin2 = vec3(width * 0.5, h1, run1 + landing_d * 0.5);
+  let flight2 = mat4_translation(origin2) * mat4_rotation_y(pi * 0.5)
+                  * f2.parts;
+
+  // landing slab, top surface at landing height
+  let slab = instances_one("landing",
+    mat4_translation(vec3(0.0, h1 - 0.04, run1 + landing_d * 0.5))
+      * mat4_scale(vec3(width, 0.08, landing_d)));
+
+  // guard rails: outer (-X) edge, far (+Z) edge up to the flight-2
+  // outer rail start, and a short inner-corner link between the two
+  // flights' inner rail ends. The flights' own rails/balusters come
+  // from the stairs compound; only the landing edges are added here.
+  let rail_a = segment(vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h, run1),
+                       vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h,
+                            run1 + landing_d - 0.03),
+                       0.05, 0.05, 0.02);
+  let rail_b = segment(vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h,
+                            run1 + landing_d - 0.03),
+                       vec3(width * 0.5, h1 + rail_h,
+                            run1 + landing_d * 0.5 + width * 0.5 - 0.03),
+                       0.05, 0.05, 0.02);
+  let rail_inner = segment(vec3(width * 0.5 - 0.03, h1 + rail_h, run1),
+                           vec3(width * 0.5, h1 + rail_h,
+                                run1 + landing_d * 0.5 - width * 0.5 + 0.03),
+                           0.05, 0.05, 0.02);
+  let rails = instances_one("handrail", rail_a.m)
+            + instances_one("handrail", rail_b.m)
+            + instances_one("handrail", rail_inner.m);
+  let post = instances_one("baluster",
+    mat4_translation(vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h * 0.5,
+                          run1 + landing_d - 0.03))
+      * mat4_scale(vec3(0.03, rail_h, 0.03)));
+
+  // arrival: center of the top tread of flight 2, facing +X
+  let arrival = vec3(width * 0.5 + run2 - tread_d * 0.5,
+                     total_h - 0.02, run1 + landing_d * 0.5);
+  return (f1.parts + flight2 + slab + rails + post,
+          total_h, h1, arrival, vec3(1.0, 0.0, 0.0));
+}
+
+// Switchback (180 degree) stairs: flight 1 ascends +Z, landing across
+// the full width, flight 2 ascends -Z in the adjacent lane. `gap` is
+// the open well width between the two flights.
+compound stairs_switchback(steps1: f32, steps2: f32, total_h: f32,
+                           width: f32, tread_d: f32, landing_d: f32,
+                           gap: f32)
+    -> (parts: instances, top_y: f32, landing_y: f32,
+        arrival: vec3, arrival_dir: vec3) {
+  let riser = total_h / (steps1 + steps2);
+  let h1 = steps1 * riser;
+  let h2 = steps2 * riser;
+  let rail_h = 0.85;
+  let f1 = stairs(steps1, h1, width, tread_d);
+  let f2 = stairs(steps2, h2, width, tread_d);
+  let run1 = f1.run;
+  let run2 = f2.run;
+  let center2 = width + gap;      // flight-2 lane center (X)
+  let z0 = run1 + landing_d;      // flight-2 first nosing (Z)
+
+  // flight 2: local +Z rotated onto -Z. Its first tread sits above the
+  // landing slab's far strip, exactly as a straight flight's first
+  // tread sits above the floor.
+  let flight2 = mat4_translation(vec3(center2, h1, z0))
+                  * mat4_rotation_y(pi) * f2.parts;
+
+  // landing slab spanning both lanes, top at landing height
+  let slab = instances_one("landing",
+    mat4_translation(vec3(center2 * 0.5, h1 - 0.04,
+                          run1 + landing_d * 0.5))
+      * mat4_scale(vec3(center2 + width, 0.08, landing_d)));
+
+  // guard rails: outer (-X) edge, far (+Z) edge, and the inner link
+  // between the flights' inner rail ends across the well corner.
+  let rail_a = segment(vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h, run1),
+                       vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h,
+                            z0 - 0.03),
+                       0.05, 0.05, 0.02);
+  let rail_b = segment(vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h,
+                            z0 - 0.03),
+                       vec3(center2 + width * 0.5 - 0.03, h1 + rail_h,
+                            z0 - 0.03),
+                       0.05, 0.05, 0.02);
+  let rail_inner = segment(vec3(width * 0.5 - 0.03, h1 + rail_h, run1),
+                           vec3(center2 - width * 0.5 + 0.03,
+                                h1 + rail_h, z0),
+                           0.05, 0.05, 0.02);
+  let rails = instances_one("handrail", rail_a.m)
+            + instances_one("handrail", rail_b.m)
+            + instances_one("handrail", rail_inner.m);
+  let post = instances_one("baluster",
+    mat4_translation(vec3(0.0 - width * 0.5 + 0.03, h1 + rail_h * 0.5,
+                          z0 - 0.03))
+      * mat4_scale(vec3(0.03, rail_h, 0.03)));
+
+  // arrival: center of the top tread of flight 2, facing -Z
+  let arrival = vec3(center2, total_h - 0.02,
+                     z0 - run2 + tread_d * 0.5);
+  return (f1.parts + flight2 + slab + rails + post,
+          total_h, h1, arrival, vec3(0.0, 0.0, 0.0 - 1.0));
+}

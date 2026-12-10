@@ -1,0 +1,49 @@
+// Landing staircase variations (L-shaped and switchback), composed
+// from lib/landing_stairs.scene and placed side by side.
+import "../lib/landing_stairs.scene";
+
+import "../lib/stairs.scene";
+import "../lib/segment.scene";
+
+scene {
+  // variations: L / L asymmetric / switchback / switchback tall
+  let a = stairs_l(6.0, 6.0, 2.16, 1.00, 0.26, 1.00);
+  let b = stairs_l(4.0, 8.0, 2.16, 0.90, 0.25, 1.10);
+  let c = stairs_switchback(6.0, 6.0, 2.16, 1.00, 0.26, 1.00, 0.10);
+  let d = stairs_switchback(9.0, 9.0, 3.06, 1.10, 0.25, 1.10, 0.15);
+
+  // rotated so the first flight ascends toward +X (readable in the
+  // isometric preview) and units sit side by side along Z
+  instance mat4_rotation_y(pi * 0.5) * a.parts;
+  instance mat4_translation(vec3(0.0, 0.0, 4.5))
+             * mat4_rotation_y(pi * 0.5) * b.parts;
+  instance mat4_translation(vec3(0.0, 0.0, 9.0))
+             * mat4_rotation_y(pi * 0.5) * c.parts;
+  instance mat4_translation(vec3(0.0, 0.0, 13.5))
+             * mat4_rotation_y(pi * 0.5) * d.parts;
+
+  // part count = two flights (4n+6 each) + slab + 3 landing rails
+  //              + 1 landing post = 4*(steps1+steps2) + 17
+  output instances_count(a.parts);
+  output instances_count(b.parts);
+  output instances_count(c.parts);
+  output instances_count(d.parts);
+  assert instances_count(a.parts) == 4.0 * 12.0 + 17.0;
+  assert instances_count(b.parts) == 4.0 * 12.0 + 17.0;
+  assert instances_count(c.parts) == 4.0 * 12.0 + 17.0;
+  assert instances_count(d.parts) == 4.0 * 18.0 + 17.0;
+
+  // top tread reaches total height; landing sits at steps1 * riser
+  assert a.top_y == 2.16;
+  assert d.top_y == 3.06;
+  assert a.landing_y == 1.08;
+  assert b.landing_y == 0.72;
+  assert c.landing_y == 1.08;
+  output a.landing_y;
+  output b.arrival;
+  output c.arrival;
+  output c.arrival_dir;
+  // L arrival faces +X, switchback arrival faces -Z
+  assert a.arrival_dir.x == 1.0;
+  assert c.arrival_dir.z == 0.0 - 1.0;
+}

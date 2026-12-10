@@ -1,0 +1,4 @@
+// Shared test library part.
+compound unit_box(s: f32) -> (parts: instances) {
+  return instances_one("unit", mat4_scale(vec3(s, s, s)));
+}

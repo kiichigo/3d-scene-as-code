@@ -1,0 +1,61 @@
+// Parametric straight staircases: step-count / height variations of
+// the lib/stairs.scene compound, placed side by side. The compound
+// itself (treads, risers, stringers, handrails, balusters) lives in
+// the library; this file is only composition + verification.
+import "../lib/stairs.scene";
+
+// Derive the step count from a target riser height instead of giving it
+// directly: steps = round(total_h / target_riser).
+
+scene {
+  // variations: step count / height / derived step count
+  let a = stairs(5.0, 0.90, 0.90, 0.25);    // short flight
+  let b = stairs(12.0, 2.16, 1.00, 0.26);   // one storey, riser 0.18
+  let c = stairs(18.0, 3.06, 1.10, 0.25);   // taller, riser 0.17
+  let d = stairs_by_height(1.44, 0.18, 0.90, 0.25);  // -> 8 steps
+
+  // rotated so flights ascend toward +X and sit side by side along Z
+  instance mat4_rotation_y(pi * 0.5) * a.parts;
+  instance mat4_translation(vec3(0.0, 0.0, 2.2))
+             * mat4_rotation_y(pi * 0.5) * b.parts;
+  instance mat4_translation(vec3(0.0, 0.0, 4.4))
+             * mat4_rotation_y(pi * 0.5) * c.parts;
+  instance mat4_translation(vec3(0.0, 0.0, 6.6))
+             * mat4_rotation_y(pi * 0.5) * d.parts;
+
+  // part count = treads + risers + 2 stringers + 2 rails
+  //              + 2*(steps+1) balusters = 4*steps + 6
+  output instances_count(a.parts);
+  output instances_count(b.parts);
+  output instances_count(c.parts);
+  output d.steps;
+  assert instances_count(a.parts) == 4.0 * 5.0 + 6.0;
+  assert instances_count(b.parts) == 4.0 * 12.0 + 6.0;
+  assert instances_count(c.parts) == 4.0 * 18.0 + 6.0;
+  assert d.steps == 8.0;
+  assert instances_count(d.parts) == 4.0 * 8.0 + 6.0;
+
+  // top tread surface reaches exactly the requested total height
+  assert a.top_y == 0.90;
+  assert b.top_y == 2.16;
+  assert c.top_y == 3.06;
+  assert d.top_y == 1.44;
+  output b.angle;
+  output b.run;
+
+  // Independent verification from the generated geometry (queries over
+  // the instances value, in the compound's local frame): the top tread
+  // surface height comes from tread bounds, not from the top_y port,
+  // so a compound that lies about top_y would be caught here.
+  let b_treads = instances_filter(b.parts, "tread");
+  assert "b: tread count" instances_count(b_treads) == 12.0;
+  assert "b: baluster count"
+    instances_count_shape(b.parts, "baluster") == 26.0;
+  assert "b: top tread surface = total height (from geometry)"
+    abs(instances_bounds_max(b_treads).y - 2.16) < 0.0001;
+  output instances_bounds_max(b_treads).y;
+  // overall size from bounds (width x height incl. handrail x run
+  // incl. stringer overhang; bounds_min.y < 0 shows the stringer
+  // lower end protruding below floor level)
+  output instances_bounds_max(b.parts) - instances_bounds_min(b.parts);
+}

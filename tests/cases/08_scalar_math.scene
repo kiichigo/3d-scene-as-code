@@ -1,0 +1,14 @@
+
+scene {
+  output sin(0.0);
+  output cos(0.0);
+  output sqrt(16.0);
+  output abs(0.0 - 3.0);
+  output min(2.0, 5.0);
+  output max(2.0, 5.0);
+  output clamp(10.0, 0.0, 1.0);
+  output lerp(0.0, 10.0, 0.25);
+  output 1.0 + 2.0 * 3.0;
+  output (1.0 + 2.0) * 3.0;
+  output 10.0 / 4.0;
+}

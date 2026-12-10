@@ -1,0 +1,12 @@
+compound pair(dx: f32) -> (parts: instances) {
+  return instances_one("a", mat4_translation(vec3(0.0, 0.0, 0.0)))
+       + instances_one("b", mat4_translation(vec3(dx, 0.0, 0.0))
+                              * mat4_scale(vec3(2.0, 1.0, 1.0)));
+}
+scene {
+  let p = pair(3.0);
+  instance p.parts;
+  instance mat4_translation(vec3(0.0, 2.0, 0.0)) * p.parts;
+  output instances_count(p.parts);
+  assert instances_count(instances_empty()) == 0.0;
+}

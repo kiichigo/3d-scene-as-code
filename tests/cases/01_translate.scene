@@ -1,0 +1,11 @@
+
+compound place(base: mat4, offset: vec3) -> (m: mat4) {
+  return base * mat4_translation(offset);
+}
+scene {
+  let root = place(mat4_identity(), vec3(1.0, 2.0, 3.0));
+  let child = place(root.m, vec3(0.0, 0.5, 0.0));
+  instance "root" root.m;
+  instance "child" child.m;
+  output translation_of(child.m);
+}

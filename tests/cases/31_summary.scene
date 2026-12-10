@@ -1,0 +1,8 @@
+// --summary: compact outliner view of the emitted instances
+// (total, per-shape counts, overall bounds).
+scene {
+  instance instances_one("box", mat4_translation(vec3(1.0, 0.0, 0.0))
+                              * mat4_scale(vec3(2.0, 2.0, 2.0)))
+         + instances_one("pin", mat4_translation(vec3(0.0, 3.0, 0.0)));
+  instance mat4_identity();
+}

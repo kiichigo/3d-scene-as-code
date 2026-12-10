@@ -1,0 +1,50 @@
+// Parametric chair variations, composed from lib/chair.scene:
+// standard / counter / wide-low / child / rotated / armchair, side by side.
+import "../lib/chair.scene";
+
+// Armrests for a chair of the given seat size: a horizontal pad on each
+// side of the seat plus a front support down to seat level.
+// Same local frame as lib/chair.scene (origin at floor center under seat).
+compound armrests(seat_w: f32, seat_d: f32, seat_h: f32)
+    -> (parts: instances) {
+  let arm_y = seat_h + 0.22;
+  let sides = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    let ax = sx * (seat_w * 0.5 + 0.025);
+    instances_one("armrest",
+      mat4_translation(vec3(ax, arm_y, 0.0))
+        * mat4_scale(vec3(0.06, 0.04, seat_d)))
+    + instances_one("armrest_support",
+        mat4_translation(vec3(ax, (seat_h + arm_y) * 0.5,
+                              seat_d * 0.5 - 0.04))
+          * mat4_scale(vec3(0.05, arm_y - seat_h, 0.05)))
+  };
+  return sides;
+}
+
+scene {
+  // parameter variations: standard / counter / wide-low / child / rotated
+  let standard = chair(0.45, 0.45, 0.45, 0.45);
+  let counter  = chair(0.42, 0.42, 0.65, 0.30);
+  let wide     = chair(0.70, 0.55, 0.38, 0.55);
+  let child    = chair(0.32, 0.32, 0.28, 0.30);
+  // wide armchair: wider seat than standard, plus armrests (4 extra parts)
+  let armchair = chair(0.62, 0.50, 0.42, 0.50);
+  let arms     = armrests(0.62, 0.50, 0.42);
+
+  instance standard.parts;
+  instance mat4_translation(vec3(1.1, 0.0, 0.0)) * counter.parts;
+  instance mat4_translation(vec3(2.3, 0.0, 0.0)) * wide.parts;
+  instance mat4_translation(vec3(3.4, 0.0, 0.0)) * child.parts;
+  instance mat4_translation(vec3(4.4, 0.0, 0.0))
+             * mat4_rotation_y(-0.6) * standard.parts;
+  instance mat4_translation(vec3(5.6, 0.0, 0.0))
+             * (armchair.parts + arms.parts);
+
+  // seat + 4 legs + 2 posts + 3 slats + 3 stretchers = 13 parts per chair
+  output instances_count(standard.parts);
+  assert instances_count(standard.parts) == 13.0;
+  // armchair: 13 chair parts + 2 armrests + 2 supports = 17
+  output instances_count(armchair.parts + arms.parts);
+  assert instances_count(armchair.parts + arms.parts) == 17.0;
+}

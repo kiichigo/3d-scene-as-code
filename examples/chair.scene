@@ -1,0 +1,22 @@
+// Parametric chair variations, composed from lib/chair.scene:
+// standard / counter / wide-low / child / rotated, side by side.
+import "../lib/chair.scene";
+
+scene {
+  // parameter variations: standard / counter / wide-low / child / rotated
+  let standard = chair(0.45, 0.45, 0.45, 0.45);
+  let counter  = chair(0.42, 0.42, 0.65, 0.30);
+  let wide     = chair(0.70, 0.55, 0.38, 0.55);
+  let child    = chair(0.32, 0.32, 0.28, 0.30);
+
+  instance standard.parts;
+  instance mat4_translation(vec3(1.1, 0.0, 0.0)) * counter.parts;
+  instance mat4_translation(vec3(2.3, 0.0, 0.0)) * wide.parts;
+  instance mat4_translation(vec3(3.4, 0.0, 0.0)) * child.parts;
+  instance mat4_translation(vec3(4.4, 0.0, 0.0))
+             * mat4_rotation_y(-0.6) * standard.parts;
+
+  // seat + 4 legs + 2 posts + 3 slats + 3 stretchers = 13 parts per chair
+  output instances_count(standard.parts);
+  assert instances_count(standard.parts) == 13.0;
+}

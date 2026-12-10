@@ -1,0 +1,3 @@
+scene {
+  output instances_bounds_max(1.0);
+}

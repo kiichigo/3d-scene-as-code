@@ -1,0 +1,4 @@
+scene {
+  let parts = instances_empty();
+  output instances_count(instances_filter(parts, "my leg"));
+}

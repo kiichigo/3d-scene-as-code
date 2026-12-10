@@ -1,0 +1,8 @@
+
+scene {
+  for i in range(3.0) {
+    let m = mat4_translation(vec3(i * 2.0, i, 0.0));
+    instance m;
+  }
+  output 99.0;
+}

@@ -1,0 +1,14 @@
+compound part(s: f32) -> (parts: instances) {
+  return instances_one("p", mat4_scale(vec3(s, s, s)))
+       + instances_one("q", mat4_translation(vec3(1.0, 0.0, 0.0)));
+}
+compound group(n: f32) -> (parts: instances) {
+  return collect i in range(n) {
+    mat4_translation(vec3(0.0, i * 10.0, 0.0)) * part(2.0).parts
+  };
+}
+scene {
+  let g = group(2.0);
+  instance g.parts;
+  output instances_count(g.parts);
+}

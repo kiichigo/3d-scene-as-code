@@ -1,0 +1,7 @@
+compound thing(x: f32) -> (v: f32) {
+  return x;
+}
+
+scene {
+  output thing(1.0);
+}

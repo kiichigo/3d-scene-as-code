@@ -1,0 +1,23 @@
+// Library: box segment between two points.
+//
+// segment(a, b, w, d, extend) -> (m, len): a box from a to b, local
+// +Z along a->b, cross-section w (local X) by d (local Y), length
+// extended by `extend` (for joints). The orientation basis is built
+// explicitly: z along the segment, x horizontal-ish perpendicular,
+// y = z cross x. Used for handrails, stringers, pendulum rods, ...
+compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
+    -> (m: mat4, len: f32) {
+  // Box from a to b: local +Z along a->b, cross-section w (local X)
+  // by d (local Y). The basis is built explicitly: z along the segment,
+  // x horizontal-ish perpendicular, y = z cross x.
+  let dir = b - a;
+  let len = length(dir);
+  let z = dir / len;
+  let helper = if abs(z.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let x = normalize(cross(helper, z));
+  let y = cross(z, x);
+  let mid = (a + b) * 0.5;
+  return (mat4_basis(x, y, z, mid)
+            * mat4_scale(vec3(w, d, len + extend)), len);
+}

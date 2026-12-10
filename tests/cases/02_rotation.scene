@@ -1,0 +1,8 @@
+
+scene {
+  let m = mat4_rotation_z(1.5707963);
+  instance m;
+  output transform_point(m, vec3(1.0, 0.0, 0.0));
+  output transform_dir(m, vec3(0.0, 1.0, 0.0));
+  output m * vec3(2.0, 0.0, 0.0);
+}

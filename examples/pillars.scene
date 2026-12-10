@@ -1,0 +1,30 @@
+// Procedural scene: a ring of pillars with alternating heights,
+// plus a rotating arm hierarchy.
+compound pillar(base: mat4, height: f32) -> (m: mat4) {
+  let scaled = mat4_scale(vec3(0.3, height, 0.3));
+  let lifted = mat4_translation(vec3(0.0, height * 0.5, 0.0));
+  return base * lifted * scaled;
+}
+
+scene {
+  let n = 12.0;
+  for i in range(n) {
+    let angle = i / n * tau;
+    let x = cos(angle) * 5.0;
+    let z = sin(angle) * 5.0;
+    let h = if mod(i, 2.0) == 0.0 { 2.0 } else { 3.5 };
+    let base = mat4_translation(vec3(x, 0.0, z)) * mat4_rotation_y(-angle);
+    let (m) = pillar(base, h);
+    instance m;
+  }
+  // arm hierarchy: shoulder -> elbow -> hand
+  let shoulder = mat4_translation(vec3(0.0, 1.5, 0.0)) * mat4_rotation_z(pi * 0.25);
+  let elbow = shoulder * mat4_translation(vec3(1.0, 0.0, 0.0))
+                       * mat4_rotation_z(-pi * 0.5);
+  let hand = elbow * mat4_translation(vec3(0.8, 0.0, 0.0));
+  instance "shoulder" shoulder;
+  instance "elbow" elbow;
+  instance "hand" hand;
+  output translation_of(hand);
+  assert length(translation_of(hand)) > 0.0;
+}

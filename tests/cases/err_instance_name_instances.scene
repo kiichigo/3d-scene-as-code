@@ -1,0 +1,3 @@
+scene {
+  instance "x" instances_one("a", mat4_identity());
+}

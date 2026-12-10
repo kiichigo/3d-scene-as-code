@@ -1,0 +1,7 @@
+
+compound bad(x: f32) -> (a: f32, b: f32) {
+  return x;
+}
+scene {
+  output 0.0;
+}

@@ -1,0 +1,381 @@
+"""Recursive-descent parser.
+
+Grammar (v0.6):
+
+  program    := (import | compound)* scene?
+  import     := 'import' STRING ';'   (path relative to this file)
+  compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
+  ports      := IDENT ':' type (',' IDENT ':' type)*
+  type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+  scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
+                -- the optional parameter is the evaluation time, an
+                   explicit input (static scenes omit it)
+  stmt       := 'let' IDENT '=' expr ';'
+              | 'return' expr ';'
+              | 'return' '(' expr (',' expr)* ')' ';'
+  scene_stmt := 'let' IDENT '=' expr ';'
+              | 'instance' STRING? expr ';'
+              | 'output' expr ';'
+              | 'assert' STRING? expr ';'   (optional label)
+              | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
+  expr       := or_expr
+  or_expr    := and_expr ('||' and_expr)*
+  and_expr   := eq_expr ('&&' eq_expr)*
+  eq_expr    := cmp_expr (('=='|'!=') cmp_expr)*
+  cmp_expr   := add_expr (('<'|'<='|'>'|'>=') add_expr)*
+  add_expr   := mul_expr (('+'|'-') mul_expr)*
+  mul_expr   := unary (('*'|'/') unary)*
+  unary      := ('-'|'!') unary | postfix
+  postfix    := primary ('.' IDENT)*
+  primary    := NUMBER | 'true' | 'false'
+              | IDENT ('(' args? ')')?
+              | '(' expr ')'
+              | 'if' expr '{' expr '}' 'else' '{' expr '}'
+              | 'collect' IDENT 'in' 'range' '(' expr ')' '{' block_body '}'
+              | '{' block_body '}'
+              | STRING   (only as shape name in instances_one("leg", m))
+  block_body := ('let' ... ';')* expr
+"""
+from .lexer import CompileError, KEYWORDS
+from . import ast_nodes as A
+
+TYPES = {"f32", "bool", "vec3", "mat4", "instances"}
+
+
+class Parser:
+    def __init__(self, toks):
+        self.toks = toks
+        self.i = 0
+
+    def peek(self):
+        return self.toks[self.i]
+
+    def next(self):
+        t = self.toks[self.i]
+        self.i += 1
+        return t
+
+    def error(self, msg, tok=None):
+        t = tok or self.peek()
+        raise CompileError(msg, t.line, t.col)
+
+    def expect_sym(self, sym):
+        t = self.next()
+        if t.kind != "sym" or t.text != sym:
+            self.error(f"expected '{sym}', got '{t.text or 'end of file'}'", t)
+        return t
+
+    def accept_sym(self, sym):
+        t = self.peek()
+        if t.kind == "sym" and t.text == sym:
+            self.i += 1
+            return True
+        return False
+
+    def expect_keyword(self, kw):
+        t = self.next()
+        if t.kind != "ident" or t.text != kw:
+            self.error(f"expected '{kw}', got '{t.text or 'end of file'}'", t)
+        return t
+
+    def expect_ident(self, what="identifier"):
+        t = self.next()
+        if t.kind != "ident" or t.text in KEYWORDS:
+            self.error(f"expected {what}, got '{t.text or 'end of file'}'", t)
+        return t
+
+    # ---- top level ----
+    def parse_program(self):
+        compounds = []
+        imports = []
+        while self.peek().kind == "ident" and self.peek().text in (
+                "compound", "import"):
+            if self.peek().text == "import":
+                imports.append(self.parse_import())
+            else:
+                compounds.append(self.parse_compound())
+        scene = None
+        scene_params = []
+        if self.peek().kind == "ident" and self.peek().text == "scene":
+            scene, scene_params = self.parse_scene()
+        t = self.peek()
+        if t.kind != "eof":
+            self.error(
+                f"unexpected '{t.text}' "
+                + ("after scene block" if scene is not None
+                   else "at top level (expected 'import', 'compound' "
+                        "or 'scene')"), t)
+        return A.Program(compounds, scene, imports, scene_params)
+
+    def parse_import(self):
+        kw = self.expect_keyword("import")
+        t = self.next()
+        if t.kind != "string":
+            self.error(
+                "expected a path string after 'import', e.g. "
+                f'import "lib/parts.scene"; got \'{t.text}\'', t)
+        self.expect_sym(";")
+        return A.Import(t.text, kw.line, kw.col)
+
+    def parse_ports(self):
+        ports = []
+        if self.peek().kind == "sym" and self.peek().text == ")":
+            return ports
+        while True:
+            name = self.expect_ident("port name")
+            self.expect_sym(":")
+            tt = self.next()
+            if tt.kind != "ident" or tt.text not in TYPES:
+                self.error(
+                    f"expected a type (f32, bool, vec3, mat4, instances), "
+                    f"got '{tt.text}'", tt)
+            ports.append(A.Port(name.text, tt.text, name.line, name.col))
+            if not self.accept_sym(","):
+                break
+        return ports
+
+    def parse_compound(self):
+        kw = self.expect_keyword("compound")
+        name = self.expect_ident("compound name")
+        self.expect_sym("(")
+        inputs = self.parse_ports()
+        self.expect_sym(")")
+        self.expect_sym("->")
+        self.expect_sym("(")
+        outputs = self.parse_ports()
+        self.expect_sym(")")
+        self.expect_sym("{")
+        body = []
+        while not (self.peek().kind == "sym" and self.peek().text == "}"):
+            body.append(self.parse_compound_stmt())
+        self.expect_sym("}")
+        return A.Compound(name.text, inputs, outputs, body, kw.line, kw.col)
+
+    def parse_compound_stmt(self):
+        t = self.peek()
+        if t.kind == "ident" and t.text == "let":
+            return self.parse_let()
+        if t.kind == "ident" and t.text == "return":
+            return self.parse_return()
+        self.error(
+            f"expected 'let' or 'return' in compound body, got '{t.text}'", t)
+
+    def parse_let(self):
+        kw = self.expect_keyword("let")
+        destructure = self.accept_sym("(")
+        names = [self.expect_ident("variable name").text]
+        if destructure:
+            while self.accept_sym(","):
+                names.append(self.expect_ident("variable name").text)
+            self.expect_sym(")")
+        self.expect_sym("=")
+        expr = self.parse_expr()
+        self.expect_sym(";")
+        return A.Let(kw.line, kw.col, None, names, expr, destructure)
+
+    def parse_return(self):
+        kw = self.expect_keyword("return")
+        # tuple form: '(' expr ',' ... ')' ';'  -- distinguish from parenthesized
+        # expr by lookahead for a comma at depth 1 before the matching ')'.
+        if self.peek().kind == "sym" and self.peek().text == "(":
+            depth = 0
+            j = self.i
+            is_tuple = False
+            while j < len(self.toks):
+                tk = self.toks[j]
+                if tk.kind == "sym" and tk.text == "(":
+                    depth += 1
+                elif tk.kind == "sym" and tk.text == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif tk.kind == "sym" and tk.text == "," and depth == 1:
+                    is_tuple = True
+                    break
+                j += 1
+            if is_tuple:
+                self.expect_sym("(")
+                exprs = [self.parse_expr()]
+                while self.accept_sym(","):
+                    exprs.append(self.parse_expr())
+                self.expect_sym(")")
+                self.expect_sym(";")
+                return A.Return(kw.line, kw.col, None, exprs)
+        expr = self.parse_expr()
+        self.expect_sym(";")
+        return A.Return(kw.line, kw.col, None, [expr])
+
+    def parse_scene(self):
+        kw = self.expect_keyword("scene")
+        params = []
+        if self.accept_sym("("):
+            params = self.parse_ports()
+            self.expect_sym(")")
+            if len(params) != 1 or params[0].ty != "f32":
+                self.error(
+                    "scene takes at most one parameter, the evaluation "
+                    "time, e.g. scene(t: f32) { ... }", kw)
+        self.expect_sym("{")
+        stmts = self.parse_scene_stmts()
+        self.expect_sym("}")
+        return stmts, params
+
+    def parse_scene_stmts(self):
+        stmts = []
+        while not (self.peek().kind == "sym" and self.peek().text == "}"):
+            stmts.append(self.parse_scene_stmt())
+        return stmts
+
+    def parse_scene_stmt(self):
+        t = self.peek()
+        if t.kind == "ident":
+            if t.text == "let":
+                return self.parse_let()
+            if t.text == "instance":
+                kw = self.next()
+                name = None
+                if self.peek().kind == "string":
+                    name = self.next().text
+                expr = self.parse_expr()
+                self.expect_sym(";")
+                return A.Instance(kw.line, kw.col, None, name, expr)
+            if t.text == "output":
+                kw = self.next()
+                expr = self.parse_expr()
+                self.expect_sym(";")
+                return A.Output(kw.line, kw.col, None, expr)
+            if t.text == "assert":
+                kw = self.next()
+                label = None
+                if self.peek().kind == "string":
+                    label = self.next().text
+                expr = self.parse_expr()
+                self.expect_sym(";")
+                return A.Assert(kw.line, kw.col, None, expr, label)
+            if t.text == "for":
+                kw = self.next()
+                var = self.expect_ident("loop variable")
+                self.expect_keyword("in")
+                self.expect_keyword("range")
+                self.expect_sym("(")
+                count = self.parse_expr()
+                self.expect_sym(")")
+                self.expect_sym("{")
+                body = self.parse_scene_stmts()
+                self.expect_sym("}")
+                return A.For(kw.line, kw.col, None, var.text, count, body)
+        self.error(
+            "expected 'let', 'instance', 'output', 'assert' or 'for' "
+            f"in scene block, got '{t.text}'", t)
+
+    # ---- expressions ----
+    def parse_expr(self):
+        return self.parse_or()
+
+    def _binary_level(self, sub, ops):
+        lhs = sub()
+        while self.peek().kind == "sym" and self.peek().text in ops:
+            op = self.next()
+            rhs = sub()
+            lhs = A.Binary(op.line, op.col, None, op.text, lhs, rhs)
+        return lhs
+
+    def parse_or(self):
+        return self._binary_level(self.parse_and, {"||"})
+
+    def parse_and(self):
+        return self._binary_level(self.parse_eq, {"&&"})
+
+    def parse_eq(self):
+        return self._binary_level(self.parse_cmp, {"==", "!="})
+
+    def parse_cmp(self):
+        return self._binary_level(self.parse_add, {"<", "<=", ">", ">="})
+
+    def parse_add(self):
+        return self._binary_level(self.parse_mul, {"+", "-"})
+
+    def parse_mul(self):
+        return self._binary_level(self.parse_unary, {"*", "/"})
+
+    def parse_unary(self):
+        t = self.peek()
+        if t.kind == "sym" and t.text in ("-", "!"):
+            self.next()
+            expr = self.parse_unary()
+            return A.Unary(t.line, t.col, None, t.text, expr)
+        return self.parse_postfix()
+
+    def parse_postfix(self):
+        expr = self.parse_primary()
+        while self.peek().kind == "sym" and self.peek().text == ".":
+            dot = self.next()
+            name = self.next()
+            if name.kind != "ident":
+                self.error(f"expected field name after '.', got '{name.text}'", name)
+            expr = A.Field(dot.line, dot.col, None, expr, name.text)
+        return expr
+
+    def parse_primary(self):
+        t = self.next()
+        if t.kind == "number":
+            return A.Num(t.line, t.col, None, float(t.text))
+        if t.kind == "string":
+            return A.Str(t.line, t.col, None, t.text)
+        if t.kind == "ident":
+            if t.text == "true":
+                return A.Bool(t.line, t.col, None, True)
+            if t.text == "false":
+                return A.Bool(t.line, t.col, None, False)
+            if t.text == "if":
+                cond = self.parse_expr()
+                self.expect_sym("{")
+                then = self.parse_expr()
+                self.expect_sym("}")
+                self.expect_keyword("else")
+                self.expect_sym("{")
+                els = self.parse_expr()
+                self.expect_sym("}")
+                return A.If(t.line, t.col, None, cond, then, els)
+            if t.text == "collect":
+                var = self.expect_ident("loop variable")
+                self.expect_keyword("in")
+                self.expect_keyword("range")
+                self.expect_sym("(")
+                count = self.parse_expr()
+                self.expect_sym(")")
+                self.expect_sym("{")
+                body = self.parse_block_body(t)
+                self.expect_sym("}")
+                return A.Collect(t.line, t.col, None, var.text, count, body)
+            if t.text in KEYWORDS:
+                self.error(f"unexpected keyword '{t.text}' in expression", t)
+            if self.peek().kind == "sym" and self.peek().text == "(":
+                self.next()
+                args = []
+                if not (self.peek().kind == "sym" and self.peek().text == ")"):
+                    args.append(self.parse_expr())
+                    while self.accept_sym(","):
+                        args.append(self.parse_expr())
+                self.expect_sym(")")
+                return A.Call(t.line, t.col, None, t.text, args)
+            return A.Var(t.line, t.col, None, t.text)
+        if t.kind == "sym" and t.text == "(":
+            expr = self.parse_expr()
+            self.expect_sym(")")
+            return expr
+        if t.kind == "sym" and t.text == "{":
+            body = self.parse_block_body(t)
+            self.expect_sym("}")
+            return body
+        self.error(f"expected an expression, got '{t.text or 'end of file'}'", t)
+
+    def parse_block_body(self, open_tok):
+        """let* expr -- returns expr, or A.Block if there were lets."""
+        stmts = []
+        while self.peek().kind == "ident" and self.peek().text == "let":
+            stmts.append(self.parse_let())
+        expr = self.parse_expr()
+        if not stmts:
+            return expr
+        return A.Block(open_tok.line, open_tok.col, None, stmts, expr)

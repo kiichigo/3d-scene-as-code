@@ -1,0 +1,48 @@
+// Spiral staircase variations (full turn / 1.5 turns / left-handed /
+// finer angle step), composed from lib/spiral_stairs.scene.
+import "../lib/spiral_stairs.scene";
+
+import "../lib/segment.scene";
+
+scene {
+  // variations: full turn / taller 1.5 turns / left-handed /
+  // finer angle step
+  let a = spiral_stairs(12.0, 2.16, 1.00, tau, 0.90, 0.45);
+  let b = spiral_stairs(18.0, 3.06, 1.05, 1.5 * tau, 0.95, 0.45);
+  let c = spiral_stairs(9.0, 1.62, 0.90, 0.0 - 0.75 * tau, 0.80, 0.42);
+  let d = spiral_stairs(16.0, 2.88, 0.95, tau, 0.85, 0.34);
+
+  // in a row along X so the isometric preview does not overlap them
+  instance a.parts;
+  instance mat4_translation(vec3(3.6, 0.0, 0.0)) * b.parts;
+  instance mat4_translation(vec3(7.2, 0.0, 0.0)) * c.parts;
+  instance mat4_translation(vec3(10.8, 0.0, 0.0)) * d.parts;
+
+  // part count = pole + treads + balusters + rails + stringers
+  //            = 1 + steps + (steps+1) + steps + steps = 4*steps + 2
+  output instances_count(a.parts);
+  output instances_count(b.parts);
+  output instances_count(c.parts);
+  output instances_count(d.parts);
+  assert instances_count(a.parts) == 4.0 * 12.0 + 2.0;
+  assert instances_count(b.parts) == 4.0 * 18.0 + 2.0;
+  assert instances_count(c.parts) == 4.0 * 9.0 + 2.0;
+  assert instances_count(d.parts) == 4.0 * 16.0 + 2.0;
+
+  // top tread surface reaches the requested total height, and the
+  // accumulated rotation is exactly total_angle (angle_step * steps)
+  assert a.top_y == 2.16;
+  assert b.top_y == 3.06;
+  assert abs(a.angle_step * 12.0 - tau) < 0.00001;
+  assert abs(b.angle_step * 18.0 - 1.5 * tau) < 0.00001;
+  assert abs(c.angle_step * 9.0 + 0.75 * tau) < 0.00001;
+  output a.angle_step;
+  output a.top_center;
+  output a.arrival;
+  output c.arrival;
+  // full turn: arrival is above the first tread center (rc = 0.55)
+  assert abs(length(a.arrival - vec3(0.55, 2.16, 0.0))) < 0.001;
+  // left-handed 270 degrees: arrival faces -Z... (cos(-270deg)=0,
+  // -sin(-270deg)=-1, rc=0.5) -> (0, 1.62, -0.5)
+  assert abs(length(c.arrival - vec3(0.0, 1.62, 0.0 - 0.5))) < 0.001;
+}

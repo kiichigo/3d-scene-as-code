@@ -1,0 +1,121 @@
+# llvm-dcc prototype
+
+LLMが使う前提のDCC試作。型付きポートを持つコンパウンドの粗い配線＋
+本体は式・手続きのコード、全体をLLVMで最適化コンパイルして境界を消す。
+成果物は再現性・編集可能性のあるシーンプログラム（テキストが正）。
+
+著者向け仕様は [SPEC.md](SPEC.md)、設計判断は [DESIGN.md](DESIGN.md)、
+検証と改善の履歴は [CHANGES.md](CHANGES.md)、
+記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
+
+## 実行方法
+
+```sh
+# シーンをビルドして実行
+python3 dcc.py run examples/pillars.scene
+
+# 要約表示（総数・形状名ごとの個数・全体バウンディングボックス）
+python3 dcc.py run examples/desk_room.scene --summary
+
+# ビルドのみ（実行ファイルは build/ 以下）
+python3 dcc.py build examples/hello.scene
+
+# 生成されるLLVM IRを見る
+python3 dcc.py emit-ir examples/hello.scene
+
+# テスト（コンパイル→実行→数値アサーション、エラーケース含む）
+python3 tests/run_tests.py
+
+# インスタンス配置の上面図SVG
+python3 tools/preview.py examples/pillars.scene
+
+# 等角投影の箱プレビュー（PNG/SVG、形状名で色分け）
+python3 tools/preview_iso.py examples/chair.scene
+python3 tools/preview_iso.py examples/stairs.scene
+python3 tools/preview_iso.py examples/spiral_stairs.scene
+python3 tools/preview_iso.py examples/landing_stairs.scene
+python3 tools/preview_iso.py examples/desk_room.scene --hide roof
+
+# 時間入力のあるシーン（scene(t: f32)）: 時刻指定とフレーム列評価
+python3 dcc.py run examples/pendulum.scene --time 1.0
+python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
+
+# アニメーションGIFプレビュー（+ 任意でフレームストリップPNG）
+python3 tools/preview_gif.py examples/pendulum.scene --strip build/pendulum_strip.png
+```
+
+LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。
+外部ダウンロード・ネットワークは不要。
+
+## 言語の概要
+
+```text
+import "../lib/stairs.scene";   // 相対パスimport（ファイル間再利用）
+
+compound place(base: mat4, offset: vec3) -> (m: mat4) {
+  return base * mat4_translation(offset);
+}
+
+scene {
+  let root = place(mat4_identity(), vec3(1.0, 2.0, 3.0));
+  let (child) = place(root.m, vec3(0.0, 0.5, 0.0));
+  instance "root" root.m;
+  instance child;
+  output translation_of(child);
+  assert "child offset" length(translation_of(child)) > 0.0;
+  for i in range(3.0) {
+    instance mat4_translation(vec3(i * 2.0, 0.0, 0.0));
+  }
+}
+```
+
+- 型：`f32`, `bool`, `vec3`, `mat4`（列優先）、`instances`
+  （形状名＋mat4の不変リスト。コンパウンドが部品集合を値として返せる）
+- `instances_one("leg", m)` で単一、`a + b` でマージ、
+  `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
+  繰り返し配置をマージ、`instances_count(x)` で個数。
+  問い合わせ：`instances_filter(x, "leg")`（形状名で絞った部分集合）、
+  `instances_count_shape(x, "leg")`（形状名ごとの個数）、
+  `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
+  から寸法・高さを検証できる）
+- 組み込み：vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
+  rotation_x/y/z/basis/transpose/inverse、transform_point/dir、translation_of、
+  sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
+  mod/floor/ceil/round、定数 pi/tau、
+  instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max
+- `assert "ラベル" 式;` と書くと出力に行番号ではなくラベルが出て、
+  f32比較の失敗時には両辺の値が表示される
+- `import "相対パス";` で他ファイルのコンパウンドを再利用できる
+  （ライブラリは `lib/` 以下。循環import・名前衝突はエラー）
+- 時間は `scene(t: f32)` と明示的な入力で受ける（暗黙のグローバル
+  クロックは無い）。コンパウンドへは通常のf32引数として渡す。
+  静的シーンは従来通り `scene { ... }`
+- 出力は機械可読な行形式（`instance [name] <16 floats>` 等）で、
+  数値アサーションで検証できる。フレーム列評価では
+  `frame <i> t=<t>` 行が各フレームの前に出る
+- 実例：`examples/pendulum.scene`（振り子列の波。時間入力と
+  アニメーションGIF）、
+  `examples/landing_stairs.scene`（踊り場付きL字・折り返し階段。
+  直線階段コンパウンドの階層合成）、
+  `examples/spiral_stairs.scene`（段数・全高・半径・総回転角
+  パラメータの螺旋階段とバリエーション、右回り/左回り含む）、
+  `examples/stairs.scene`（段数・全高パラメータの階段と
+  バリエーション、目標蹴上げから段数を導出する版付き）、
+  `examples/chair.scene`（パラメータ付き椅子とバリエーション）、
+  `examples/desk_room.scene`（机→部屋→建物の3階層）、
+  `examples/desk_room_old.scene`（旧方式との比較用）
+
+## 構成
+
+- `dcc/` — コンパイラ（lexer / parser / checker / codegen）
+- `dcc.py` — ドライバ（IR生成→opt→llc→clang、ビルドキャッシュ付き）
+- `runtime/runtime.c` — 実行時出力
+- `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
+  landing_stairs / chair / desk / pendulum）。importして使う
+- `examples/` — サンプルシーン（lib/ の部品を合成する側）
+- `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
+- `tests/` — テストハーネスとケース
+- `tools/preview.py` — SVGプレビュー（上面図）
+- `tools/preview_iso.py` — 等角投影の箱プレビュー（PNG/SVG）
+- `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
+- `build/` — 生成物（キャッシュ含む）

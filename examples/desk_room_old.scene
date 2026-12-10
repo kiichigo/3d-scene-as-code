@@ -1,0 +1,52 @@
+// The same desk, old style (v0.1): a compound can only return values, so
+// a part set becomes one output port per part, and the caller must place
+// every part itself. Compare with examples/desk_room.scene.
+//
+// Note what is missing here: a room() compound in this style would need
+// one output port per part per desk (3x2 desks * 6 parts = 36 ports),
+// which is why this example stops at placing 3 desks by hand in scene.
+compound desk_old(w: f32, d: f32, h: f32)
+    -> (top: mat4, leg1: mat4, leg2: mat4, leg3: mat4, leg4: mat4,
+        drawer: mat4) {
+  let top = mat4_translation(vec3(0.0, h, 0.0))
+              * mat4_scale(vec3(w, 0.05, d));
+  let lx = w * 0.5 - 0.04;
+  let lz = d * 0.5 - 0.04;
+  let leg_scale = mat4_scale(vec3(0.05, h, 0.05));
+  let leg1 = mat4_translation(vec3(lx, h * 0.5, lz)) * leg_scale;
+  let leg2 = mat4_translation(vec3(-lx, h * 0.5, lz)) * leg_scale;
+  let leg3 = mat4_translation(vec3(lx, h * 0.5, -lz)) * leg_scale;
+  let leg4 = mat4_translation(vec3(-lx, h * 0.5, -lz)) * leg_scale;
+  let drawer = mat4_translation(vec3(w * 0.28, h - 0.14, 0.0))
+                 * mat4_scale(vec3(w * 0.36, 0.18, d * 0.85));
+  return (top, leg1, leg2, leg3, leg4, drawer);
+}
+
+scene {
+  let d1 = desk_old(1.4, 0.7, 0.72);
+  let p1 = mat4_translation(vec3(-1.8, 0.0, 0.0));
+  instance "desk_top" p1 * d1.top;
+  instance "desk_leg" p1 * d1.leg1;
+  instance "desk_leg" p1 * d1.leg2;
+  instance "desk_leg" p1 * d1.leg3;
+  instance "desk_leg" p1 * d1.leg4;
+  instance "desk_drawer" p1 * d1.drawer;
+
+  let d2 = desk_old(1.4, 0.7, 0.72);
+  let p2 = mat4_translation(vec3(0.0, 0.0, 0.0));
+  instance "desk_top" p2 * d2.top;
+  instance "desk_leg" p2 * d2.leg1;
+  instance "desk_leg" p2 * d2.leg2;
+  instance "desk_leg" p2 * d2.leg3;
+  instance "desk_leg" p2 * d2.leg4;
+  instance "desk_drawer" p2 * d2.drawer;
+
+  let d3 = desk_old(1.4, 0.7, 0.72);
+  let p3 = mat4_translation(vec3(1.8, 0.0, 0.0));
+  instance "desk_top" p3 * d3.top;
+  instance "desk_leg" p3 * d3.leg1;
+  instance "desk_leg" p3 * d3.leg2;
+  instance "desk_leg" p3 * d3.leg3;
+  instance "desk_leg" p3 * d3.leg4;
+  instance "desk_drawer" p3 * d3.drawer;
+}

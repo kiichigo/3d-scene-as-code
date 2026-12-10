@@ -1,0 +1,3 @@
+{
+ "error_contains": "expected f32, got vec3"
+}

@@ -1,0 +1,37 @@
+// Queries over an instances value: filter by shape name, count by
+// shape name, axis-aligned bounds of the transformed unit boxes.
+scene {
+  let a = instances_one("box", mat4_translation(vec3(1.0, 2.0, 3.0))
+                             * mat4_scale(vec3(2.0, 1.0, 0.5)));
+  let b = instances_one("box", mat4_translation(vec3(-2.0, 0.0, 0.0)));
+  let c = instances_one("pin", mat4_translation(vec3(0.0, 5.0, 0.0))
+                             * mat4_scale(vec3(0.2, 2.0, 0.2)));
+  let parts = a + b + c;
+  let boxes = instances_filter(parts, "box");
+  instance boxes;
+
+  output instances_count_shape(parts, "box");
+  output instances_count_shape(parts, "pin");
+  // a shape name that does not occur is a valid query: 0 / empty set
+  output instances_count_shape(parts, "nope");
+  output instances_count(instances_filter(parts, "nope"));
+
+  output instances_bounds_min(parts);
+  output instances_bounds_max(parts);
+  output instances_bounds_max(boxes);
+
+  // rotated box: AABB must cover all 8 transformed corners.
+  // scale (2,1,1) rotated 45 deg about Z: half extent in x and y is
+  // (1 + 0.5) / sqrt(2) = 1.0606602
+  let d = instances_one("box", mat4_rotation_z(pi * 0.25)
+                             * mat4_scale(vec3(2.0, 1.0, 1.0)));
+  output instances_bounds_max(d);
+  output instances_bounds_min(d);
+
+  // empty set bounds are the fold identity: min = +inf, max = -inf
+  assert "empty bounds min is +inf"
+    instances_bounds_min(instances_empty()).x > 1000000.0;
+  assert "empty bounds max is -inf"
+    instances_bounds_max(instances_empty()).y < -1000000.0;
+  assert "filter keeps only boxes" instances_count(boxes) == 2.0;
+}

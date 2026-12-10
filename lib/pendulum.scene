@@ -1,0 +1,27 @@
+// Library: simple pendulum, closed-form motion.
+//
+// pendulum(t, length, amplitude, phase, pivot): angle follows
+//   angle = amplitude * cos(omega * t + phase),  omega = sqrt(g/length)
+// (small-angle approximation, g = 9.81). Time `t` is an ordinary f32
+// input port: the scene passes its evaluation time in explicitly, so
+// the compound stays a pure function of its inputs. The swing plane is
+// X-Y (bob moves along X), pivot is the suspension point. Parts are
+// the rod (a segment box) and the bob; support structure is the
+// caller's job. Outputs include the bob position and current angle
+// for numeric verification.
+import "segment.scene";
+
+compound pendulum(t: f32, length: f32, amplitude: f32, phase: f32,
+                  pivot: vec3)
+    -> (parts: instances, bob: vec3, angle: f32) {
+  let omega = sqrt(9.81 / length);
+  let angle = amplitude * cos(omega * t + phase);
+  let bob = pivot + vec3(length * sin(angle),
+                         0.0 - length * cos(angle), 0.0);
+  let rod = segment(pivot, bob, 0.02, 0.02, 0.0);
+  let parts = instances_one("rod", rod.m)
+            + instances_one("bob",
+                mat4_translation(bob)
+                  * mat4_scale(vec3(0.16, 0.16, 0.16)));
+  return (parts, bob, angle);
+}

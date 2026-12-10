@@ -1,0 +1,9 @@
+scene {
+  output pi;
+  output tau;
+  output mod(7.0, 3.0);
+  output floor(2.7);
+  output ceil(2.1);
+  let m = mat4_rotation_z(pi * 0.5);
+  output transform_point(m, vec3(1.0, 0.0, 0.0));
+}

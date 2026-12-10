@@ -1,0 +1,20 @@
+// Independent verification: the top tread height is derived from the
+// generated tread geometry via bounds, not from the compound's top_y
+// output port. A compound that misreported top_y would fail here.
+import "../../lib/stairs.scene";
+
+scene {
+  let s = stairs(12.0, 2.16, 1.0, 0.26);
+  let treads = instances_filter(s.parts, "tread");
+  output instances_bounds_max(treads).y;
+  output instances_bounds_min(treads).y;
+  output instances_bounds_min(treads).z;
+  output instances_bounds_max(treads).z;
+  output instances_count_shape(s.parts, "handrail");
+  output instances_count_shape(s.parts, "stringer");
+  assert "top tread surface = total height (from geometry)"
+    abs(instances_bounds_max(treads).y - 2.16) < 0.0001;
+  assert "width from bounds"
+    abs((instances_bounds_max(s.parts).x
+         - instances_bounds_min(s.parts).x) - 1.0) < 0.0001;
+}

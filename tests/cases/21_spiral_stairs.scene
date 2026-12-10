@@ -1,0 +1,45 @@
+// Spiral staircase from the library (which itself imports
+// lib/segment.scene -- nested import).
+import "../../lib/spiral_stairs.scene";
+
+scene {
+  let a = spiral_stairs(12.0, 2.16, 1.00, tau, 0.90, 0.45);
+  let c = spiral_stairs(9.0, 1.62, 0.90, 0.0 - 0.75 * tau, 0.80, 0.42);
+  let one = spiral_stairs(1.0, 0.18, 1.00, pi / 6.0, 0.90, 0.45);
+  // part count = 4*steps + 2 (pole + treads + balusters + rails
+  // + stringers), for any step count and winding direction
+  output instances_count(a.parts);
+  output instances_count(c.parts);
+  output instances_count(one.parts);
+  assert instances_count(a.parts) == 50.0;
+  assert instances_count(c.parts) == 38.0;
+  assert instances_count(one.parts) == 6.0;
+  // top tread surface = total height; accumulated rotation =
+  // angle_step * steps = total_angle
+  output a.top_y;
+  output a.angle_step;
+  output c.angle_step;
+  assert a.top_y == 2.16;
+  assert abs(a.angle_step * 12.0 - tau) < 0.00001;
+  assert abs(c.angle_step * 9.0 + 0.75 * tau) < 0.00001;
+  // top tread center: angle 330deg, rc = 0.55, y = total height
+  output a.top_center;
+  assert abs(length(a.top_center
+                    - vec3(0.47631407, 2.16, 0.275))) < 0.001;
+  // full turn arrival is above the first tread center;
+  // left-handed 270deg arrival faces -Z at rc = 0.5
+  output a.arrival;
+  output c.arrival;
+  output one.arrival;
+  assert abs(length(a.arrival - vec3(0.55, 2.16, 0.0))) < 0.001;
+  assert abs(length(c.arrival - vec3(0.0, 1.62, 0.0 - 0.5))) < 0.001;
+  // handrail segment orientation: local +Z end lands exactly on b
+  let seg = segment(vec3(0.0, 0.0, 0.0), vec3(1.0, 2.0, 2.0),
+                    0.05, 0.05, 0.0);
+  output seg.len;
+  output transform_point(seg.m, vec3(0.0, 0.0, 0.5));
+  assert abs(length(transform_point(seg.m, vec3(0.0, 0.0, 0.5))
+                    - vec3(1.0, 2.0, 2.0))) < 0.001;
+  assert abs(length(transform_point(seg.m, vec3(0.0, 0.0, 0.0 - 0.5))
+                    - vec3(0.0, 0.0, 0.0))) < 0.001;
+}

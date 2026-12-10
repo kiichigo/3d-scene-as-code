@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Isometric box preview of instance placement (SVG or PNG).
+
+Usage: preview_iso.py <scene-file> [-o out.png|out.svg] [--width N]
+
+Each instance is drawn as a unit box transformed by its matrix, so part
+sets built from scaled boxes (chair, desk, ...) read as solid shapes.
+Faces are shaded by orientation and colored by shape name. This is a
+verification view: the numeric instance output remains the source of
+truth.
+"""
+import colorsys
+import hashlib
+import math
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# base colors (RGB 0-255) for known shape names; others get a hashed hue
+PALETTE = {
+    "seat": (196, 132, 74),
+    "leg": (146, 96, 52),
+    "back_post": (146, 96, 52),
+    "back_slat": (176, 116, 64),
+    "stretcher": (126, 84, 46),
+    "desk_top": (180, 140, 96),
+    "desk_leg": (110, 110, 118),
+    "desk_drawer": (160, 120, 84),
+    "floor": (150, 150, 158),
+    "whiteboard": (235, 238, 240),
+    "roof": (120, 90, 80),
+    "pillar": (170, 170, 180),
+    "tread": (196, 150, 96),
+    "riser": (160, 116, 72),
+    "stringer": (110, 78, 50),
+    "handrail": (70, 74, 84),
+    "baluster": (130, 134, 144),
+    "center_pole": (90, 92, 102),
+    "landing": (176, 132, 88),
+    "frame": (110, 114, 124),
+    "rod": (70, 74, 84),
+    "bob": (206, 164, 76),
+    "shoulder": (200, 120, 80),
+    "elbow": (120, 180, 120),
+    "hand": (120, 140, 220),
+}
+
+# unit box corners and faces (outward winding, indices into corners)
+CORNERS = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5)
+           for z in (-0.5, 0.5)]
+# corner index bits: x*4 + y*2 + z  (0=-0.5, 1=+0.5)
+FACES = [
+    (0, 1, 3, 2),  # -x
+    (4, 6, 7, 5),  # +x
+    (0, 4, 5, 1),  # -y
+    (2, 3, 7, 6),  # +y
+    (0, 2, 6, 4),  # -z
+    (1, 5, 7, 3),  # +z
+]
+VIEW = (1.0, 0.85, 1.0)     # camera direction (from scene toward camera)
+LIGHT = (-0.4, 1.0, 0.35)
+
+
+def normalize(v):
+    n = math.sqrt(sum(c * c for c in v)) or 1.0
+    return tuple(c / n for c in v)
+
+
+def shape_color(name):
+    if name in PALETTE:
+        return PALETTE[name]
+    if name is None:
+        return (160, 160, 170)
+    h = int(hashlib.md5(name.encode()).hexdigest()[:6], 16) / 0xFFFFFF
+    r, g, b = colorsys.hls_to_rgb(h, 0.58, 0.45)
+    return (int(r * 255), int(g * 255), int(b * 255))
+
+
+def transform(m, p):
+    x, y, z = p
+    return (
+        m[0] * x + m[4] * y + m[8] * z + m[12],
+        m[1] * x + m[5] * y + m[9] * z + m[13],
+        m[2] * x + m[6] * y + m[10] * z + m[14],
+    )
+
+
+def project(p):
+    """Isometric projection: screen x right, screen y down."""
+    x, y, z = p
+    return ((x - z) * 0.8660254, (x + z) * 0.5 - y)
+
+
+def collect_faces(instances):
+    view = normalize(VIEW)
+    light = normalize(LIGHT)
+    faces = []  # (depth, [screen pts], rgb)
+    for name, m in instances:
+        corners = [transform(m, c) for c in CORNERS]
+        base = shape_color(name)
+        for face in FACES:
+            pts = [corners[i] for i in face]
+            e1 = tuple(pts[1][k] - pts[0][k] for k in range(3))
+            e2 = tuple(pts[3][k] - pts[0][k] for k in range(3))
+            n = (e1[1] * e2[2] - e1[2] * e2[1],
+                 e1[2] * e2[0] - e1[0] * e2[2],
+                 e1[0] * e2[1] - e1[1] * e2[0])
+            if sum(n[k] * view[k] for k in range(3)) <= 0:
+                continue  # back face
+            nn = normalize(n)
+            shade = 0.45 + 0.55 * max(0.0, sum(nn[k] * light[k]
+                                               for k in range(3)))
+            rgb = tuple(min(255, int(c * shade)) for c in base)
+            center = tuple(sum(p[k] for p in pts) / 4 for k in range(3))
+            depth = sum(center[k] * view[k] for k in range(3))
+            faces.append((depth, [project(p) for p in pts], rgb))
+    faces.sort(key=lambda f: f[0])  # far first
+    return faces
+
+
+def ground_grid(instances):
+    corners = [transform(m, c) for _, m in instances for c in CORNERS]
+    xs = [c[0] for c in corners]
+    zs = [c[2] for c in corners]
+    lo_x, hi_x = math.floor(min(xs)), math.ceil(max(xs))
+    lo_z, hi_z = math.floor(min(zs)), math.ceil(max(zs))
+    lines = []
+    for x in range(lo_x, hi_x + 1):
+        lines.append([project((x, 0, lo_z)), project((x, 0, hi_z))])
+    for z in range(lo_z, hi_z + 1):
+        lines.append([project((lo_x, 0, z)), project((hi_x, 0, z))])
+    return lines
+
+
+def layout(faces, grid, width):
+    pts = [p for _, poly, _ in faces for p in poly]
+    pts += [p for line in grid for p in line]
+    minx = min(p[0] for p in pts)
+    maxx = max(p[0] for p in pts)
+    miny = min(p[1] for p in pts)
+    maxy = max(p[1] for p in pts)
+    pad = 24
+    scale = (width - 2 * pad) / max(maxx - minx, 1e-6)
+    height = int((maxy - miny) * scale + 2 * pad)
+
+    def px(p):
+        return ((p[0] - minx) * scale + pad, (p[1] - miny) * scale + pad)
+
+    return height, px
+
+
+def write_svg(path, faces, grid, width):
+    height, px = layout(faces, grid, width)
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
+           f'height="{height}" viewBox="0 0 {width} {height}">',
+           f'<rect width="{width}" height="{height}" fill="#181a1e"/>']
+    for line in grid:
+        (x1, y1), (x2, y2) = px(line[0]), px(line[1])
+        out.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
+                   f'y2="{y2:.1f}" stroke="#2c2f36" stroke-width="1"/>')
+    for _, poly, rgb in faces:
+        pts = " ".join(f"{px(p)[0]:.1f},{px(p)[1]:.1f}" for p in poly)
+        out.append(f'<polygon points="{pts}" '
+                   f'fill="rgb{rgb}" stroke="#101114" stroke-width="0.7"/>')
+    out.append("</svg>")
+    with open(path, "w") as f:
+        f.write("\n".join(out))
+
+
+def write_png(path, faces, grid, width):
+    from PIL import Image, ImageDraw
+    ss = 2  # supersampling for antialiasing
+    height, px = layout(faces, grid, width)
+    img = Image.new("RGB", (width * ss, height * ss), (24, 26, 30))
+    d = ImageDraw.Draw(img)
+    for line in grid:
+        d.line([tuple(c * ss for c in px(line[0])),
+                tuple(c * ss for c in px(line[1]))],
+               fill=(44, 47, 54), width=ss)
+    for _, poly, rgb in faces:
+        pts = [tuple(c * ss for c in px(p)) for p in poly]
+        d.polygon(pts, fill=rgb, outline=(16, 17, 20), width=ss)
+    img = img.resize((width, height), Image.LANCZOS)
+    img.save(path)
+
+
+def run_scene(scene):
+    exe = os.path.join(ROOT, "build", "preview_iso_scene")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "dcc.py"),
+                        "build", scene, "-o", exe],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout, r.stderr, file=sys.stderr)
+        raise SystemExit(1)
+    r = subprocess.run([exe], capture_output=True, text=True)
+    instances = []
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if not parts or parts[0] != "instance":
+            continue
+        rest = parts[1:]
+        name = None
+        try:
+            float(rest[0])
+        except ValueError:
+            name, rest = rest[0], rest[1:]
+        instances.append((name, [float(x) for x in rest]))
+    return instances
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print("usage: preview_iso.py <scene-file> [-o out.png|out.svg] "
+              "[--width N] [--hide name,name]", file=sys.stderr)
+        return 0 if len(argv) >= 2 else 2
+    scene = argv[1]
+    if not os.path.exists(scene):
+        print(f"error: scene file not found: {scene}", file=sys.stderr)
+        return 2
+    width = int(argv[argv.index("--width") + 1]) if "--width" in argv else 1200
+    if "-o" in argv:
+        out = argv[argv.index("-o") + 1]
+    else:
+        base = os.path.splitext(os.path.basename(scene))[0]
+        out = os.path.join(ROOT, "build", base + "_iso.png")
+    instances = run_scene(scene)
+    if "--hide" in argv:
+        hide = set(argv[argv.index("--hide") + 1].split(","))
+        instances = [(n, m) for n, m in instances if n not in hide]
+    if not instances:
+        print("no instances in scene output", file=sys.stderr)
+        return 1
+    faces = collect_faces(instances)
+    grid = ground_grid(instances)
+    if out.endswith(".svg"):
+        write_svg(out, faces, grid, width)
+    else:
+        write_png(out, faces, grid, width)
+    shapes = sorted({n for n, _ in instances if n})
+    print(f"wrote {out} ({len(instances)} instances, "
+          f"shapes: {', '.join(shapes)})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

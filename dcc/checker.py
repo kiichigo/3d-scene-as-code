@@ -1,0 +1,527 @@
+"""Type checker. Annotates every expression node with .ty.
+
+Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+| ('struct', compound_name).
+The struct type is the multi-output result of a compound call; its fields
+are the compound's output ports. 'instances' is an immutable list of
+(shape name, mat4) pairs passed by value -- compounds return part sets
+instead of emitting instances as a side effect.
+"""
+import difflib
+import re
+
+from .lexer import CompileError
+from . import ast_nodes as A
+
+# builtin name -> list of (param_types, return_type) overloads
+BUILTINS = {
+    "vec3": [(["f32", "f32", "f32"], "vec3"), (["f32"], "vec3")],
+    "dot": [(["vec3", "vec3"], "f32")],
+    "cross": [(["vec3", "vec3"], "vec3")],
+    "length": [(["vec3"], "f32")],
+    "normalize": [(["vec3"], "vec3")],
+    "mat4_identity": [([], "mat4")],
+    "mat4_translation": [(["vec3"], "mat4")],
+    "mat4_scale": [(["vec3"], "mat4")],
+    "mat4_rotation_x": [(["f32"], "mat4")],
+    "mat4_rotation_y": [(["f32"], "mat4")],
+    "mat4_rotation_z": [(["f32"], "mat4")],
+    # mat4_basis(x_axis, y_axis, z_axis, origin): axes become the matrix
+    # columns verbatim (no normalization/orthogonalization -- explicit).
+    "mat4_basis": [(["vec3", "vec3", "vec3", "vec3"], "mat4")],
+    "transform_point": [(["mat4", "vec3"], "vec3")],
+    "transform_dir": [(["mat4", "vec3"], "vec3")],
+    "translation_of": [(["mat4"], "vec3")],
+    "sin": [(["f32"], "f32")],
+    "cos": [(["f32"], "f32")],
+    "tan": [(["f32"], "f32")],
+    "asin": [(["f32"], "f32")],
+    "acos": [(["f32"], "f32")],
+    "atan2": [(["f32", "f32"], "f32")],
+    "pow": [(["f32", "f32"], "f32")],
+    "sqrt": [(["f32"], "f32")],
+    "abs": [(["f32"], "f32")],
+    "min": [(["f32", "f32"], "f32")],
+    "max": [(["f32", "f32"], "f32")],
+    "clamp": [(["f32", "f32", "f32"], "f32")],
+    "lerp": [(["f32", "f32", "f32"], "f32")],
+    "mod": [(["f32", "f32"], "f32")],
+    "floor": [(["f32"], "f32")],
+    "ceil": [(["f32"], "f32")],
+    "round": [(["f32"], "f32")],
+    "mat4_transpose": [(["mat4"], "mat4")],
+    "mat4_inverse": [(["mat4"], "mat4")],
+    "instances_empty": [([], "instances")],
+    "instances_merge": [(["instances", "instances"], "instances")],
+    "instances_transform": [(["mat4", "instances"], "instances")],
+    "instances_count": [(["instances"], "f32")],
+    # Queries over a part set (v0.7): axis-aligned bounds of the
+    # transformed unit boxes. Empty set: min = +inf, max = -inf.
+    "instances_bounds_min": [(["instances"], "vec3")],
+    "instances_bounds_max": [(["instances"], "vec3")],
+}
+
+# These take a shape name, which must be a string literal (a
+# compile-time symbol), so they are not in BUILTINS above:
+#   instances_one("shape", mat4)          -> instances
+#   instances_filter(parts, "shape")      -> instances (subset)
+#   instances_count_shape(parts, "shape") -> f32
+SPECIAL_BUILTINS = {"instances_one", "instances_filter",
+                    "instances_count_shape"}
+ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
+
+# Shape names appear in machine-readable output lines, so they must not
+# contain whitespace or other separators.
+SHAPE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*\Z")
+
+CONSTANTS = {"pi": "f32", "tau": "f32"}
+
+
+def type_name(ty):
+    if isinstance(ty, tuple):
+        return f"outputs of compound '{ty[1]}'"
+    return ty
+
+
+def _suggest(name, candidates):
+    m = difflib.get_close_matches(name, list(candidates), n=1, cutoff=0.6)
+    return f" (did you mean '{m[0]}'?)" if m else ""
+
+
+class Checker:
+    def __init__(self, program):
+        self.program = program
+        self.compounds = {}
+        for c in program.compounds:
+            if c.name in ALL_BUILTIN_NAMES:
+                raise CompileError(
+                    f"compound name '{c.name}' collides with a builtin", c.line, c.col)
+            if c.name in self.compounds:
+                raise CompileError(
+                    f"duplicate compound '{c.name}'", c.line, c.col)
+            self.compounds[c.name] = c
+            for ports, what in ((c.inputs, "input"), (c.outputs, "output")):
+                seen = set()
+                for p in ports:
+                    if p.name in seen:
+                        raise CompileError(
+                            f"duplicate {what} port '{p.name}' in compound "
+                            f"'{c.name}'", p.line, p.col)
+                    seen.add(p.name)
+            if not c.outputs:
+                raise CompileError(
+                    f"compound '{c.name}' must declare at least one output port",
+                    c.line, c.col)
+
+    def check(self):
+        self._check_call_cycles()
+        for c in self.program.compounds:
+            try:
+                self._check_compound(c)
+            except CompileError as e:
+                if e.file is None and c.source_file:
+                    e.file = c.source_file
+                    e.args = (f"{e.file}:{e.line}:{e.col}: {e.msg}",)
+                raise
+        # The scene time parameter (if declared) is an ordinary f32
+        # input in scope for the whole scene block.
+        env = {p.name: p.ty for p in self.program.scene_params}
+        try:
+            self._check_scene(self.program.scene, env)
+        except CompileError as e:
+            if e.file is None and self.program.scene_file:
+                e.file = self.program.scene_file
+                e.args = (f"{e.file}:{e.line}:{e.col}: {e.msg}",)
+            raise
+        return self.program
+
+    # ---- compound call graph must be acyclic (whole-graph inlining) ----
+    def _check_call_cycles(self):
+        graph = {name: set() for name in self.compounds}
+        for c in self.program.compounds:
+            for stmt in c.body:
+                exprs = [stmt.expr] if isinstance(stmt, A.Let) else stmt.exprs
+                for e in exprs:
+                    for callee in self._calls_in(e):
+                        if callee in graph:
+                            graph[c.name].add(callee)
+        WHITE, GRAY, BLACK = 0, 1, 2
+        color = {n: WHITE for n in graph}
+
+        def visit(n, path):
+            color[n] = GRAY
+            for m in graph[n]:
+                if color[m] == GRAY:
+                    cycle = " -> ".join(path + [n, m])
+                    c = self.compounds[n]
+                    raise CompileError(
+                        f"compound call cycle: {cycle} "
+                        "(compounds must form a DAG)", c.line, c.col)
+                if color[m] == WHITE:
+                    visit(m, path + [n])
+            color[n] = BLACK
+
+        for n in graph:
+            if color[n] == WHITE:
+                visit(n, [])
+
+    def _calls_in(self, expr):
+        if isinstance(expr, A.Call):
+            yield expr.name
+            for a in expr.args:
+                yield from self._calls_in(a)
+        elif isinstance(expr, A.Binary):
+            yield from self._calls_in(expr.lhs)
+            yield from self._calls_in(expr.rhs)
+        elif isinstance(expr, A.Unary):
+            yield from self._calls_in(expr.expr)
+        elif isinstance(expr, A.Field):
+            yield from self._calls_in(expr.obj)
+        elif isinstance(expr, A.If):
+            yield from self._calls_in(expr.cond)
+            yield from self._calls_in(expr.then)
+            yield from self._calls_in(expr.els)
+        elif isinstance(expr, A.Collect):
+            yield from self._calls_in(expr.count)
+            yield from self._calls_in(expr.body)
+        elif isinstance(expr, A.Block):
+            for s in expr.stmts:
+                yield from self._calls_in(s.expr)
+            yield from self._calls_in(expr.expr)
+
+    # ---- bodies ----
+    def _check_compound(self, c):
+        env = {p.name: p.ty for p in c.inputs}
+        returns = [s for s in c.body if isinstance(s, A.Return)]
+        if len(returns) != 1 or not c.body or not isinstance(c.body[-1], A.Return):
+            raise CompileError(
+                f"compound '{c.name}' must end with exactly one return statement",
+                c.line, c.col)
+        for stmt in c.body:
+            if isinstance(stmt, A.Let):
+                self._check_let(stmt, env)
+            else:  # Return
+                if len(stmt.exprs) != len(c.outputs):
+                    raise CompileError(
+                        f"compound '{c.name}' returns {len(stmt.exprs)} value(s) "
+                        f"but declares {len(c.outputs)} output port(s) "
+                        f"({', '.join(p.name for p in c.outputs)})",
+                        stmt.line, stmt.col)
+                for expr, port in zip(stmt.exprs, c.outputs):
+                    ty = self._check_expr(expr, env)
+                    if ty != port.ty:
+                        raise CompileError(
+                            f"return value for output port '{port.name}' of "
+                            f"compound '{c.name}': expected {port.ty}, "
+                            f"got {type_name(ty)}", expr.line, expr.col)
+
+    def _check_let(self, stmt, env):
+        for name in stmt.names:
+            if name in env:
+                raise CompileError(
+                    f"'{name}' is already defined in this scope "
+                    "(shadowing is not allowed)", stmt.line, stmt.col)
+        ty = self._check_expr(stmt.expr, env)
+        if not stmt.destructure:
+            env[stmt.names[0]] = ty
+            return
+        if not isinstance(ty, tuple):
+            raise CompileError(
+                f"cannot destructure {type_name(ty)} into "
+                f"{len(stmt.names)} names; destructuring works on compound "
+                "call results", stmt.line, stmt.col)
+        comp = self.compounds[ty[1]]
+        if len(stmt.names) != len(comp.outputs):
+            raise CompileError(
+                f"compound '{comp.name}' has {len(comp.outputs)} output "
+                f"port(s) ({', '.join(p.name for p in comp.outputs)}), "
+                f"but {len(stmt.names)} names were given",
+                stmt.line, stmt.col)
+        for name, port in zip(stmt.names, comp.outputs):
+            env[name] = port.ty
+
+    def _check_scene(self, stmts, env):
+        for stmt in stmts:
+            if isinstance(stmt, A.Let):
+                self._check_let(stmt, env)
+            elif isinstance(stmt, A.Instance):
+                ty = self._check_expr(stmt.expr, env)
+                if ty == "instances":
+                    if stmt.name is not None:
+                        raise CompileError(
+                            "instance statement with an instances value "
+                            "cannot take a name; shape names are carried "
+                            "by the value itself",
+                            stmt.line, stmt.col)
+                elif ty != "mat4":
+                    hint = ""
+                    if isinstance(ty, tuple):
+                        ports = ", ".join(
+                            f"'.{p.name}'" for p in self.compounds[ty[1]].outputs)
+                        hint = f"; select an output port ({ports})"
+                    raise CompileError(
+                        f"instance expects a mat4 transform or an "
+                        f"instances value, got {type_name(ty)}{hint}",
+                        stmt.expr.line, stmt.expr.col)
+            elif isinstance(stmt, A.Output):
+                ty = self._check_expr(stmt.expr, env)
+                if isinstance(ty, tuple):
+                    raise CompileError(
+                        f"output expects a single value, got {type_name(ty)}; "
+                        "select one output port with '.name'",
+                        stmt.expr.line, stmt.expr.col)
+                if ty == "instances":
+                    raise CompileError(
+                        "output does not accept an instances value; use "
+                        "'instance <expr>;' to emit it or "
+                        "instances_count(<expr>) for its size",
+                        stmt.expr.line, stmt.expr.col)
+            elif isinstance(stmt, A.Assert):
+                ty = self._check_expr(stmt.expr, env)
+                if ty != "bool":
+                    raise CompileError(
+                        f"assert expects a bool, got {type_name(ty)}",
+                        stmt.expr.line, stmt.expr.col)
+            elif isinstance(stmt, A.For):
+                ty = self._check_expr(stmt.count, env)
+                if ty != "f32":
+                    raise CompileError(
+                        f"range() count must be f32, got {type_name(ty)}",
+                        stmt.count.line, stmt.count.col)
+                if stmt.var in env:
+                    raise CompileError(
+                        f"loop variable '{stmt.var}' shadows an existing name",
+                        stmt.line, stmt.col)
+                inner = dict(env)
+                inner[stmt.var] = "f32"
+                self._check_scene(stmt.body, inner)
+
+    # ---- expressions ----
+    def _check_expr(self, expr, env):
+        ty = self._check_expr_inner(expr, env)
+        expr.ty = ty
+        return ty
+
+    def _check_expr_inner(self, expr, env):
+        if isinstance(expr, A.Num):
+            return "f32"
+        if isinstance(expr, A.Bool):
+            return "bool"
+        if isinstance(expr, A.Str):
+            raise CompileError(
+                "string literal is only allowed as the shape name in "
+                "instances_one / instances_filter / "
+                "instances_count_shape, or as an assert label",
+                expr.line, expr.col)
+        if isinstance(expr, A.Var):
+            if expr.name in CONSTANTS and expr.name not in env:
+                return CONSTANTS[expr.name]
+            if expr.name not in env:
+                raise CompileError(
+                    f"unknown name '{expr.name}'"
+                    + _suggest(expr.name, env.keys()),
+                    expr.line, expr.col)
+            return env[expr.name]
+        if isinstance(expr, A.Call):
+            return self._check_call(expr, env)
+        if isinstance(expr, A.Field):
+            obj_ty = self._check_expr(expr.obj, env)
+            if isinstance(obj_ty, tuple):
+                comp = self.compounds[obj_ty[1]]
+                for idx, p in enumerate(comp.outputs):
+                    if p.name == expr.name:
+                        expr.port_index = idx
+                        return p.ty
+                raise CompileError(
+                    f"compound '{comp.name}' has no output port '{expr.name}'"
+                    + _suggest(expr.name, [p.name for p in comp.outputs]),
+                    expr.line, expr.col)
+            if obj_ty == "vec3" and expr.name in ("x", "y", "z"):
+                return "f32"
+            raise CompileError(
+                f"{type_name(obj_ty)} has no field '{expr.name}'",
+                expr.line, expr.col)
+        if isinstance(expr, A.Unary):
+            ty = self._check_expr(expr.expr, env)
+            if expr.op == "-" and ty in ("f32", "vec3"):
+                return ty
+            if expr.op == "!" and ty == "bool":
+                return "bool"
+            raise CompileError(
+                f"unary '{expr.op}' does not apply to {type_name(ty)}",
+                expr.line, expr.col)
+        if isinstance(expr, A.Binary):
+            return self._check_binary(expr, env)
+        if isinstance(expr, A.If):
+            cond_ty = self._check_expr(expr.cond, env)
+            if cond_ty != "bool":
+                raise CompileError(
+                    f"if condition must be bool, got {type_name(cond_ty)}",
+                    expr.cond.line, expr.cond.col)
+            then_ty = self._check_expr(expr.then, env)
+            else_ty = self._check_expr(expr.els, env)
+            if then_ty != else_ty:
+                raise CompileError(
+                    f"if branches must have the same type: then branch is "
+                    f"{type_name(then_ty)}, else branch is {type_name(else_ty)}",
+                    expr.line, expr.col)
+            return then_ty
+        if isinstance(expr, A.Collect):
+            count_ty = self._check_expr(expr.count, env)
+            if count_ty != "f32":
+                raise CompileError(
+                    f"collect range() count must be f32, got "
+                    f"{type_name(count_ty)}",
+                    expr.count.line, expr.count.col)
+            if expr.var in env:
+                raise CompileError(
+                    f"collect variable '{expr.var}' shadows an existing name",
+                    expr.line, expr.col)
+            inner = dict(env)
+            inner[expr.var] = "f32"
+            body_ty = self._check_expr(expr.body, inner)
+            if body_ty != "instances":
+                raise CompileError(
+                    f"collect body must produce an instances value, got "
+                    f"{type_name(body_ty)}",
+                    expr.body.line, expr.body.col)
+            return "instances"
+        if isinstance(expr, A.Block):
+            inner = dict(env)
+            for stmt in expr.stmts:
+                self._check_let(stmt, inner)
+            return self._check_expr(expr.expr, inner)
+        raise AssertionError(f"unknown node {expr!r}")
+
+    def _check_shape_literal(self, func, arg):
+        """Shape names are compile-time symbols: string literal only."""
+        if not isinstance(arg, A.Str):
+            raise CompileError(
+                f"{func} expects a shape name string literal, "
+                f"e.g. {func}(..., \"leg\"); shape names are "
+                "compile-time symbols, not values",
+                arg.line, arg.col)
+        if not SHAPE_NAME_RE.match(arg.value):
+            raise CompileError(
+                f"invalid shape name {arg.value!r}: use letters, "
+                "digits, '_', '.', '-' (no spaces; the name appears "
+                "in machine-readable output)",
+                arg.line, arg.col)
+        arg.ty = "shape"
+
+    def _check_call(self, expr, env):
+        if expr.name == "instances_one":
+            if len(expr.args) != 2:
+                raise CompileError(
+                    "instances_one takes 2 arguments "
+                    "(\"shape_name\", transform), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            shape_arg, mat_arg = expr.args
+            self._check_shape_literal("instances_one", shape_arg)
+            mat_ty = self._check_expr(mat_arg, env)
+            if mat_ty != "mat4":
+                raise CompileError(
+                    f"instances_one expects a mat4 transform as its "
+                    f"second argument, got {type_name(mat_ty)}",
+                    mat_arg.line, mat_arg.col)
+            return "instances"
+        if expr.name in ("instances_filter", "instances_count_shape"):
+            if len(expr.args) != 2:
+                raise CompileError(
+                    f"{expr.name} takes 2 arguments "
+                    f"(parts, \"shape_name\"), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            parts_arg, shape_arg = expr.args
+            parts_ty = self._check_expr(parts_arg, env)
+            if parts_ty != "instances":
+                hint = ""
+                if isinstance(parts_ty, tuple):
+                    ports = ", ".join(
+                        f"'.{p.name}'"
+                        for p in self.compounds[parts_ty[1]].outputs)
+                    hint = f"; select an output port ({ports})"
+                raise CompileError(
+                    f"{expr.name} expects an instances value as its "
+                    f"first argument, got {type_name(parts_ty)}{hint}",
+                    parts_arg.line, parts_arg.col)
+            self._check_shape_literal(expr.name, shape_arg)
+            return "instances" if expr.name == "instances_filter" else "f32"
+        arg_tys = [self._check_expr(a, env) for a in expr.args]
+        if expr.name in BUILTINS:
+            for params, ret in BUILTINS[expr.name]:
+                if arg_tys == params:
+                    return ret
+            sigs = " or ".join(
+                f"{expr.name}({', '.join(p)})" for p, _ in BUILTINS[expr.name])
+            got = ", ".join(type_name(t) for t in arg_tys) or "no arguments"
+            raise CompileError(
+                f"no matching builtin: expected {sigs}, got "
+                f"{expr.name}({got})", expr.line, expr.col)
+        if expr.name in self.compounds:
+            comp = self.compounds[expr.name]
+            if len(arg_tys) != len(comp.inputs):
+                raise CompileError(
+                    f"compound '{expr.name}' takes {len(comp.inputs)} "
+                    f"argument(s) ({', '.join(p.name for p in comp.inputs)}), "
+                    f"got {len(arg_tys)}", expr.line, expr.col)
+            for arg, ty, port in zip(expr.args, arg_tys, comp.inputs):
+                if ty != port.ty:
+                    raise CompileError(
+                        f"argument for input port '{port.name}' of compound "
+                        f"'{expr.name}': expected {port.ty}, "
+                        f"got {type_name(ty)}", arg.line, arg.col)
+            return ("struct", expr.name)
+        raise CompileError(
+            f"unknown function or compound '{expr.name}'"
+            + _suggest(expr.name, list(ALL_BUILTIN_NAMES)
+                       + list(self.compounds)),
+            expr.line, expr.col)
+
+    def _check_binary(self, expr, env):
+        lt = self._check_expr(expr.lhs, env)
+        rt = self._check_expr(expr.rhs, env)
+        op = expr.op
+        result = None
+        if op in ("&&", "||"):
+            if lt == rt == "bool":
+                result = "bool"
+        elif op in ("==", "!="):
+            if lt == rt and lt in ("f32", "bool"):
+                result = "bool"
+        elif op in ("<", "<=", ">", ">="):
+            if lt == rt == "f32":
+                result = "bool"
+        elif op in ("+", "-"):
+            if lt == rt and lt in ("f32", "vec3"):
+                result = lt
+            elif op == "+" and lt == rt == "instances":
+                result = "instances"  # merge (concatenation)
+        elif op == "*":
+            if lt == rt == "f32":
+                result = "f32"
+            elif {lt, rt} == {"vec3", "f32"}:
+                result = "vec3"
+            elif lt == rt == "mat4":
+                result = "mat4"
+            elif lt == "mat4" and rt == "vec3":
+                result = "vec3"
+            elif lt == "mat4" and rt == "instances":
+                result = "instances"  # transform whole set
+        elif op == "/":
+            if lt == rt == "f32":
+                result = "f32"
+            elif lt == "vec3" and rt == "f32":
+                result = "vec3"
+        if result is None:
+            hint = ""
+            for ty in (lt, rt):
+                if isinstance(ty, tuple):
+                    ports = ", ".join(
+                        f"'.{p.name}'"
+                        for p in self.compounds[ty[1]].outputs)
+                    hint = f"; select an output port ({ports})"
+                    break
+            raise CompileError(
+                f"operator '{op}' does not apply to {type_name(lt)} and "
+                f"{type_name(rt)}{hint}", expr.line, expr.col)
+        return result

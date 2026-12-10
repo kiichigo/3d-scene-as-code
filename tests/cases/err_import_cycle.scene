@@ -1,0 +1,5 @@
+import "lib/cycle_a.scene";
+
+scene {
+  output cycle_a(1.0);
+}

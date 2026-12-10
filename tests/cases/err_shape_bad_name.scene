@@ -1,0 +1,4 @@
+scene {
+  let a = instances_one("my leg", mat4_identity());
+  instance a;
+}

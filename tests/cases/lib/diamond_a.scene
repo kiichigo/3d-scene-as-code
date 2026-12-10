@@ -1,0 +1,5 @@
+import "parts.scene";
+
+compound a_parts() -> (parts: instances) {
+  return unit_box(1.0).parts;
+}

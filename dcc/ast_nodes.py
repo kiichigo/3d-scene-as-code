@@ -1,0 +1,162 @@
+"""AST nodes. Every node carries source position; checker annotates .ty."""
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+@dataclass
+class Node:
+    line: int = 0
+    col: int = 0
+    ty: object = field(default=None, compare=False)
+
+
+# ---- expressions ----
+@dataclass
+class Num(Node):
+    value: float = 0.0
+
+
+@dataclass
+class Bool(Node):
+    value: bool = False
+
+
+@dataclass
+class Str(Node):
+    # String literal. Only valid as the shape name in instances_one("leg", m);
+    # shape names are compile-time symbols, not runtime string values.
+    value: str = ""
+
+
+@dataclass
+class Var(Node):
+    name: str = ""
+
+
+@dataclass
+class Call(Node):
+    name: str = ""
+    args: list = field(default_factory=list)
+
+
+@dataclass
+class Field(Node):
+    obj: object = None
+    name: str = ""
+
+
+@dataclass
+class Unary(Node):
+    op: str = ""
+    expr: object = None
+
+
+@dataclass
+class Binary(Node):
+    op: str = ""
+    lhs: object = None
+    rhs: object = None
+
+
+@dataclass
+class If(Node):
+    cond: object = None
+    then: object = None
+    els: object = None
+
+
+@dataclass
+class Collect(Node):
+    # collect i in range(n) { expr } -- merge instances over iterations.
+    # Pure expression form of a loop, so compounds can build part sets
+    # procedurally without mutation or side effects.
+    var: str = ""
+    count: object = None
+    body: object = None  # expression; must have type instances
+
+
+@dataclass
+class Block(Node):
+    # { let x = ...; expr } -- scoped let bindings + final expression.
+    stmts: list = field(default_factory=list)  # list[Let]
+    expr: object = None
+
+
+# ---- statements ----
+@dataclass
+class Let(Node):
+    names: list = field(default_factory=list)  # 1 name, or destructured ports
+    expr: object = None
+    destructure: bool = False  # True when written as let (a, b) = ...
+
+
+@dataclass
+class Return(Node):
+    exprs: list = field(default_factory=list)  # one per output port
+
+
+@dataclass
+class Instance(Node):
+    name: Optional[str] = None  # optional instance name (string literal)
+    expr: object = None
+
+
+@dataclass
+class Output(Node):
+    expr: object = None
+
+
+@dataclass
+class Assert(Node):
+    expr: object = None
+    # optional string-literal label: assert "top height" expr;
+    # printed instead of the line number (stable under edits)
+    label: Optional[str] = None
+
+
+@dataclass
+class For(Node):
+    var: str = ""
+    count: object = None  # expression; must be f32 with integral value >= 0
+    body: list = field(default_factory=list)
+
+
+# ---- declarations ----
+@dataclass
+class Port:
+    name: str
+    ty: str  # 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+    line: int = 0
+    col: int = 0
+
+
+@dataclass
+class Import:
+    # import "relative/path.scene"; -- path is relative to the importing
+    # file's directory. Imported files define compounds (and may import
+    # further); they must not contain a scene block.
+    path: str
+    line: int = 0
+    col: int = 0
+
+
+@dataclass
+class Compound:
+    name: str
+    inputs: list  # list[Port]
+    outputs: list  # list[Port]
+    body: list  # list of Let, ending with Return
+    line: int = 0
+    col: int = 0
+    source_file: str = ""  # filled in by the loader, for error messages
+
+
+@dataclass
+class Program:
+    compounds: list  # list[Compound]
+    scene: object  # list of statements, or None in a library file
+    imports: list = field(default_factory=list)  # list[Import]
+    # scene time parameter: [] for a static scene, or one Port (f32).
+    # Time is an explicit input to scene evaluation, never a global.
+    scene_params: list = field(default_factory=list)
+    scene_file: str = ""  # filled in by the loader

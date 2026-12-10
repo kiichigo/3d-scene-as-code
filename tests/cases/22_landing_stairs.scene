@@ -1,0 +1,22 @@
+// Landing staircases from the library (nested imports:
+// landing_stairs -> stairs + segment).
+import "../../lib/landing_stairs.scene";
+
+scene {
+  let l = stairs_l(2.0, 3.0, 0.90, 1.00, 0.25, 1.00);
+  let s = stairs_switchback(3.0, 2.0, 0.90, 1.00, 0.25, 1.00, 0.10);
+  let one = stairs_l(1.0, 1.0, 0.36, 0.90, 0.25, 0.90);
+  output instances_count(l.parts);
+  output l.top_y;
+  output l.landing_y;
+  output l.arrival;
+  output l.arrival_dir;
+  output instances_count(s.parts);
+  output s.landing_y;
+  output s.arrival;
+  output s.arrival_dir;
+  output instances_count(one.parts);
+  output one.landing_y;
+  assert l.top_y == 0.90;
+  assert s.top_y == 0.90;
+}

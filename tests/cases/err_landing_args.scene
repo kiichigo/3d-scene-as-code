@@ -1,0 +1,7 @@
+// Type error in a call to an imported compound.
+import "../../lib/landing_stairs.scene";
+
+scene {
+  let l = stairs_l(vec3(1.0, 2.0, 3.0), 3.0, 0.90, 1.00, 0.25, 1.00);
+  instance l.parts;
+}

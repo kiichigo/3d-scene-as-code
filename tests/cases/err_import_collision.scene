@@ -1,0 +1,10 @@
+// Local definition collides with an imported compound of the same name.
+import "../../lib/stairs.scene";
+
+compound stairs(steps: f32) -> (v: f32) {
+  return steps;
+}
+
+scene {
+  output stairs(1.0);
+}

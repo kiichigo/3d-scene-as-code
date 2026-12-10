@@ -1,0 +1,13 @@
+compound row(n: f32) -> (parts: instances) {
+  return collect i in range(n) {
+    let x = i * 2.0;
+    instances_one("cell", mat4_translation(vec3(x, i, 0.0)))
+  };
+}
+scene {
+  let r = row(3.0);
+  instance r.parts;
+  output instances_count(r.parts);
+  let none = row(0.0);
+  assert instances_count(none.parts) == 0.0;
+}

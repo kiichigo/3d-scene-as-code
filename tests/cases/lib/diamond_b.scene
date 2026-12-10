@@ -1,0 +1,5 @@
+import "parts.scene";
+
+compound b_parts() -> (parts: instances) {
+  return mat4_translation(vec3(2.0, 0.0, 0.0)) * unit_box(2.0).parts;
+}

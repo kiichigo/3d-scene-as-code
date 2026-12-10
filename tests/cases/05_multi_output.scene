@@ -1,0 +1,10 @@
+
+compound split(x: f32) -> (lo: f32, hi: f32) {
+  return (x - 1.0, x + 1.0);
+}
+scene {
+  let s = split(5.0);
+  output s.lo;
+  output s.hi;
+  output s.hi - s.lo;
+}

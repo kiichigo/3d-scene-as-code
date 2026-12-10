@@ -1,0 +1,8 @@
+compound part(x: f32) -> (parts: instances) {
+  return instances_one("a", mat4_translation(vec3(x, 0.0, 0.0)));
+}
+scene {
+  let a = part(0.0);
+  let b = part(1.0);
+  instance a.parts + b;
+}

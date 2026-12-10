@@ -1,0 +1,15 @@
+scene {
+  output atan2(1.0, 1.0);
+  output atan2(0.0, 0.0 - 1.0);
+  output tan(0.0);
+  output asin(1.0);
+  output acos(1.0);
+  output pow(2.0, 10.0);
+  output pow(2.0, 0.5);
+  output round(2.5);
+  output round(0.0 - 2.5);
+  output round(2.4);
+  // slope angle of a stair: rise 2.16 over run 3.12
+  output atan2(2.16, 3.12);
+  assert abs(tan(atan2(3.0, 4.0)) - 0.75) < 0.00001;
+}

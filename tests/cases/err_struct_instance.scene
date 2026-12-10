@@ -1,0 +1,6 @@
+compound place(offset: vec3) -> (m: mat4) {
+  return mat4_translation(offset);
+}
+scene {
+  instance place(vec3(0.0));
+}

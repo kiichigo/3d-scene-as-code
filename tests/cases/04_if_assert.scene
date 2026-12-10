@@ -1,0 +1,13 @@
+
+compound pick(flag: bool) -> (v: f32) {
+  return if flag { 10.0 } else { 20.0 };
+}
+scene {
+  let a = pick(true);
+  let b = pick(1.0 < 2.0 && false);
+  output a.v;
+  output b.v;
+  output a.v > b.v;
+  assert a.v == 10.0;
+  assert !(1.0 > 2.0);
+}

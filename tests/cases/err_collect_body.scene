@@ -1,0 +1,4 @@
+scene {
+  let a = collect i in range(2.0) { i };
+  instance a;
+}

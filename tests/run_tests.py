@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Test harness: compile each case scene, run it, compare numeric output.
+
+Case format: tests/cases/<name>.scene plus <name>.json:
+  {"instances": [{"name": "root" (optional), "m": [16 floats column-major]}],
+   "outputs":   [{"kind": "f32", "v": 1.5},
+                 {"kind": "vec3", "v": [x, y, z]},
+                 {"kind": "bool", "v": 1},
+                 {"kind": "mat4", "v": [16 floats]}]}
+or for compile-error cases:
+  {"error_contains": "substring of the expected error message"}
+Optional keys:
+  "args": ["--time", "1.0"]  -- passed to the scene executable
+  "frames": {"count": N, "instances_per_frame": M}
+      -- for --frames runs: frame marker lines and per-frame counts
+  "assert_fail_contains": ["substring", ...]
+      -- the run must exit nonzero and its stdout must contain each
+         substring (labeled assert / failure value display checks);
+         instances/outputs expectations still apply
+  "summary": {"instances": N, "shapes": {"leg": 4, ...},
+              "bounds_min": [x, y, z], "bounds_max": [x, y, z]}
+      -- for --summary runs: the compact outliner block
+
+Also verifies whole-graph optimization: after opt -O2, no call to a
+compound__ function may remain (boundaries erased by inlining).
+"""
+import importlib.util
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CASES = os.path.join(ROOT, "tests", "cases")
+TOL = 1e-5
+
+spec = importlib.util.spec_from_file_location(
+    "dcc_cli", os.path.join(ROOT, "dcc.py"))
+dcc_cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dcc_cli)
+from dcc.lexer import CompileError  # noqa: E402
+
+
+def close(a, b):
+    return math.isclose(a, b, rel_tol=0, abs_tol=TOL)
+
+
+def parse_output(text):
+    instances, outputs, asserts, frames, summaries = [], [], [], [], []
+    summary = None
+    for line in text.strip().splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "summary":
+            if parts[1] == "instances":
+                summary = {"instances": int(parts[2]), "shapes": {}}
+                summaries.append(summary)
+            elif parts[1] == "shape":
+                summary["shapes"][parts[2]] = int(parts[3])
+            elif parts[1] in ("bounds_min", "bounds_max"):
+                summary[parts[1]] = [float(x) for x in parts[2:5]]
+            else:
+                raise AssertionError(f"unparsed summary line: {line!r}")
+        elif parts[0] == "frame":
+            frames.append({"index": int(parts[1]),
+                           "t": float(parts[2].split("=")[1]),
+                           "instances": 0})
+        elif parts[0] == "instance":
+            rest = parts[1:]
+            name = None
+            try:
+                float(rest[0])
+            except ValueError:
+                name, rest = rest[0], rest[1:]
+            instances.append({"name": name, "m": [float(x) for x in rest]})
+            if frames:
+                frames[-1]["instances"] += 1
+        elif parts[0] == "output":
+            kind = parts[1]
+            vals = [float(x) for x in parts[2:]]
+            outputs.append({"kind": kind,
+                            "v": vals[0] if kind in ("f32", "bool") else vals})
+        elif parts[0] == "assert":
+            asserts.append(line)
+        else:
+            raise AssertionError(f"unparsed output line: {line!r}")
+    return instances, outputs, asserts, frames, summaries
+
+
+def check_case(name, src, expected, workdir):
+    case_path = os.path.join(CASES, name + ".scene")
+    if "error_contains" in expected:
+        try:
+            dcc_cli.compile_to_ir(src, base_dir=CASES, filename=case_path)
+        except CompileError as e:
+            assert expected["error_contains"] in str(e), \
+                f"error {e!r} does not contain {expected['error_contains']!r}"
+            return "error ok: " + str(e)
+        raise AssertionError("expected a compile error, but it compiled")
+
+    exe = os.path.join(workdir, name)
+    info = dcc_cli.build(src, exe, os.path.join(ROOT, "build"),
+                         use_cache=False, base_dir=CASES,
+                         filename=case_path)
+    # whole-graph optimization check: compounds must be inlined away.
+    # Match actual calls only: inlined block labels like
+    # "compound__stairs.exit728" legitimately remain in the IR.
+    with open(info["opt_ir"]) as f:
+        opt_ir = f.read()
+    assert not re.search(r"call [^@]*@compound__", opt_ir), \
+        "compound call survived optimization (boundary not erased)"
+
+    r = subprocess.run([exe] + expected.get("args", []),
+                       capture_output=True, text=True)
+    if "assert_fail_contains" in expected:
+        assert r.returncode != 0, \
+            f"expected assert failure, exit 0: {r.stdout}{r.stderr}"
+        for sub in expected["assert_fail_contains"]:
+            assert sub in r.stdout, \
+                f"stdout does not contain {sub!r}:\n{r.stdout}"
+    else:
+        assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
+    instances, outputs, asserts, frames, summaries = parse_output(r.stdout)
+    if "assert_fail_contains" not in expected:
+        for a in asserts:
+            assert a.startswith("assert ok"), f"scene assert failed: {a}"
+
+    if "summary" in expected:
+        exp = expected["summary"]
+        assert len(summaries) == 1, \
+            f"summary block count {len(summaries)} != 1"
+        got = summaries[0]
+        assert got["instances"] == exp["instances"], \
+            f"summary instances {got['instances']} != {exp['instances']}"
+        assert got["shapes"] == exp["shapes"], \
+            f"summary shapes {got['shapes']} != {exp['shapes']}"
+        for key in ("bounds_min", "bounds_max"):
+            if key in exp:
+                for g, e in zip(got[key], exp[key]):
+                    assert close(g, e), f"summary {key} {got[key]} != {exp[key]}"
+
+    if "frames" in expected:
+        exp_frames = expected["frames"]
+        assert len(frames) == exp_frames["count"], \
+            f"frame count {len(frames)} != expected {exp_frames['count']}"
+        for fr in frames:
+            assert fr["instances"] == exp_frames["instances_per_frame"], \
+                f"frame {fr['index']} instance count {fr['instances']} " \
+                f"!= expected {exp_frames['instances_per_frame']}"
+
+    # Flat instance list comparison; skipped for frame cases that set
+    # "instances": null (per-frame counts checked above instead).
+    exp_inst = expected.get("instances", [])
+    if exp_inst is not None:
+        assert len(instances) == len(exp_inst), \
+            f"instance count {len(instances)} != expected {len(exp_inst)}"
+        for got, exp in zip(instances, exp_inst):
+            if "name" in exp:
+                assert got["name"] == exp["name"], \
+                    f"instance name {got['name']!r} != {exp['name']!r}"
+            assert len(got["m"]) == 16
+            for i, (g, e) in enumerate(zip(got["m"], exp["m"])):
+                assert close(g, e), f"instance matrix[{i}] {g} != {e}"
+
+    exp_out = expected.get("outputs", [])
+    assert len(outputs) == len(exp_out), \
+        f"output count {len(outputs)} != expected {len(exp_out)}: {outputs}"
+    for got, exp in zip(outputs, exp_out):
+        assert got["kind"] == exp["kind"], \
+            f"output kind {got['kind']} != {exp['kind']}"
+        gv = got["v"] if isinstance(got["v"], list) else [got["v"]]
+        ev = exp["v"] if isinstance(exp["v"], list) else [exp["v"]]
+        assert len(gv) == len(ev)
+        for g, e in zip(gv, ev):
+            assert close(g, e), f"output {got['kind']} {g} != {e}"
+    return f"{len(instances)} instance(s), {len(outputs)} output(s), " \
+           f"{len(asserts)} assert(s)"
+
+
+def main():
+    names = sorted(f[:-6] for f in os.listdir(CASES) if f.endswith(".scene"))
+    only = sys.argv[1] if len(sys.argv) > 1 else None
+    passed = failed = 0
+    with tempfile.TemporaryDirectory() as workdir:
+        for name in names:
+            if only and only not in name:
+                continue
+            with open(os.path.join(CASES, name + ".scene")) as f:
+                src = f.read()
+            with open(os.path.join(CASES, name + ".json")) as f:
+                expected = json.load(f)
+            try:
+                detail = check_case(name, src, expected, workdir)
+                print(f"PASS {name} ({detail})")
+                passed += 1
+            except Exception as e:
+                print(f"FAIL {name}: {e}")
+                failed += 1
+    print(f"\n{passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

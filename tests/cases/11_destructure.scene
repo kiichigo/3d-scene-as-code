@@ -1,0 +1,12 @@
+compound split(x: f32) -> (lo: f32, hi: f32) {
+  return (x - 1.0, x + 1.0);
+}
+compound place(offset: vec3) -> (m: mat4) {
+  return mat4_translation(offset);
+}
+scene {
+  let (lo, hi) = split(5.0);
+  output lo + hi;
+  let (m) = place(vec3(1.0, 0.0, 0.0));
+  instance m;
+}

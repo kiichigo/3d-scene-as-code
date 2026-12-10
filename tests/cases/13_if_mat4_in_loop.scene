@@ -1,0 +1,15 @@
+
+scene {
+  for i in range(4.0) {
+    let m = if mod(i, 2.0) == 0.0 {
+      mat4_translation(vec3(i, 0.0, 0.0))
+    } else {
+      mat4_translation(vec3(0.0, i, 0.0))
+    };
+    instance m;
+  }
+  for i in range(0.0) {
+    instance mat4_identity();
+  }
+  output 1.0;
+}

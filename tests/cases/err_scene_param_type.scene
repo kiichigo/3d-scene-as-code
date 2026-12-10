@@ -1,0 +1,3 @@
+scene(t: vec3) {
+  output t.x;
+}

@@ -1,0 +1,14 @@
+scene {
+  // axes become matrix columns verbatim, origin is the translation
+  let m = mat4_basis(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0),
+                     vec3(1.0, 0.0, 0.0), vec3(10.0, 20.0, 30.0));
+  output transform_point(m, vec3(1.0, 2.0, 3.0));
+  output transform_dir(m, vec3(1.0, 0.0, 0.0));
+  output translation_of(m);
+  // no normalization: scaled axes stay scaled
+  let s = mat4_basis(vec3(2.0, 0.0, 0.0), vec3(0.0, 3.0, 0.0),
+                     vec3(0.0, 0.0, 4.0), vec3(0.0));
+  output transform_point(s, vec3(1.0, 1.0, 1.0));
+  assert abs(length(transform_point(m, vec3(1.0, 2.0, 3.0))
+                    - vec3(13.0, 21.0, 32.0))) < 0.001;
+}

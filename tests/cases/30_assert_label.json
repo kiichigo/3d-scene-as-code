@@ -1,0 +1,10 @@
+{
+ "instances": [],
+ "outputs": [],
+ "assert_fail_contains": [
+  "assert ok \"passing label\"",
+  "assert FAIL \"count mismatch\": 12 == 13 is false",
+  "assert FAIL line=6: 0.339999914 < 0.00100000005 is false",
+  "assert FAIL line=7"
+ ]
+}

@@ -1,0 +1,12 @@
+
+compound a(x: f32) -> (v: f32) {
+  let r = b(x);
+  return r.v;
+}
+compound b(x: f32) -> (v: f32) {
+  let r = a(x);
+  return r.v;
+}
+scene {
+  output 0.0;
+}

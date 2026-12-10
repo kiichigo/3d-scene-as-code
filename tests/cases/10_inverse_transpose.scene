@@ -1,0 +1,9 @@
+scene {
+  let m = mat4_translation(vec3(1.0, 2.0, 3.0))
+        * mat4_rotation_z(0.5)
+        * mat4_scale(vec3(2.0, 3.0, 4.0));
+  let should_be_identity = mat4_inverse(m) * m;
+  output should_be_identity;
+  let t = mat4_transpose(mat4_translation(vec3(1.0, 2.0, 3.0)));
+  output t;
+}

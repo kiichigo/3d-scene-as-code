@@ -1,0 +1,10 @@
+// Diamond import: both libraries import lib/parts.scene; it must be
+// loaded once, with no duplicate-compound error.
+import "lib/diamond_a.scene";
+import "lib/diamond_b.scene";
+
+scene {
+  instance a_parts().parts;
+  instance b_parts().parts;
+  output instances_count(a_parts().parts + b_parts().parts);
+}

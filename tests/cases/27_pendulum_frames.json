@@ -1,0 +1,13 @@
+{
+ "args": [
+  "--frames",
+  "5",
+  "--dt",
+  "0.25"
+ ],
+ "frames": {
+  "count": 5,
+  "instances_per_frame": 4
+ },
+ "instances": null
+}

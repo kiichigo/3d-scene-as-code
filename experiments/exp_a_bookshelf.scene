@@ -1,0 +1,145 @@
+// Parametric bookshelf: frame (sides, top/bottom boards, back, top cap,
+// feet), intermediate shelf boards, and rows of books whose thickness,
+// height and depth vary deterministically from slot to slot.
+//
+// Origin: floor centre of the bookshelf. Front faces +Z, back panel at -Z.
+//   width / height / depth : overall dimensions (height includes feet + cap)
+//   shelves                : number of book rows (compartments)
+//   books_per_shelf        : number of book slots in each row
+//
+// Part count = 9 + shelves + shelves * books_per_shelf
+//   (2 sides + 2 boards + 1 back + 1 cap + 4 feet = 10,
+//    plus (shelves - 1) intermediate boards, plus all books)
+
+compound bookshelf(width: f32, height: f32, depth: f32,
+                   shelves: f32, books_per_shelf: f32)
+    -> (parts: instances, count: f32, pitch: f32, inner_w: f32) {
+  let t = 0.025;        // board thickness
+  let back_t = 0.01;    // back panel thickness
+  let foot_h = 0.07;
+  let cap_t = 0.03;
+
+  let inner_w = width - 2.0 * t;
+  let body_bottom = foot_h;
+  let body_top = height - cap_t;
+  let body_h = body_top - body_bottom;
+  let body_cy = (body_bottom + body_top) * 0.5;
+
+  let interior_bottom = body_bottom + t;
+  let interior_top = body_top - t;
+  let interior_h = interior_top - interior_bottom;
+  let pitch = interior_h / shelves;
+
+  // Side panels
+  let sides = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("shelf_side",
+      mat4_translation(vec3(sx * (width * 0.5 - t * 0.5), body_cy, 0.0))
+        * mat4_scale(vec3(t, body_h, depth)))
+  };
+
+  // Bottom and top boards (between the sides)
+  let boards = collect i in range(2.0) {
+    let cy = if i == 0.0 { body_bottom + t * 0.5 } else { body_top - t * 0.5 };
+    instances_one("shelf_board",
+      mat4_translation(vec3(0.0, cy, 0.0))
+        * mat4_scale(vec3(inner_w, t, depth)))
+  };
+
+  // Back panel, inset slightly from the rear face
+  let back = instances_one("shelf_back",
+    mat4_translation(vec3(0.0, body_cy, -depth * 0.5 + back_t * 0.5 + 0.01))
+      * mat4_scale(vec3(inner_w, body_h - 2.0 * t, back_t)));
+
+  // Top cap, slightly overhanging
+  let cap = instances_one("shelf_cap",
+    mat4_translation(vec3(0.0, height - cap_t * 0.5, 0.0))
+      * mat4_scale(vec3(width + 0.04, cap_t, depth + 0.04)));
+
+  // Four feet
+  let feet = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { -1.0 } else { 1.0 };
+    let sz = if i < 2.0 { -1.0 } else { 1.0 };
+    instances_one("shelf_foot",
+      mat4_translation(vec3(sx * (width * 0.5 - 0.05), foot_h * 0.5,
+                            sz * (depth * 0.5 - 0.05)))
+        * mat4_scale(vec3(0.05, foot_h, 0.05)))
+  };
+
+  // Intermediate shelf boards between rows
+  let shelf_boards = collect k in range(shelves - 1.0) {
+    let cy = interior_bottom + (k + 1.0) * pitch;
+    instances_one("shelf_board",
+      mat4_translation(vec3(0.0, cy, 0.005))
+        * mat4_scale(vec3(inner_w, t, depth - 0.03)))
+  };
+
+  // Books: one per slot, deterministic variation in thickness/height/depth.
+  // Front faces are roughly aligned, inset a little from the front edge.
+  let slot_w = inner_w / books_per_shelf;
+  let clear_h = pitch - t;
+  let books = collect r in range(shelves) {
+    let floor_y = if r == 0.0 { interior_bottom }
+                  else { interior_bottom + r * pitch + t * 0.5 };
+    collect b in range(books_per_shelf) {
+      let v1 = mod(b * 37.0 + r * 17.0, 10.0) / 9.0;
+      let v2 = mod(b * 23.0 + r * 29.0 + 3.0, 10.0) / 9.0;
+      let v3 = mod(b * 11.0 + r * 7.0 + 5.0, 10.0) / 9.0;
+      let book_t = slot_w * (0.5 + 0.42 * v1);
+      let book_h = clear_h * (0.62 + 0.32 * v2);
+      let book_d = (depth - 0.07) * (0.75 + 0.2 * v3);
+      let cx = -inner_w * 0.5 + (b + 0.5) * slot_w;
+      let cz = depth * 0.5 - 0.03 - book_d * 0.5;
+      let m = mat4_translation(vec3(cx, floor_y + book_h * 0.5, cz))
+                * mat4_scale(vec3(book_t, book_h, book_d));
+      let pick = mod(b + r * 3.0, 4.0);
+      if pick < 1.0 { instances_one("book_red", m) }
+      else { if pick < 2.0 { instances_one("book_blue", m) }
+             else { if pick < 3.0 { instances_one("book_green", m) }
+                    else { instances_one("book_tan", m) } } }
+    }
+  };
+
+  let parts = sides + boards + back + cap + feet + shelf_boards + books;
+  let count = 9.0 + shelves + shelves * books_per_shelf;
+  return (parts, count, pitch, inner_w);
+}
+
+scene {
+  // Three variations side by side: wide/low, standard, narrow/tall.
+  let wide     = bookshelf(1.4, 1.1, 0.30, 3.0, 18.0);
+  let standard = bookshelf(0.9, 1.8, 0.32, 5.0, 12.0);
+  let narrow   = bookshelf(0.6, 2.0, 0.28, 6.0, 8.0);
+
+  instance mat4_translation(vec3(-1.35, 0.0, 0.0)) * wide.parts;
+  instance standard.parts;
+  instance mat4_translation(vec3(0.95, 0.0, 0.0)) * narrow.parts;
+
+  output instances_count(wide.parts);
+  output instances_count(standard.parts);
+  output instances_count(narrow.parts);
+  output standard.pitch;
+  output standard.inner_w;
+
+  // Part counts as a function of the parameters:
+  //   count = 9 + shelves + shelves * books_per_shelf
+  assert instances_count(wide.parts) == 9.0 + 3.0 + 3.0 * 18.0;
+  assert instances_count(standard.parts) == 9.0 + 5.0 + 5.0 * 12.0;
+  assert instances_count(narrow.parts) == 9.0 + 6.0 + 6.0 * 8.0;
+
+  // The count output port agrees with the actual instance list.
+  assert wide.count == instances_count(wide.parts);
+  assert standard.count == instances_count(standard.parts);
+  assert narrow.count == instances_count(narrow.parts);
+
+  // Dimensions: standard shelf pitch = ((1.8 - 0.03 - 0.07) - 2*0.025) / 5
+  //                                   = 1.65 / 5 = 0.33
+  assert abs(standard.pitch - 0.33) < 0.0001;
+  // Inner width = width - 2 * board thickness = 0.9 - 0.05 = 0.85
+  assert abs(standard.inner_w - 0.85) < 0.0001;
+  assert standard.inner_w < 0.9;
+  // Every row is tall enough for books (pitch well above board thickness).
+  assert wide.pitch > 0.25;
+  assert standard.pitch > 0.25;
+  assert narrow.pitch > 0.25;
+}

@@ -1,0 +1,45 @@
+// Pendulum wave: a row of pendulums whose lengths differ slightly, so
+// their periods differ and the row cycles through wave patterns.
+// Time is the scene's explicit input: scene(t: f32). Each pendulum
+// receives t as an ordinary argument -- no hidden global clock.
+//
+// Run one frame:   python3 dcc.py run examples/pendulum.scene --time 1.0
+// Run frames:      python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
+// Animated preview: python3 tools/preview_gif.py examples/pendulum.scene
+import "../lib/pendulum.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  let n = 12.0;
+  let pivot_h = 1.7;
+  let spacing = 0.38;
+  let x0 = 0.0 - (n - 1.0) * spacing * 0.5;
+
+  // support frame: two posts and a top bar the pendulums hang from
+  let post_l = instances_one("frame",
+    mat4_translation(vec3(x0 - 0.35, pivot_h * 0.5, 0.0))
+      * mat4_scale(vec3(0.06, pivot_h, 0.06)));
+  let post_r = instances_one("frame",
+    mat4_translation(vec3(0.0 - x0 + 0.35, pivot_h * 0.5, 0.0))
+      * mat4_scale(vec3(0.06, pivot_h, 0.06)));
+  let bar = segment(vec3(x0 - 0.35, pivot_h, 0.0),
+                    vec3(0.0 - x0 + 0.35, pivot_h, 0.0),
+                    0.05, 0.05, 0.0);
+  instance post_l + post_r + instances_one("frame", bar.m);
+
+  // pendulum i gets angular frequency omega0 + i*domega, realized by
+  // choosing its length L = g / omega^2; all start in phase at t = 0
+  let omega0 = 2.6;
+  let domega = 0.09;
+  let row = collect i in range(n) {
+    let omega = omega0 + i * domega;
+    let length = 9.81 / (omega * omega);
+    pendulum(t, length, 0.45, 0.0,
+             vec3(x0 + i * spacing, pivot_h, 0.0)).parts
+  };
+  instance row;
+
+  // 3 frame parts + 2 per pendulum
+  assert instances_count(row) == 2.0 * n;
+  output instances_count(row);
+}

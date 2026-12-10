@@ -1,0 +1,34 @@
+// Straight staircase from the library: part count and top height as
+// functions of step count, plus the stringer top end position derived
+// in the scene from the compound's angle/run outputs (validates the
+// atan2 angle and rotation_x sign together).
+import "../../lib/stairs.scene";
+
+scene {
+  let a = stairs(5.0, 0.90, 0.90, 0.25);
+  let b = stairs(12.0, 2.16, 1.00, 0.26);
+  let c = stairs(1.0, 0.18, 0.90, 0.25);
+  // part count is a function of step count: 4*steps + 6
+  output instances_count(a.parts);
+  output instances_count(b.parts);
+  output instances_count(c.parts);
+  // top tread surface = requested total height, for any step count
+  output a.top_y;
+  output b.top_y;
+  output b.run;
+  output b.angle;
+  // stringer top end: center of the sloped stringer box pushed half
+  // the slope length along its local +Z
+  let slope = sqrt(b.run * b.run + 2.16 * 2.16);
+  let stringer_mat = mat4_translation(vec3(0.0, 2.16 * 0.5 - 0.11, b.run * 0.5))
+    * mat4_rotation_x(0.0 - b.angle);
+  let slope_top = transform_point(stringer_mat, vec3(0.0, 0.0, slope * 0.5));
+  output slope_top;
+  assert instances_count(a.parts) == 26.0;
+  assert instances_count(b.parts) == 54.0;
+  assert instances_count(c.parts) == 10.0;
+  assert a.top_y == 0.90;
+  assert b.top_y == 2.16;
+  // stringer top end lands at (y = total_h - 0.11, z = run)
+  assert abs(length(slope_top - vec3(0.0, 2.05, 3.12))) < 0.001;
+}

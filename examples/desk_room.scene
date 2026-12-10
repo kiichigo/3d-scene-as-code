@@ -1,0 +1,51 @@
+// Hierarchical procedural modeling with instances values:
+// desk (lib/desk.scene) -> room (grid of desks) -> building (stacked
+// floors). Each level is a compound returning an instances value; the
+// level above transforms and merges it. No side effects anywhere.
+import "../lib/desk.scene";
+
+compound room(cols: f32, rows: f32) -> (parts: instances) {
+  let desks = collect r in range(rows) {
+    collect c in range(cols) {
+      mat4_translation(vec3(c * 1.8 - (cols - 1.0) * 0.9, 0.0,
+                            r * 1.6 - (rows - 1.0) * 0.8))
+        * desk(1.4, 0.7, 0.72).parts
+    }
+  };
+  let floor = instances_one("floor",
+    mat4_translation(vec3(0.0, -0.03, 0.0))
+      * mat4_scale(vec3(cols * 1.8 + 0.6, 0.06, rows * 1.6 + 0.6)));
+  let board = instances_one("whiteboard",
+    mat4_translation(vec3(0.0, 1.5, -(rows * 0.8 + 0.25)))
+      * mat4_scale(vec3(3.2, 1.2, 0.05)));
+  return floor + desks + board;
+}
+
+compound building(floors: f32) -> (parts: instances) {
+  let stacked = collect f in range(floors) {
+    mat4_translation(vec3(0.0, f * 3.0, 0.0)) * room(3.0, 2.0).parts
+  };
+  let roof = instances_one("roof",
+    mat4_translation(vec3(0.0, floors * 3.0 - 0.1, 0.0))
+      * mat4_scale(vec3(6.2, 0.15, 4.0)));
+  return stacked + roof;
+}
+
+scene {
+  let b = building(3.0);
+  instance b.parts;
+  // per room: 3*2 desks * 6 parts + floor + board = 38
+  // building: 3 floors * 38 + roof = 115
+  output instances_count(b.parts);
+  assert instances_count(b.parts) == 115.0;
+
+  // part breakdown and overall dimensions by query, without reading
+  // the 115 instance lines
+  assert "desk legs: 3 floors x 6 desks x 4"
+    instances_count_shape(b.parts, "desk_leg") == 72.0;
+  assert "one floor slab per storey"
+    instances_count_shape(b.parts, "floor") == 3.0;
+  assert "roof top = 3 storeys + roof slab"
+    abs(instances_bounds_max(b.parts).y - 8.975) < 0.001;
+  output instances_bounds_max(b.parts) - instances_bounds_min(b.parts);
+}

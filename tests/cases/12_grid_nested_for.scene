@@ -1,0 +1,8 @@
+
+scene {
+  for ix in range(3.0) {
+    for iz in range(2.0) {
+      instance mat4_translation(vec3(ix, 0.0, iz));
+    }
+  }
+}

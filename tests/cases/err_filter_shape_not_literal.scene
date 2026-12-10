@@ -1,0 +1,5 @@
+scene {
+  let parts = instances_empty();
+  let name = 1.0;
+  output instances_count_shape(parts, name);
+}

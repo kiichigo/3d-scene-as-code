@@ -1,0 +1,3 @@
+scene {
+  output instances_count_shape(mat4_identity(), "leg");
+}

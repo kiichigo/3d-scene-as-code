@@ -138,6 +138,15 @@ python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 
 # USDエクスポートの検証（生成USDAと数値出力の一致）
 python3 tests/test_export_usd.py
+
+# glTFエクスポート（v0.47）。UE/Unity向けの出口（USDはMaya/UEの
+# 共通分母）。既定は単一ファイルGLB、-o *.gltf でJSON+兄弟.bin。
+# 由来パスはノード階層、材質はPBR、フレーム列はTRSチャネル＋
+# 動くgeometryはモーフターゲットとしてベイクされる
+python3 tools/export_gltf.py experiments/exp_d_cafe.scene
+python3 tools/export_gltf.py examples/pendulum.scene --frames 96 --dt 0.0416667
+python3 tools/export_gltf.py examples/cloth.scene --frames 25 --dt 0.1
+python3 tests/test_export_gltf.py
 # 実USD実装（pxr）での検証（v0.26）。usd-coreは検証専用venvに閉じ、
 # プロジェクトの実行時依存にはしない。レンダリング自体は未実施
 ~/workspace/venvs/usd/bin/python tests/test_usd_pxr.py
@@ -356,6 +365,9 @@ scene {
 - `tools/export_usd.py` — USD（USDAテキスト）エクスポート
   （形状名グループ＋部品ごとのXform/Cube、geometry値はMeshプリム、
   フレーム列はtimeSamples）
+- `tools/export_gltf.py` — glTF 2.0（GLB／.gltf+.bin）エクスポート
+  （由来パス＝ノード階層、箱メッシュ共有、PBR材質、
+  フレーム列はTRSチャネル＋モーフターゲット。UE/Unity向け、v0.47）
 - `tools/preview_splats.py` — ガウシアンの等角投影プレビュー
   （共分散の楕円投影＋深度ソート＋アルファブレンド）
 - `tools/preview_geometry.py` — メッシュの等角投影プレビュー

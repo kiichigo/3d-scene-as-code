@@ -1723,6 +1723,18 @@ python3 tools/preview_gif.py examples/double_pendulum.scene --frames 192 --dt 0.
 python3 tools/export_usd.py examples/stairs.scene
 python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 
+# glTF 2.0エクスポート（v0.47）。既定はGLB単一ファイル
+# build/<シーン名>.glb、-o *.gltf でJSON＋兄弟.bin。
+# 座標は変換なし（右手系Y-up・メートル・列優先で一致）。
+# 由来パスはノード階層、葉は単位箱メッシュ（材質ごとに共有）、
+# geometryは材質ごとにプリミティブ分割、材質はPBR
+# metallic-roughness（metallic 0、透明はalphaMode BLEND）。
+# フレーム列はTRSチャネル（行列分解、せん断は落ちる）＋
+# 動くgeometryはモーフターゲット。同一性が安定しない
+# フレーム列はエラー。splatsは対象外
+python3 tools/export_gltf.py examples/materials.scene
+python3 tools/export_gltf.py examples/pendulum.scene --frames 96 --dt 0.0416667
+
 # ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と
 # OBJエクスポート（既定 build/<シーン名>.obj）
 python3 tools/preview_geometry.py examples/geometry.scene

@@ -2104,7 +2104,13 @@ compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
   （英数字・`_`・`.`・`-`、空白禁止）。他の型を渡すとエラー。
 - `output 式;`：f32 / i32 / bool / vec3 / mat4 / shape / path の
   値を出力（検証用）。shape は `output shape <名前>`、path は
-  `output path <パス>` 行になる。
+  `output path <パス>` 行になる。名前付き形
+  `output "名前" 式;`（v1.25）は `output <名前> <型> ...` 行に
+  なり、ホスト（数値探索・プラグイン）が位置でなく名前で
+  値を読める。名前は識別子形（英数字・`_`・`.`・`-`）で、
+  型名（f32 等）は予約され使えない。単独の文字列は従来通り
+  shape/path 値の出力。制約違反や誤差の大きさを名前付きで
+  公開するのが数値探索（下記）の前提になる。
 - `assert 式;` / `assert "ラベル" 式;`：bool 式。ラベル付きでは
   出力に行番号ではなくラベルが出る（編集で変わらず差分ノイズに
   ならない）。式が f32 の比較（`==` `<` 等）の場合、失敗時に
@@ -3817,6 +3823,29 @@ python3 dcc.py run examples/scene_params.scene \
   --param seat_w=0.7 --param steps=16 --param with_back=false \
   --param tint=0.2,0.4,0.9
 
+# 数値のみ評価（v1.25）：形状の出力行（instance / material /
+# splat / geometry / instanced ブロック）を止め、output /
+# assert / require / note / summary 行だけを出す。多数の候補を
+# 評価するホスト（下記の数値探索）が、捨てる形状の印字に
+# 払わないため。--summary の個数は記録が残るので不変
+python3 dcc.py run examples/search_room.scene --values-only
+
+# 数値探索（v1.25、制作時探索）：探索対象パラメータと範囲・
+# 制約（名前付き output への不等式）・評価関数（名前付き
+# output の重み付き和）を JSON で宣言し、決定的グリッド＋
+# パターン探索の局所精密化で解を求める。コンパイルは1回、
+# 候補評価は実行ファイルの --values-only 繰り返し。結果は
+# 機械可読 JSON（候補・制約充足と違反量・評価値・評価回数・
+# 停止理由）で、解が見つからなければ infeasible_in_grid
+# （グリッド内に解が無い、という主張で、解の不存在の証明
+# ではない）と最小違反候補を返す。得られた値はシーンの
+# 既定値等に焼き込み、探索条件は note と assert でシーンに
+# 残すのが定型（評価時探索＝シーン評価のたびに解く形とは
+# 区別する。IK のような動的拘束は後者、家具配置のような
+# 固定値は前者）。実例は部屋に椅子1脚を置く
+# examples/search_room.scene + examples/search_room.json
+python3 tools/search.py examples/search_room.json
+
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結
 # ファイルで、外部リクエストなしに file:// で開ける。
@@ -4060,6 +4089,7 @@ instance <name> <16 floats>     // 要素行は通常の instance 行
 splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
                                 // 共分散は対称行列の上三角、opacity/colorは線形値
 output f32 <v>  /  output i32 <v>  /  output bool <0|1>
+output <名前> <型> ...            // 名前付き出力（v1.25）
 output vec3 <x> <y> <z>
 output mat4 <16 floats>
 output frame <16 floats>            // 接続フレーム（v0.60）

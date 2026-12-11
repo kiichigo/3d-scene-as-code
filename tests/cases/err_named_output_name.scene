@@ -1,0 +1,3 @@
+scene {
+  output "f32" 1.0;
+}

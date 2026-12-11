@@ -41,6 +41,17 @@
  *                              before each frame's output
  * Static scenes ignore t. Assert failures accumulate across frames.
  *
+ * Values-only evaluation (v1.25): --values-only suppresses the
+ * shape emission lines (instance / material / splat / geometry /
+ * instanced blocks) and keeps output / assert / require / note /
+ * summary lines, so a host that evaluates many candidates (the
+ * numeric search in tools/search.py) pays for the numbers it
+ * reads, not for printing geometry it discards. Emission records
+ * for --summary are still kept, so summary counts are unchanged.
+ * Named output (v1.25): output "name" expr; prints
+ * "output <name> <kind> ..." so values are read by name, not by
+ * position; unnamed output keeps the old line form.
+ *
  * Scene parameters (v0.64): declared typed host inputs beyond time
  * (scene(t: f32, seat_w: f32 = 0.45 in [0.25, 0.8], ...)), read at
  * scene entry via rt_param_*; --param name=value overrides the
@@ -757,6 +768,10 @@ static void print_mat(const float *m) {
 
 /* ---- emitted-instance record (for --summary) ---- */
 
+/* --values-only (v1.25): suppress shape emission lines, keep
+ * output/assert/note/summary. Set by main() or dcc_set_values_only. */
+static int values_only = 0;
+
 typedef struct {
     const char *shape; /* shape kind (last path segment); NULL unnamed */
     float m[16];
@@ -793,11 +808,13 @@ static const char *kind_of(const char *name) {
 
 static void emit_instance_faces(const char *name, const float *m,
                                 long long faces) {
-    printf("instance");
-    if (name) printf(" %s", name);
-    printf(" ");
-    print_mat(m);
-    printf("\n");
+    if (!values_only) {
+        printf("instance");
+        if (name) printf(" %s", name);
+        printf(" ");
+        print_mat(m);
+        printf("\n");
+    }
     record_emitted(kind_of(name), m);
     emitted_instance_faces += faces;
 }
@@ -810,8 +827,21 @@ void rt_instance(const char *name, const float *m) {
     emit_instance(name, m);
 }
 
-void rt_output_f32(float v) { printf("output f32 %.9g\n", (double)v); }
-void rt_output_i32(int v) { printf("output i32 %d\n", v); }
+/* Named output (v1.25): name is NULL for the unnamed form, which
+ * keeps the old "output <kind> ..." line byte-identical. */
+static void print_output_prefix(const char *name, const char *kind) {
+    if (name) printf("output %s %s", name, kind);
+    else printf("output %s", kind);
+}
+
+void rt_output_f32(const char *name, float v) {
+    print_output_prefix(name, "f32");
+    printf(" %.9g\n", (double)v);
+}
+void rt_output_i32(const char *name, int v) {
+    print_output_prefix(name, "i32");
+    printf(" %d\n", v);
+}
 
 /* i32 arithmetic helpers (v0.34). Division truncates toward zero,
  * remainder takes the dividend's sign (C semantics, matching the
@@ -943,12 +973,17 @@ float rt_noise_f32(float x, float y, float z, float seed) {
     float y1 = x01 + (x11 - x01) * fy;
     return y0 + (y1 - y0) * fz;
 }
-void rt_output_bool(int v) { printf("output bool %d\n", v ? 1 : 0); }
-void rt_output_vec3(float x, float y, float z) {
-    printf("output vec3 %.9g %.9g %.9g\n", (double)x, (double)y, (double)z);
+void rt_output_bool(const char *name, int v) {
+    print_output_prefix(name, "bool");
+    printf(" %d\n", v ? 1 : 0);
 }
-void rt_output_mat4(const float *m) {
-    printf("output mat4 ");
+void rt_output_vec3(const char *name, float x, float y, float z) {
+    print_output_prefix(name, "vec3");
+    printf(" %.9g %.9g %.9g\n", (double)x, (double)y, (double)z);
+}
+void rt_output_mat4(const char *name, const float *m) {
+    print_output_prefix(name, "mat4");
+    printf(" ");
     print_mat(m);
     printf("\n");
 }
@@ -956,15 +991,18 @@ void rt_output_mat4(const float *m) {
 /* Connection frame (v0.60): rigid transform, same 16-float
  * column-major layout as mat4; the distinct output kind keeps
  * the type visible in the numeric output. */
-void rt_output_frame(const float *m) {
-    printf("output frame ");
+void rt_output_frame(const char *name, const float *m) {
+    print_output_prefix(name, "frame");
+    printf(" ");
     print_mat(m);
     printf("\n");
 }
 
 /* Unit quaternion (v1.04), components in (x, y, z, w) order. */
-void rt_output_quat(float x, float y, float z, float w) {
-    printf("output quat %.9g %.9g %.9g %.9g\n",
+void rt_output_quat(const char *name, float x, float y, float z,
+                    float w) {
+    print_output_prefix(name, "quat");
+    printf(" %.9g %.9g %.9g %.9g\n",
            (double)x, (double)y, (double)z, (double)w);
 }
 
@@ -976,12 +1014,14 @@ void rt_output_quat(float x, float y, float z, float w) {
  * The two types are distinct in the checker (a shape wired into
  * a path port is a compile error); at runtime both are just the
  * interned string the path/shape builtins already took. */
-void rt_output_shape(const char *name) {
-    printf("output shape %s\n", name);
+void rt_output_shape(const char *name, const char *shape) {
+    print_output_prefix(name, "shape");
+    printf(" %s\n", shape);
 }
 
-void rt_output_path(const char *path) {
-    printf("output path %s\n", path);
+void rt_output_path(const char *name, const char *path) {
+    print_output_prefix(name, "path");
+    printf(" %s\n", path);
 }
 
 int rt_shape_equal(const char *a, const char *b) {
@@ -1473,6 +1513,7 @@ static void print_material_line(const char *keyword,
                                 const float color[3], float opacity,
                                 float roughness,
                                 const float emissive[3]) {
+    if (values_only) return;
     printf("%s %.9g %.9g %.9g %.9g %.9g", keyword,
            (double)color[0], (double)color[1], (double)color[2],
            (double)opacity, (double)roughness);
@@ -1938,7 +1979,7 @@ static int emitted_splats = 0;
 static float splat_mn[3], splat_mx[3];
 
 void rt_splats_emit(RtSplats *a) {
-    for (int i = 0; i < a->count; i++) {
+    for (int i = 0; !values_only && i < a->count; i++) {
         const RtSplat *s = &a->items[i];
         printf("splat %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g "
                "%.9g %.9g %.9g %.9g\n",
@@ -7249,6 +7290,7 @@ static void record_emitted_geometry(RtGeometry *a, const char *name) {
  * instanced block stay plain "instance" lines, so older tools
  * still see every element at box granularity. */
 static void print_geometry_body(RtGeometry *a, const char *prefix) {
+    if (values_only) return;
     char kw[32];
     for (int i = 0; i < a->mcount; i++) {
         RtMaterial *m = &a->materials[i];
@@ -7291,8 +7333,9 @@ static void print_geometry_body(RtGeometry *a, const char *prefix) {
 }
 
 void rt_geometry_emit(RtGeometry *a, const char *name) {
-    printf("geometry %s %d %d\n", name ? name : "(none)",
-           a->vcount, a->fcount);
+    if (!values_only)
+        printf("geometry %s %d %d\n", name ? name : "(none)",
+               a->vcount, a->fcount);
     print_geometry_body(a, "geometry");
     if (a->vcount) {
         float mn[3], mx[3];
@@ -7355,7 +7398,7 @@ void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
             continue; /* suppressed by empty binding */
         nelem++;
     }
-    printf("instanced %d %d\n", nproto, nelem);
+    if (!values_only) printf("instanced %d %d\n", nproto, nelem);
     for (int i = 0; i < table->count; i++) {
         RtGeometry *g = table->items[i].geom;
         if (g->fcount == 0) continue;
@@ -7367,11 +7410,13 @@ void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
                 break;
             }
         if (!used) continue;
-        printf("prototype %s %d %d\n", table->items[i].shape,
-               g->vcount, g->fcount);
-        if (table->items[i].paint_path)
-            printf("prototype_paint %s\n",
-                   table->items[i].paint_path);
+        if (!values_only) {
+            printf("prototype %s %d %d\n", table->items[i].shape,
+                   g->vcount, g->fcount);
+            if (table->items[i].paint_path)
+                printf("prototype_paint %s\n",
+                       table->items[i].paint_path);
+        }
         print_geometry_body(g, "prototype");
         emitted_instanced_prototypes++;
     }
@@ -11588,6 +11633,8 @@ int dcc_set_param(int index, double x, double y, double z) {
     return param_set_checked(index, x, y, z, NULL, 0);
 }
 
+void dcc_set_values_only(int on) { values_only = on ? 1 : 0; }
+
 int dcc_eval(double t) {
     assert_failures = 0;
     require_site_count = 0;
@@ -11625,6 +11672,8 @@ int main(int argc, char **argv) {
             dt = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--summary") == 0) {
             summary = 1;
+        } else if (strcmp(argv[i], "--values-only") == 0) {
+            values_only = 1;
         } else if (strcmp(argv[i], "--sim-stats") == 0) {
             sim_stats_flag = 1;
         } else if (strcmp(argv[i], "--no-sim-cache") == 0) {
@@ -11635,8 +11684,8 @@ int main(int argc, char **argv) {
             fprintf(stderr,
                     "usage: %s [--time <t>] [--frames <n> --dt <dt>] "
                     "[--param name=value]... [--list-params] "
-                    "[--summary] [--sim-stats] [--no-sim-cache] "
-                    "[--arena-stats]\n",
+                    "[--summary] [--values-only] [--sim-stats] "
+                    "[--no-sim-cache] [--arena-stats]\n",
                     argv[0]);
             return 2;
         }

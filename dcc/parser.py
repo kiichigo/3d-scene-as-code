@@ -62,7 +62,8 @@ Grammar (v0.6):
                 as a shared-representation block, v0.98)
               | 'splats' expr ';'   (emit a Gaussian set, v0.10)
               | 'geometry' STRING? expr ';'  (emit a mesh, v0.12)
-              | 'output' expr ';'
+              | 'output' STRING? expr ';'   (optional name, v1.25;
+                a lone string is still a shape/path value output)
               | 'assert' STRING? expr ';'   (optional label)
               | 'note' STRING STRING ';'          (key, text; v0.39)
               | 'note' STRING STRING STRING ';'   (target path, key, text)
@@ -106,6 +107,8 @@ Grammar (v0.6):
                 -- field/port access and array indexing a[i]
   block_body := ('let' ... ';')* expr
 """
+import re
+
 from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
@@ -570,9 +573,27 @@ class Parser:
                                   kind="geometry")
             if t.text == "output":
                 kw = self.next()
+                label = None
+                # output "name" expr; (v1.25): a leading string
+                # followed by more than ';' is the value's name;
+                # a lone string stays a shape/path value output.
+                if (self.peek().kind == "string"
+                        and self.toks[self.i + 1].text != ";"):
+                    tok = self.next()
+                    label = tok.text
+                    if (not re.fullmatch(
+                            r"[A-Za-z_][A-Za-z0-9_.-]*", label)
+                            or label in ("f32", "i32", "bool",
+                                         "vec3", "mat4", "frame",
+                                         "quat", "shape", "path")):
+                        self.error(
+                            "output name must be an identifier-like "
+                            f"token (got {label!r}); it is printed "
+                            "unquoted as 'output <name> <kind> ...'",
+                            tok)
                 expr = self.parse_expr()
                 self.expect_sym(";")
-                return A.Output(kw.line, kw.col, None, expr)
+                return A.Output(kw.line, kw.col, None, expr, label)
             if t.text == "assert":
                 kw = self.next()
                 label = None

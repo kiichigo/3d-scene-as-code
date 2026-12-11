@@ -182,6 +182,11 @@ class Instance(Node):
 @dataclass
 class Output(Node):
     expr: object = None
+    # optional string-literal name: output "penetration" expr;
+    # (v1.25) printed as `output penetration f32 <v>` so a host
+    # (search / plugin) can read values by name instead of by
+    # position. Unnamed output keeps the old line form.
+    label: Optional[str] = None
 
 
 @dataclass

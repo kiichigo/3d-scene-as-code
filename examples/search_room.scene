@@ -1,0 +1,76 @@
+// Numeric search trial (v1.25): place one extra reading chair in
+// the lib room. The chair pose (chair_x / chair_z / chair_yaw) is
+// a scene parameter set; the scene publishes the constraint
+// violations and objective components as named outputs, and
+// tools/search.py searches the pose grid against
+// examples/search_room.json:
+//
+//   python3 tools/search.py examples/search_room.json
+//
+// The defaults below are the baked search result (see the
+// "search" note); the desired spot (1.9, 1.35) itself is not
+// feasible -- it crowds the entry probe and the floor edge --
+// so the optimum is a trade-off the author would otherwise
+// find by hand-iterating coordinates. The asserts pin the
+// baked pose; during the search, candidate poses that violate
+// them still print their named outputs, which is what the
+// search ranks by.
+import "../lib/room.scene";
+import "../lib/chair.scene";
+
+scene(chair_x: f32 = 1.90625 in [-2.0, 2.0],
+      chair_z: f32 = 0.875 in [-1.5, 1.5],
+      chair_yaw: f32 = -2.356192 in [-3.14159, 3.14159]) {
+  let r = room(0.0);
+
+  // the movable reading chair, teal so it reads as the searched
+  // part against the room's own furniture
+  let c = chair(0.45, 0.45, 0.45, 0.45);
+  let frame = mat4_translation(vec3(chair_x, 0.0, chair_z))
+    * mat4_rotation_y(chair_yaw);
+  let movable = instances_color(
+    instances_prefix(frame * c.parts, "search/chair"),
+    vec3(0.05, 0.45, 0.5));
+
+  let furniture = r.desk_parts + r.chair_parts + r.shelf_parts;
+  // entry swing probe in the south-east corner: keep clear
+  let entry = instances_one("entry_probe",
+    mat4_translation(vec3(2.05, 0.5, 1.6))
+      * mat4_scale(vec3(0.8, 1.0, 0.8)));
+
+  let pen_furniture = instances_penetration(movable, furniture);
+  let pen_walls = instances_penetration(movable, r.walls);
+  let pen_entry = instances_penetration(movable, entry);
+  let bmin = instances_bounds_min(movable);
+  let bmax = instances_bounds_max(movable);
+  let floor_margin = min(min(bmin.x + 2.5, 2.5 - bmax.x),
+                         min(bmin.z + 2.0, 2.0 - bmax.z));
+  let dx = chair_x - 1.9;
+  let dz = chair_z - 1.35;
+  let dist_desired = sqrt(dx * dx + dz * dz);
+  let yaw_err = abs(chair_yaw + 2.35);
+
+  instance r.parts;
+  instance movable;
+
+  // constraint / objective values for the search (v1.25 named
+  // output): violations are magnitudes, not just pass/fail
+  output "pen_furniture" pen_furniture;
+  output "pen_walls" pen_walls;
+  output "pen_entry" pen_entry;
+  output "clearance" -pen_furniture;
+  output "floor_margin" floor_margin;
+  output "dist_desired" dist_desired;
+  output "yaw_err" yaw_err;
+
+  assert "searched chair: no furniture interference"
+    pen_furniture <= 0.0001;
+  assert "searched chair: no wall interference"
+    pen_walls <= 0.0001;
+  assert "searched chair: entry probe clear" pen_entry <= 0.0001;
+  assert "searched chair: aisle clearance" -pen_furniture >= 0.35;
+  assert "searched chair: inside floor" floor_margin >= 0.02;
+
+  note "search" "pose searched by tools/search.py against examples/search_room.json: grid x/z/yaw + 2 refinement rounds, constraints pen<=0.0001, clearance>=0.35, floor_margin>=0.02, objective dist_desired + 0.3*yaw_err; defaults are the baked result";
+  note "view.camera" "azimuth=35 elevation=32 distance=7.5 target=0,0.4,0";
+}

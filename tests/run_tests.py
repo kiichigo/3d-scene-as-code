@@ -284,19 +284,30 @@ def parse_output(text):
             if frames:
                 frames[-1]["instances"] += 1
         elif parts[0] == "output":
+            # named output (v1.25): output <name> <kind> ...;
+            # unnamed keeps output <kind> ... (kind names are
+            # reserved, so the two forms never collide)
+            name = None
+            if parts[1] not in ("f32", "i32", "bool", "vec3",
+                                "mat4", "frame", "quat", "shape",
+                                "path"):
+                name, parts = parts[1], [parts[0]] + parts[2:]
             kind = parts[1]
             if kind in ("shape", "path"):
                 # output shape <name> (v0.51) / output path <path>
                 # (v0.52); the empty path (raycast miss, v1.24)
                 # prints as a bare "output path" line
-                outputs.append({"kind": kind,
-                                "v": parts[2] if len(parts) > 2
-                                else ""})
+                entry = {"kind": kind,
+                         "v": parts[2] if len(parts) > 2 else ""}
             else:
                 vals = [float(x) for x in parts[2:]]
-                outputs.append({"kind": kind,
-                                "v": vals[0] if kind in ("f32", "bool")
-                                else vals})
+                entry = {"kind": kind,
+                         "v": vals[0] if kind in ("f32", "bool",
+                                                  "i32")
+                         else vals}
+            if name is not None:
+                entry["name"] = name
+            outputs.append(entry)
         elif parts[0] == "assert":
             asserts.append(line)
         elif parts[0] == "require":
@@ -556,6 +567,9 @@ def check_case(name, src, expected, workdir):
     for got, exp in zip(outputs, exp_out):
         assert got["kind"] == exp["kind"], \
             f"output kind {got['kind']} != {exp['kind']}"
+        if "name" in exp:
+            assert got.get("name") == exp["name"], \
+                f"output name {got.get('name')!r} != {exp['name']!r}"
         gv = got["v"] if isinstance(got["v"], list) else [got["v"]]
         ev = exp["v"] if isinstance(exp["v"], list) else [exp["v"]]
         assert len(gv) == len(ev)

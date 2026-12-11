@@ -1,0 +1,7 @@
+{"instances": [{"name": "leg", "m": [0.1,0,0,0, 0,1,0,0, 0,0,0.1,0, 0,0,0,1]}],
+ "outputs": [{"name": "pen", "kind": "f32", "v": 0.25},
+             {"name": "count", "kind": "i32", "v": 3},
+             {"name": "ok", "kind": "bool", "v": 1},
+             {"name": "pos", "kind": "vec3", "v": [1, 2, 3]},
+             {"kind": "f32", "v": 1.5},
+             {"kind": "shape", "v": "leg"}]}

@@ -197,8 +197,8 @@ class Codegen:
             "declare float @rt_fmodf(float, float)",
             "declare float @llvm.maxnum.f32(float, float)",
             "declare void @rt_instance(ptr, ptr)",
-            "declare void @rt_output_f32(float)",
-            "declare void @rt_output_i32(i32)",
+            "declare void @rt_output_f32(ptr, float)",
+            "declare void @rt_output_i32(ptr, i32)",
             "declare void @rt_assert_cmp_i32(i32, i32, ptr, ptr, "
             "i32, i32)",
             "declare i32 @rt_i32_div(i32, i32)",
@@ -207,11 +207,11 @@ class Codegen:
             "declare float @rt_hash01(float, float, float, float)",
             "declare float @rt_noise_f32(float, float, float, float)",
             "declare i32 @llvm.abs.i32(i32, i1)",
-            "declare void @rt_output_bool(i32)",
-            "declare void @rt_output_vec3(float, float, float)",
-            "declare void @rt_output_mat4(ptr)",
-            "declare void @rt_output_frame(ptr)",
-            "declare void @rt_output_quat(float, float, float, float)",
+            "declare void @rt_output_bool(ptr, i32)",
+            "declare void @rt_output_vec3(ptr, float, float, float)",
+            "declare void @rt_output_mat4(ptr, ptr)",
+            "declare void @rt_output_frame(ptr, ptr)",
+            "declare void @rt_output_quat(ptr, float, float, float, float)",
             # quat values (v1.04): unit quaternions (x, y, z, w)
             # in 4-float buffers, runtime helpers shared with
             # keyframe slerp
@@ -226,9 +226,9 @@ class Codegen:
             "declare void @rt_quat_rotate(ptr, ptr, ptr)",
             "declare void @rt_quat_of_mat4(ptr, ptr)",
             "declare void @rt_quat_to_mat4(ptr, ptr)",
-            "declare void @rt_output_shape(ptr)",
+            "declare void @rt_output_shape(ptr, ptr)",
             "declare i32 @rt_shape_equal(ptr, ptr)",
-            "declare void @rt_output_path(ptr)",
+            "declare void @rt_output_path(ptr, ptr)",
             "declare i32 @rt_path_equal(ptr, ptr)",
             "declare void @rt_assert(i32, i32, ptr)",
             "declare void @rt_require(i32, i32, i32, ptr, ptr)",
@@ -642,34 +642,45 @@ class Codegen:
             elif isinstance(stmt, A.Output):
                 v = self.gen_expr(fb, stmt.expr, env)
                 ty = stmt.expr.ty
+                # named output (v1.25): the name rides as a string
+                # global, null when unnamed (old line form)
+                nm = (self.string_global(stmt.label)
+                      if stmt.label is not None else "null")
                 if ty == "f32":
-                    fb.emit(f"call void @rt_output_f32(float {v})")
+                    fb.emit(f"call void @rt_output_f32(ptr {nm}, "
+                            f"float {v})")
                 elif ty == "i32":
-                    fb.emit(f"call void @rt_output_i32(i32 {v})")
+                    fb.emit(f"call void @rt_output_i32(ptr {nm}, "
+                            f"i32 {v})")
                 elif ty == "bool":
                     t = fb.fresh("ok")
                     fb.emit(f"{t} = zext i1 {v} to i32")
-                    fb.emit(f"call void @rt_output_bool(i32 {t})")
+                    fb.emit(f"call void @rt_output_bool(ptr {nm}, "
+                            f"i32 {t})")
                 elif ty == "vec3":
                     comps = [self.extract_n(fb, v, i, 3) for i in range(3)]
-                    fb.emit("call void @rt_output_vec3("
+                    fb.emit(f"call void @rt_output_vec3(ptr {nm}, "
                             + ", ".join(f"float {c}" for c in comps) + ")")
                 elif ty == "mat4":
                     ptr = self.store_mat4(fb, v)
-                    fb.emit(f"call void @rt_output_mat4(ptr {ptr})")
+                    fb.emit(f"call void @rt_output_mat4(ptr {nm}, "
+                            f"ptr {ptr})")
                 elif ty == "frame":
                     ptr = self.store_mat4(fb, v)
-                    fb.emit(f"call void @rt_output_frame(ptr {ptr})")
+                    fb.emit(f"call void @rt_output_frame(ptr {nm}, "
+                            f"ptr {ptr})")
                 elif ty == "quat":
                     comps = [self.extract_n(fb, v, i, 4)
                              for i in range(4)]
-                    fb.emit("call void @rt_output_quat("
+                    fb.emit(f"call void @rt_output_quat(ptr {nm}, "
                             + ", ".join(f"float {c}" for c in comps)
                             + ")")
                 elif ty == "shape":
-                    fb.emit(f"call void @rt_output_shape(ptr {v})")
+                    fb.emit(f"call void @rt_output_shape(ptr {nm}, "
+                            f"ptr {v})")
                 elif ty == "path":
-                    fb.emit(f"call void @rt_output_path(ptr {v})")
+                    fb.emit(f"call void @rt_output_path(ptr {nm}, "
+                            f"ptr {v})")
             elif isinstance(stmt, A.Assert):
                 self.gen_assert(fb, stmt, env)
             elif isinstance(stmt, A.Note):

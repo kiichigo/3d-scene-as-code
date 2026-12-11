@@ -1,0 +1,12 @@
+// Named output (v1.25): values a host reads by name, not by
+// position. A lone string stays a shape value output.
+scene {
+  instance "leg" mat4_scale(vec3(0.1, 1.0, 0.1));
+  output "pen" 0.25;
+  output "count" i32(3.0);
+  output "ok" true;
+  output "pos" vec3(1.0, 2.0, 3.0);
+  output 1.5;
+  output "leg";
+  assert "named outputs do not disturb asserts" true;
+}

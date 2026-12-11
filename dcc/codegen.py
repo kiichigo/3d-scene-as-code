@@ -23,6 +23,10 @@ Representation:
                Equality goes through rt_shape_equal (strcmp), not
                pointer identity, so it stays correct if a future
                construction path produces a non-interned name.
+  path      -> same representation (v0.52): ptr to an interned
+               provenance-path string; rt_path_equal for == / !=.
+               Shape and path differ only in the checker, which
+               keeps the two from being wired into each other.
   f32[]/vec3[]/mat4[] -> ptr to an immutable runtime array of
                packed floats (1/3/16 per element); literals copy
                their elements in, indexing copies one element out,
@@ -58,6 +62,7 @@ IR_TYPE = {
     "geometry": "ptr",
     "field": "ptr",
     "shape": "ptr",
+    "path": "ptr",
 }
 
 
@@ -172,6 +177,8 @@ class Codegen:
             "declare void @rt_output_mat4(ptr)",
             "declare void @rt_output_shape(ptr)",
             "declare i32 @rt_shape_equal(ptr, ptr)",
+            "declare void @rt_output_path(ptr)",
+            "declare i32 @rt_path_equal(ptr, ptr)",
             "declare void @rt_assert(i32, i32, ptr)",
             "declare void @rt_require(i32, i32, i32, ptr, ptr)",
             "declare void @rt_require_cmp(i32, i32, i32, ptr, ptr, ptr, "
@@ -424,6 +431,8 @@ class Codegen:
                     fb.emit(f"call void @rt_output_mat4(ptr {ptr})")
                 elif ty == "shape":
                     fb.emit(f"call void @rt_output_shape(ptr {v})")
+                elif ty == "path":
+                    fb.emit(f"call void @rt_output_path(ptr {v})")
             elif isinstance(stmt, A.Assert):
                 self.gen_assert(fb, stmt, env)
             elif isinstance(stmt, A.Note):
@@ -616,7 +625,9 @@ class Codegen:
         if isinstance(expr, A.Bool):
             return "true" if expr.value else "false"
         if isinstance(expr, A.Str):
-            # shape literal (v0.51): the interned name itself
+            # shape / path literal (v0.51/v0.52): the interned
+            # name itself, whichever of the two types the checker
+            # gave it
             return self.string_global(expr.value)
         if isinstance(expr, A.Var):
             if expr.name not in env and expr.name in ("pi", "tau"):
@@ -1199,10 +1210,10 @@ class Codegen:
             if lt == "bool":
                 return self.binop(
                     fb, "icmp eq" if op == "==" else "icmp ne", "i1", a, b)
-            if lt == "shape":
+            if lt in ("shape", "path"):
                 # strcmp, not pointer identity (see module docstring)
-                t = fb.fresh("shapeeq")
-                fb.emit(f"{t} = call i32 @rt_shape_equal(ptr {a}, "
+                t = fb.fresh(f"{lt}eq")
+                fb.emit(f"{t} = call i32 @rt_{lt}_equal(ptr {a}, "
                         f"ptr {b})")
                 eq = fb.fresh("eq")
                 fb.emit(f"{eq} = trunc i32 {t} to i1")
@@ -1340,7 +1351,8 @@ class Codegen:
             return t
         if expr.name == "instances_prefix":
             parts = self.gen_expr(fb, expr.args[0], env)
-            gname = self.string_global(expr.args[1].value)
+            # path argument: literal or path value (v0.52)
+            gname = self.gen_expr(fb, expr.args[1], env)
             t = fb.fresh("prefixed")
             if len(expr.args) == 3:
                 index = self.gen_expr(fb, expr.args[2], env)
@@ -1358,7 +1370,8 @@ class Codegen:
                          "instances_without_path",
                          "instances_count_path"):
             parts = self.gen_expr(fb, expr.args[0], env)
-            gname = self.string_global(expr.args[1].value)
+            # path argument: literal or path value (v0.52)
+            gname = self.gen_expr(fb, expr.args[1], env)
             if expr.name == "instances_count_path":
                 t = fb.fresh("count")
                 fb.emit(f"{t} = call float @rt_instances_count_path"

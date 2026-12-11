@@ -9,6 +9,7 @@ Case format: tests/cases/<name>.scene plus <name>.json:
                  {"kind": "vec3", "v": [x, y, z]},
                  {"kind": "bool", "v": 1},
                  {"kind": "shape", "v": "leg"},
+                 {"kind": "path", "v": "room/chair1"},
                  {"kind": "mat4", "v": [16 floats]}]}
 or for compile-error cases:
   {"error_contains": "substring of the expected error message"}
@@ -168,7 +169,9 @@ def parse_output(text):
                 frames[-1]["instances"] += 1
         elif parts[0] == "output":
             kind = parts[1]
-            if kind == "shape":  # output shape <name> (v0.51)
+            if kind in ("shape", "path"):
+                # output shape <name> (v0.51) / output path <path>
+                # (v0.52)
                 outputs.append({"kind": kind, "v": parts[2]})
             else:
                 vals = [float(x) for x in parts[2:]]

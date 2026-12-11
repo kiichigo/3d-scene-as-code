@@ -1,0 +1,6 @@
+import "../../lib/paint.scene";
+scene {
+  let s = "leg";
+  let a = paint_path(instances_empty(), s, vec3(1.0, 0.0, 0.0),
+                     1.0, 0.5).parts;
+}

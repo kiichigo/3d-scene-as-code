@@ -1,1 +1,1 @@
-{"error_contains": "provenance path string literal"}
+{"error_contains": "provenance path (a string literal or a path value)"}

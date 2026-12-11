@@ -1,7 +1,10 @@
-// Library: paint one shape kind in a part set (v0.51).
+// Library: paint one shape kind / one provenance subtree in a
+// part set (v0.51 shape values, v0.52 path values).
 //
 // paint_shape(parts, name, color, opacity, roughness) -> (parts)
 // tint_shape(parts, name, color) -> (parts)
+// paint_path(parts, path, color, opacity, roughness) -> (parts)
+// tint_path(parts, path, color) -> (parts)
 //
 // The without+filter idiom for giving every element of one shape
 // kind an explicit material, as one compound now that shape
@@ -26,4 +29,31 @@ compound tint_shape(parts: instances, name: shape, color: vec3)
     -> (parts: instances) {
   return instances_without(parts, name)
     + instances_color(instances_filter(parts, name), color);
+}
+
+// paint_path(parts, path, color, opacity, roughness) -> (parts)
+// tint_path(parts, path, color) -> (parts)          (v0.52)
+//
+// The same idiom by provenance path instead of shape kind, now
+// that paths are values too (type 'path'): paint everything
+// under one subtree -- one shelf row ("row/0"), one chair
+// ("chairs/chair1") -- without rewriting the idiom per path.
+// This is the idiom experiment 5 still hand-wrote for the cafe
+// bookshelf rows after shape values (v0.51) had removed the
+// per-shape copies. Matching is the segment-boundary prefix
+// match of instances_filter_path, so "row" paints every row and
+// a path that matches nothing is a no-op. Shape and path are
+// separate types: passing a shape name here is a compile error.
+compound paint_path(parts: instances, path: path, color: vec3,
+                    opacity: f32, roughness: f32)
+    -> (parts: instances) {
+  return instances_without_path(parts, path)
+    + instances_material(instances_filter_path(parts, path),
+                         color, opacity, roughness);
+}
+
+compound tint_path(parts: instances, path: path, color: vec3)
+    -> (parts: instances) {
+  return instances_without_path(parts, path)
+    + instances_color(instances_filter_path(parts, path), color);
 }

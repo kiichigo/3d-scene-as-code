@@ -426,16 +426,27 @@ void rt_output_mat4(const float *m) {
     printf("\n");
 }
 
-/* Shape values (v0.51): a shape name passed as a value. The
- * pointer is an interned name string (a string global), so it
- * outlives arena generations and frame resets. Equality is
- * strcmp, not pointer identity, so it does not depend on the
- * interning invariant. */
+/* Shape values (v0.51) and path values (v0.52): a shape name /
+ * provenance path passed as a value. The pointer is an interned
+ * name string (a string global), so it outlives arena
+ * generations and frame resets. Equality is strcmp, not pointer
+ * identity, so it does not depend on the interning invariant.
+ * The two types are distinct in the checker (a shape wired into
+ * a path port is a compile error); at runtime both are just the
+ * interned string the path/shape builtins already took. */
 void rt_output_shape(const char *name) {
     printf("output shape %s\n", name);
 }
 
+void rt_output_path(const char *path) {
+    printf("output path %s\n", path);
+}
+
 int rt_shape_equal(const char *a, const char *b) {
+    return strcmp(a, b) == 0;
+}
+
+int rt_path_equal(const char *a, const char *b) {
     return strcmp(a, b) == 0;
 }
 

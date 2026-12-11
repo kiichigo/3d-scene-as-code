@@ -32,7 +32,7 @@ import     := 'import' STRING ';'        // パスはこのファイル基準の
 compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
 ports      := IDENT ':' type (',' IDENT ':' type)*
 type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
-              | 'splats' | 'geometry' | 'field' | 'shape'
+              | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
               | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'  // 配列型（v0.27）
 scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
               // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
@@ -72,7 +72,10 @@ arg        := expr | IDENT ':' expr
               | '[' (expr (',' expr)* ','?)? ']'
                 // 配列リテラル（v0.27）。[] はエラー（要素型が
                 // 推論できない。空配列は array_empty_f32() 等）
-              | STRING   // 形状リテラル：型 shape（v0.51、下記）
+              | STRING   // 形状リテラル：型 shape（v0.51、下記）。
+                         // '/' を含むと由来パスリテラル：型 path
+                         // （v0.52）。1セグメントは文脈が path を
+                         // 期待する場合のみ path
 block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし）
 ```
 
@@ -172,6 +175,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `geometry` | インデックス付き三角形メッシュの不変値（頂点位置＋面。法線は保持せず導出） |
 | `field` | 符号付き距離場の不変な式木（点→距離。内部で負）。抽出して geometry になる |
 | `shape` | 形状名の値（v0.51）。文字列リテラルでのみ構築し、受け渡しと比較だけができる |
+| `path` | 由来パスの値（v0.52）。同上。`shape` とは別型で、互いに混ざらない |
 | `f32[]` / `i32[]` / `vec3[]` / `mat4[]` | 数値・ベクトル・行列の不変リスト（v0.27）。要素型はこの4つだけ |
 
 演算子（これ以外は無い）：
@@ -196,7 +200,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   自動反転し外向きが保たれる）
 - `field`: `+`（union＝距離の min）、`mat4 * field`（ドメイン変換）
 - 配列: `+`（連結。要素型が同じ場合のみ）、`a[i]`（添字）
-- `shape`: `== !=` のみ（名前の一致）。連結等の文字列操作は無い
+- `shape` / `path`: `== !=` のみ（名前の一致）。連結等の文字列操作は無い
 
 定数：`pi`、`tau`（f32）。
 
@@ -205,15 +209,28 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 構造体そのものは演算・instance・output の対象にできない
 （ポートを選ぶこと）。
 
-### 形状名の値 shape（v0.51）
+### 形状名の値 shape（v0.51）と由来パスの値 path（v0.52）
 
-形状名は値として扱える。式の位置の文字列リテラルは型 `shape`
-の値で、let 束縛・コンパウンドの入力／出力ポート・if での
-選択・`==` / `!=` での比較ができる。形状名を受ける組み込み
-（`instances_one` / `instances_one_material` /
+形状名と由来パスは値として扱える。式の位置の文字列リテラルは、
+1セグメントなら型 `shape`、`/` でセグメントをつないだ形なら
+型 `path` の値で、let 束縛・コンパウンドの入力／出力ポート・
+if での選択・`==` / `!=` での比較ができる。形状名を受ける
+組み込み（`instances_one` / `instances_one_material` /
 `instances_filter` / `instances_without` / `instances_rename` /
-`instances_count_shape`）はリテラルの代わりに shape 値を
+`instances_count_shape`）はリテラルの代わりに shape 値を、
+パスを受ける組み込み（`instances_prefix` /
+`instances_filter_path` / `instances_without_path` /
+`instances_count_path`）はリテラルの代わりに path 値を
 受けられる。リテラル直書きの既存コードはそのまま動く。
+
+1セグメントのリテラル（`"row"` 等）は曖昧なので、文脈が
+`path` を期待する場合（path ポートへの引数・return、パスを
+受ける組み込みの引数）に限って path になり、それ以外では
+shape になる。整数リテラルの文脈型付け（v0.34）と同じ規約。
+if の片枝が path・もう片枝が1セグメントリテラルの場合と、
+path 値との `==` / `!=` 比較でも、リテラルは path に寄る。
+let で束縛した1セグメント名は shape なので、path として
+渡したい場合はリテラルを直接書くか、複数セグメントで書く。
 
 ```text
 compound paint_shape(parts: instances, name: shape, color: vec3,
@@ -227,20 +244,36 @@ let leg = "leg";
 let painted = paint_shape(parts, leg, walnut, 1.0, 0.35).parts;
 assert "picked" (if warm { "seat" } else { "back_slat" }) == "seat";
 output leg;   // output shape leg
+
+compound paint_path(parts: instances, path: path, color: vec3,
+                    opacity: f32, roughness: f32)
+    -> (parts: instances) {
+  return instances_without_path(parts, path)
+    + instances_material(instances_filter_path(parts, path),
+                         color, opacity, roughness);
+}
+let row0 = "row/0";
+let painted_row = paint_path(shelf, row0, red, 1.0, 0.8).parts;
+let all_rows = paint_path(shelf, "row", red, 1.0, 0.8).parts;
+output row0;  // output path row/0
 ```
 
 これは文字列型ではない：
 
-- 構築はリテラルのみ。文字規則は形状名と同じ（英数字・`_`・
-  `.`・`-`、空白・`/` 禁止）で、違反はコンパイルエラー。
+- 構築はリテラルのみ。文字規則は由来パスと同じ（セグメントは
+  英数字・`_`・`.`・`-`、空白・空セグメント禁止。shape は
+  1セグメントのみ）で、違反はコンパイルエラー。
 - 文字列操作（連結・部分文字列・長さ・数値化）は無い。
-  演算は `==` / `!=` だけ。`shape[]` も無い（collect の本体や
-  配列リテラルには入れられない。表引きは if の連鎖で書く）。
-- 由来パス（`"room/chair1"`）は値にならない。パスを受ける
-  組み込み（`instances_prefix` / `instances_filter_path` 等）と
-  note の対象・キーは従来通りリテラルのみのコンパイル時
-  シンボルで、shape 値を渡すとエラーになる。パス単位の
-  塗り分け定型は畳めないまま（需要が出たら path 型を別途検討）。
+  演算は `==` / `!=` だけ。`shape[]` / `path[]` も無い
+  （collect の本体や配列リテラルには入れられない。表引きは
+  if の連鎖で書く）。パスの連結も無いので、番号付きパスは
+  従来通り `instances_prefix(parts, "chair", i)` の番号形式で
+  作る（計算でパスを組み立てる手段は無い）。
+- `shape` と `path` は別型で混ざらない。shape 値を path
+  ポートやパスを受ける組み込みに渡す（逆も）のはコンパイル
+  エラーで、「一致しないだけの空振り」にはならない。
+  note の対象・キーと assert ラベルは従来通りリテラルのみの
+  コンパイル時シンボル。
 - fold の状態・捕捉パラメータにはできるが、checkpoint
   キャッシュの対象外（数値・配列・その束のみ）。
 
@@ -250,7 +283,10 @@ output leg;   // output shape leg
 `tint_shape` がそのヘルパーで、実験5カフェの塗り分け39箇所を
 これに置き換えると塗り分け部161行→83行、数値出力は
 バイト一致した（実測、v0.51）。実例は
-`examples/shape_values.scene`。
+`examples/shape_values.scene`。v0.52 で同じ形を由来パスにも
+広げ、`paint_path` / `tint_path` が実験5で手書きのまま
+残っていた棚の行塗り分け（without_path＋filter_path 連鎖）を
+畳めるようになった。実例は `examples/path_values.scene`。
 
 ### 配列（v0.27）
 
@@ -426,7 +462,9 @@ vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連�
   この定型を形状の数だけ書く代わりに、形状名を引数で受ける
   `lib/paint.scene` の `paint_shape(parts, name, color, opacity,
   roughness)` / `tint_shape(parts, name, color)`（v0.51）が
-  使える。色は線形RGBなので、画面で
+  使える。由来パス単位の塗り分けは同じく `paint_path(parts,
+  path, color, opacity, roughness)` / `tint_path(parts, path,
+  color)`（v0.52）。色は線形RGBなので、画面で
   見慣れた sRGB の値より小さい数値になる（ウォールナット
   0.23/0.13/0.07、葉 0.07/0.35/0.10、ガラス 0.55/0.75/0.85
   が目安）。
@@ -466,7 +504,8 @@ let leaves = instances_color(plant_parts, vec3(0.07, 0.35, 0.10));
 ### instances への問い合わせ
 
 部品集合を調べるための組み込み。形状名の引数は文字列リテラル
-でも shape 値でもよい（v0.51）。
+でも shape 値でもよい（v0.51）。由来パスの引数も文字列
+リテラルでも path 値でもよい（v0.52）。
 
 - `instances_filter(a, "tread")`：形状名が一致する要素だけの部分集合
   （順序保持）。存在しない名前なら空集合（エラーではない）。
@@ -519,8 +558,8 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   反復番号をそのまま渡すのが定型で、グループ（`"chair"`）と
   個体（`"chair/2"`）の両方が名指しできる。番号は丸めて
   [0, 999999] にクランプする（他の個数パラメータと同じ規約。
-  collect の番号は通常正確な整数）。由来パスは文字列型でも
-  shape 値でもなく、リテラルのみのコンパイル時シンボル。
+  collect の番号は通常正確な整数）。由来パスの引数は
+  リテラルでも path 値（v0.52）でもよい。
 - `instances_filter_path(a, "room/chairs")` /
   `instances_without_path(a, "room/chairs")` /
   `instances_count_path(a, "room/chairs")`：パスによる選択。
@@ -1010,8 +1049,9 @@ compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
 - `geometry 式;` / `geometry "名前" 式;`：geometry 値を出力
   （ヘッダ＋vertex/face 行）。名前は形状名と同じ文字規則
   （英数字・`_`・`.`・`-`、空白禁止）。他の型を渡すとエラー。
-- `output 式;`：f32 / i32 / bool / vec3 / mat4 / shape の値を
-  出力（検証用）。shape は `output shape <名前>` 行になる。
+- `output 式;`：f32 / i32 / bool / vec3 / mat4 / shape / path の
+  値を出力（検証用）。shape は `output shape <名前>`、path は
+  `output path <パス>` 行になる。
 - `assert 式;` / `assert "ラベル" 式;`：bool 式。ラベル付きでは
   出力に行番号ではなくラベルが出る（編集で変わらず差分ノイズに
   ならない）。式が f32 の比較（`==` `<` 等）の場合、失敗時に
@@ -1204,12 +1244,13 @@ instances_unmaterialed_count(a) -> f32 // 形状名色に落ちる要素数
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32
-instances_prefix(a, "path") -> instances       // 由来パスを前置
-instances_prefix(a, "path", index) -> instances
+instances_prefix(a, path: path) -> instances   // 由来パスを前置
+instances_prefix(a, path: path, index) -> instances
     // 番号セグメント付き（"path/<index>/..."、丸め＋クランプ）
-instances_filter_path(a, "path") -> instances  // パス接頭辞で絞る
-instances_without_path(a, "path") -> instances // その補集合
-instances_count_path(a, "path") -> f32         // パス接頭辞の個数
+    // パスはリテラルでも path 値でもよい（v0.52）
+instances_filter_path(a, path: path) -> instances  // パス接頭辞で絞る
+instances_without_path(a, path: path) -> instances // その補集合
+instances_count_path(a, path: path) -> f32         // パス接頭辞の個数
 instances_filter(a, name: shape) -> instances  // 形状名で絞った部分集合
 instances_without(a, name: shape) -> instances // filterの補集合（除去）
 instances_rename(a, from: shape, to: shape) -> instances
@@ -1675,14 +1716,20 @@ compound table_set(table_w: f32, table_d: f32, table_h: f32,
         chair_frames: mat4[], chair_count: i32, top_y: f32,
         footprint_min: vec3, footprint_max: vec3, valid: bool, ...)
 
-// lib/paint.scene — 形状ごとの塗り分けヘルパー（v0.51）。
-// without＋filter 定型を形状名引数で一般化。由来パス保持、
-// 塗った要素は末尾へ移る。存在しない名前は空振り
+// lib/paint.scene — 形状・由来パスごとの塗り分けヘルパー
+// （v0.51/v0.52）。without＋filter 定型を形状名／パス引数で
+// 一般化。由来パス保持、塗った要素は末尾へ移る。存在しない
+// 名前・パスは空振り
 compound paint_shape(parts: instances, name: shape, color: vec3,
                      opacity: f32, roughness: f32)
     -> (parts: instances)
 compound tint_shape(parts: instances, name: shape, color: vec3)
     -> (parts: instances)   // 色のみ（不透明度・粗さは保持／既定）
+compound paint_path(parts: instances, path: path, color: vec3,
+                    opacity: f32, roughness: f32)
+    -> (parts: instances)
+compound tint_path(parts: instances, path: path, color: vec3)
+    -> (parts: instances)   // 色のみ（同上）
 
 ## 最小の実例
 
@@ -1869,6 +1916,7 @@ output f32 <v>  /  output i32 <v>  /  output bool <0|1>
 output vec3 <x> <y> <z>
 output mat4 <16 floats>
 output shape <name>             // 形状名の値（v0.51）
+output path <path>              // 由来パスの値（v0.52）
 assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺> is false
 assert ok line=N  /  assert FAIL line=N   // ラベル無しの場合
 require FAIL <compound> "ラベル": <左辺> <演算子> <右辺> is false
@@ -1966,12 +2014,16 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - 形状名：`invalid shape name 'my leg': use letters, digits, '_', '.', '-'`。
   形状名でない値を渡すと
   `instances_one expects a shape name (a string literal or a shape
-  value), ... got mat4`。パスを値として書くと
-  `invalid shape name 'room/chair1': ... provenance paths are not
-  values ...`（由来パスはリテラルのみ）
+  value), ... got mat4`。path 値を形状名の場所に渡すと
+  `... got path; a provenance path is not a shape name ...`
 - 由来パス：`invalid provenance path 'room//chair1': segments of
   letters, digits, '_', '.', '-' joined by '/' ...`（空セグメント・
-  空白等）。変数を渡すと `expects a provenance path string literal`
+  空白等）。パスでない値を渡すと
+  `instances_filter_path expects a provenance path (a string
+  literal or a path value), ... got f32`。shape 値をパスの場所に
+  渡すと `... got shape; a shape name is not a provenance path ...`
+  （1セグメントのリテラルを let で束縛すると shape になるため、
+  path として渡す場合はリテラルを直接書く）
 - 注釈：`duplicate note 'window_side': one note per (target, key) ...`、
   `invalid note key 'window side': ...`、コンパウンド内の note は
   `'note' is a scene statement, not a compound statement: ...`
@@ -1999,13 +2051,14 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 
 ## 無いもの（書けないこと）
 
-- 文字列型（形状名は shape 値として受け渡しと比較だけができる。
-  由来パス・assertラベル・note キー／対象はリテラルのみ。
-  文字列操作・文字列化・shape の配列 `shape[]` は無い）。
+- 文字列型（形状名・由来パスは shape / path 値として受け渡しと
+  比較だけができる。assertラベル・note キー／対象は
+  リテラルのみ。文字列操作・文字列化・パスの連結・
+  `shape[]` / `path[]` は無い）。
   整数は i32 のみ
   （i64・符号なし・ビット演算は無い）
 - 配列の要素型は f32/i32/vec3/mat4 のみ（bool・instances・geometry・
-  field・shape・配列の配列は無い）。for-each 構文、配列の等値比較、
+  field・shape・path・配列の配列は無い）。for-each 構文、配列の等値比較、
   要素の部分更新（ミューテーション）も無い
 - ミューテーション（再代入）、while ループ、再帰
   （状態遷移は fold で書く。履歴は配列状態の fold で貯める）

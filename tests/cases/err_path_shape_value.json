@@ -1,1 +1,1 @@
-{"error_contains": "paths are compile-time symbols, not values"}
+{"error_contains": "a shape name is not a provenance path"}

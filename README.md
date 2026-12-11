@@ -8,14 +8,14 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.51、2026-12-11）
+## 現在地（v0.52、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン51件（v0.1〜v0.51）を積んだ時点の整理。
+マイルストーン52件（v0.1〜v0.52）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
-  配列（`f32[]` 等）。
+  `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
   組み込み131本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パスと
@@ -33,7 +33,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修）。記録は EXPERIMENTS.md。
-- 規模：言語テスト220ケース全合格＋ツール検証群
+- 規模：言語テスト225ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -298,7 +298,10 @@ scene {
   繰り返しで形を書き、field_to_geometry でメッシュ抽出する）、
   `shape`（形状名の値、v0.51。リテラルでのみ構築し、ポートで
   受け渡し・`==` 比較だけができる。文字列型ではない。
-  形状ごとの塗り分けは lib/paint.scene の paint_shape）
+  形状ごとの塗り分けは lib/paint.scene の paint_shape）、
+  `path`（由来パスの値、v0.52。shape と対称で別型、互いに
+  混ざらない。1セグメントのリテラルは文脈が path を期待する
+  場合のみ path。パス単位の塗り分けは paint_path）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   色・材質は `instances_one_material("glass", m, color, opacity,
   roughness)` / `instances_material(parts, ...)` /

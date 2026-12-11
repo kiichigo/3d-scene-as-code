@@ -1,0 +1,29 @@
+// Paint-by-path helper (v0.52, lib/paint.scene): the
+// without_path+filter_path idiom as one compound taking the
+// provenance path as a parameter -- the shelf-row painting
+// experiment 5 still hand-wrote after shape values (v0.51).
+// Painted elements move to the end (idiom merge order); a path
+// that matches nothing is a no-op; tint_path keeps
+// opacity/roughness; a one-segment literal paints the subtree.
+import "../../lib/paint.scene";
+scene {
+  let parts = instances_prefix(
+      instances_one("book", mat4_identity())
+        + instances_one("book", mat4_translation(vec3(1.0, 0.0, 0.0))),
+      "row/0")
+    + instances_prefix(
+        instances_one("book", mat4_translation(vec3(0.0, 1.0, 0.0))),
+        "row/1")
+    + instances_one("shelf_board",
+                    mat4_translation(vec3(0.0, -1.0, 0.0)));
+  let row0 = "row/0";
+  let painted = paint_path(parts, row0, vec3(0.5, 0.25, 0.125),
+                           1.0, 0.5).parts;
+  let tinted = tint_path(painted, "row/1", vec3(0.125, 0.25, 0.5)).parts;
+  let noop = paint_path(tinted, "row/9", vec3(1.0, 1.0, 1.0),
+                        1.0, 0.5).parts;
+  output instances_count(noop);                     // 4
+  output instances_unmaterialed_count(noop);        // 1 (board)
+  output instances_count_path(noop, "row");         // 3 (paths kept)
+  instance noop;
+}

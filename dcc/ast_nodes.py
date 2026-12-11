@@ -31,15 +31,17 @@ class Bool(Node):
 @dataclass
 class Str(Node):
     # String literal in expression position: a shape literal
-    # (v0.51), type 'shape'. The checker validates it as a shape
-    # name (one segment, no spaces, no '/'); the value is the
-    # interned name, passable through let bindings and compound
-    # ports and comparable with == / !=, but there are no string
-    # operations and no other way to build one. Statement-level
-    # strings (assert labels, note key/target/text, import paths,
-    # instance/geometry names) are parsed separately and are not
-    # Str nodes; provenance paths stay literal-only there and in
-    # the path builtins.
+    # (v0.51, one segment, type 'shape') or a path literal
+    # (v0.52, segments joined by '/', type 'path'). The checker
+    # validates it against the provenance-path grammar; the value
+    # is the interned name, passable through let bindings and
+    # compound ports and comparable with == / !=, but there are
+    # no string operations and no other way to build one. A
+    # one-segment literal is a shape unless the context expects
+    # a path (a path port / path builtin argument). Statement-
+    # level strings (assert labels, note key/target/text, import
+    # paths, instance/geometry names) are parsed separately and
+    # are not Str nodes.
     value: str = ""
 
 
@@ -226,7 +228,7 @@ class For(Node):
 class Port:
     name: str
     ty: object  # 'f32'|'i32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|
-    # 'geometry'|'field'|'shape'|('array', elem) with elem
+    # 'geometry'|'field'|'shape'|'path'|('array', elem) with elem
     # f32/i32/vec3/mat4
     line: int = 0
     col: int = 0

@@ -11,7 +11,8 @@
 // instances_rename / instances_count_shape) accept it wherever
 // they accepted the literal. It is not a string type: literals
 // are the only way to build one and there are no string
-// operations; provenance paths stay literal-only.
+// operations. Provenance paths are the symmetric 'path' type
+// since v0.52 (examples/path_values.scene); the two do not mix.
 //
 // The paint-by-shape helper is lib/paint.scene (paint_shape /
 // tint_shape). Below, a chair is painted kind by kind through

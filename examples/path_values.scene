@@ -1,0 +1,53 @@
+// Provenance paths as values (v0.52): type 'path'.
+//
+// Motivation (experiment 5, cafe renovation): after shape names
+// became values (v0.51), the bookshelf rows still needed the
+// without_path+filter_path idiom written out per row, because a
+// provenance path could not be a compound parameter. Now a
+// string literal with '/' in expression position is a path
+// value: let-bound, passed through ports, selected by if,
+// compared with == / !=, and accepted by the path builtins
+// (instances_prefix / instances_filter_path /
+// instances_without_path / instances_count_path) in place of
+// the literal. A one-segment literal is a shape unless the
+// context expects a path (so paint_path(parts, "row", ...)
+// paints every row), and shape/path do not mix: wiring one
+// into the other's port is a compile error, not a silent
+// no-match. Still not a string type: literals only, no string
+// operations, and no path concatenation -- computed numbering
+// stays with the index form of instances_prefix.
+//
+// The paint-by-path helper is lib/paint.scene (paint_path /
+// tint_path). Below, the cafe bookshelf rows are coloured one
+// call per row -- the experiment-5 paint_shelf body, minus the
+// hand-written idiom.
+import "../lib/room.scene";
+import "../lib/paint.scene";
+
+compound accent_row(top: bool) -> (path: path) {
+  return if top { "row/2" } else { "row/0" };
+}
+
+scene {
+  let shelf = bookshelf(1.8, 0.32, 1.8, 3.0).parts;
+  let walnut = vec3(0.23, 0.13, 0.07);
+  let framed = instances_material(shelf, walnut, 1.0, 0.55);
+  let painted = paint_path(framed, "row/0",
+                           vec3(0.45, 0.14, 0.10), 1.0, 0.8).parts;
+  let painted2 = paint_path(painted, "row/1",
+                            vec3(0.08, 0.30, 0.32), 1.0, 0.8).parts;
+  let painted3 = tint_path(painted2, accent_row(true).path,
+                           vec3(0.62, 0.42, 0.12)).parts;
+  let root = "cafe/shelf";
+  let placed = instances_prefix(painted3, root);
+  assert "rows counted by value"
+    instances_count_path(placed, "cafe/shelf/row") == 18.0;
+  assert "one row by value"
+    instances_count_path(placed, root) == 25.0;
+  assert "path equality"
+    root == "cafe/shelf" && root != accent_row(true).path;
+  assert "accent picked" accent_row(false).path == "row/0";
+  assert "all painted" instances_unmaterialed_count(placed) == 0.0;
+  output root;
+  instance placed;
+}

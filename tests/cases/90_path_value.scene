@@ -1,0 +1,36 @@
+// Provenance paths as values (v0.52): type 'path'. A string
+// literal with '/' in expression position is a path value --
+// let-bound, passed through compound ports, selected by if,
+// compared with == / !=, and accepted by the path builtins in
+// place of the literal. A one-segment literal is a shape unless
+// the context expects a path. Not a string type: no operations,
+// and shape/path do not mix.
+compound pick(top: bool) -> (path: path) {
+  return if top { "row/2" } else { "row/0" };
+}
+compound count_under(parts: instances, path: path) -> (n: f32) {
+  return instances_count_path(parts, path);
+}
+scene {
+  let chair = "room/chair1";
+  let parts = instances_prefix(
+      instances_one("leg", mat4_identity())
+        + instances_one("seat", mat4_translation(vec3(0.0, 1.0, 0.0))),
+      chair)
+    + instances_prefix(
+        instances_one("leg", mat4_translation(vec3(2.0, 0.0, 0.0))),
+        "room/chair2");
+  output count_under(parts, chair).n;                  // 2
+  output instances_count(instances_filter_path(parts, chair));  // 2
+  output instances_count(instances_without_path(parts, chair)); // 1
+  // one-segment literal in a path context is a path
+  output instances_count_path(parts, "room");        // 3
+  assert "path equality" chair == "room/chair1"
+    && chair != "room/chair2";
+  assert "if-selected path" pick(false).path == "row/0";
+  // one-segment literal adapts to the path branch of an if
+  let either = if true { "shelf" } else { "room/chair1" };
+  assert "adapted literal" either == "shelf";
+  output pick(true).path;
+  instance parts;
+}

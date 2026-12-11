@@ -56,6 +56,8 @@ ret        := expr | IDENT ':' expr
               // 位置値は先に置き、ポート宣言順に埋まる
 scene_stmt := 'let' ... ';'（分解束縛も可）
               | 'instance' STRING? expr ';'
+              | 'instanced' expr 'with' expr ';'
+                                // 共有表現出力（v0.98、下記）
               | 'splats' expr ';'
               | 'geometry' STRING? expr ';'   // メッシュ出力（名前は任意）
               | 'output' expr ';'
@@ -1516,6 +1518,35 @@ let mesh = instances_to_geometry(parts, table);
   プロトタイプ空間での寸法で、世界の軸方向の厚みは
   回転後の対応軸で決まる。
 
+- **共有表現で出す（v0.98）**：ベイクは要素ごとに頂点を
+  複製するので、同じ椅子24脚では面数もファイルも要素数倍に
+  膨らむ。`instanced parts with table;` 文は部品集合と束縛表を
+  共有表現のまま出力する（ベイクの対になる出口）。
+  意味論はベイクと同一：使われた束縛だけが表の順に出て、
+  要素に無い形状名への束縛は出ず、空の束縛は要素を抑制し、
+  未束縛は箱、要素の明示材質が全面を上書きし、材質なしは
+  プロトタイプ面材質を保持し、内部パスは要素名の下に入る。
+  要素の完全名（由来パス）と一般 mat4 はそのまま渡る。
+  数値出力では `instanced` ブロック（下記出力形式）になり、
+  要素行は通常の `instance` 行なので、ブロックを知らない
+  道具でも要素は箱粒度で見える（プロトタイプ行は別キーワード
+  で、geometry ブロックと誤認されない）。
+  出口の写像：glTF は（プロトタイプ×材質上書き）ごとの共有
+  メッシュ＋要素ごとのノード（静的は行列そのまま、フレーム列は
+  TRS チャネル）、USD は `/World/Prototypes` 配下の共有プリム＋
+  要素ごとの instanceable 参照プリム（`xformOp:transform` に
+  行列、フレーム列は timeSamples）。未束縛要素は従来の箱。
+  フレーム間でプロトタイプ・要素名・材質が変わるシーンは
+  エラー（動くのは要素トランスフォームだけ。材質・トポロジの
+  既存契約と同じ）。レンダラは展開して描く。プレビュー／
+  プレイグラウンドは要素を箱で描く（劣化は見た目だけ）。
+  構造差分は要素行だけを見るのでプロトタイプだけの変更は
+  見えない。OBJ／テクスチャベイクは geometry 対象なので
+  先にベイクすること。
+  実例は `examples/instanced_chairs.scene`（椅子24脚・313要素・
+  束縛5。ベイク90,444面に対し GLB 93KB／USDA 211KB。
+  ベイク版は GLB 2.2MB／USDA 9.0MB）。
+
 実例は `examples/prototype_dining.scene`（箱の椅子4脚と机を
 旋盤脚・クッション座面・モールディング笠木・丸み天板で
 ベイク。引き出しと床は未束縛で箱のまま。59要素が
@@ -1729,6 +1760,11 @@ compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
   instances なら全要素を形状名付きで出力。
 - `instance "名前" 式;`：mat4 に名前を付けて出力
   （instances 値への命名は禁止。形状名は値が運ぶ）。
+- `instanced 式 with 式;`：instances 値と prototypes 表を
+  共有表現で出力（v0.98、上記プロトタイプ束縛）。`instanced` と
+  `with` は文脈キーワード（変数名としても使える）。
+  第1式が mat4 / geometry 等、第2式が prototypes でない場合は
+  代替形を示すエラーになる。
 - `splats 式;`：splats 値の全要素を出力（`splat` 行）。
   instances/mat4 を渡すとエラー（`instance` 文を使うこと。
   逆も同様）。
@@ -3241,6 +3277,24 @@ face <a> <b> <c> [<material_slot> [<path_slot>]]
                                 // パス表がある場合に第4要素として
                                 // 付き、パススロット（-1=なし）は
                                 // パス表がある場合のみ第5要素
+instanced <prototype_count> <element_count>
+                                // 共有表現ブロック（v0.98）。
+                                // 続いて prototype_count 個の
+                                // プロトタイプ定義と element_count
+                                // 個の要素行
+prototype <shape> <vertex_count> <face_count>
+prototype_material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]
+prototype_path <path>           // 内部パス表（材質表の後）
+prototype_vertex <x> <y> <z> [<u> <v>]
+prototype_face <a> <b> <c> [<material_slot> [<path_slot>]]
+                                // geometry ブロックと同形だが
+                                // キーワードが別（旧パーサが直前の
+                                // geometry と誤認しないため）
+instance <name> <16 floats>     // 要素行は通常の instance 行
+                                // （material 行の付き方も同じ）。
+                                // 形状名（最終セグメント）が束縛
+                                // されていればプロトタイプ実体、
+                                // 無ければ箱。空束縛の要素は出ない
 splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
                                 // 共分散は対称行列の上三角、opacity/colorは線形値
 output f32 <v>  /  output i32 <v>  /  output bool <0|1>
@@ -3279,7 +3333,12 @@ summary geometry_path <path> <faces>
                                 // geometry_faces に一致する
 summary geometry_bounds_min <x> <y> <z>
 summary geometry_bounds_max <x> <y> <z>
-summary instance_faces <n>      // instances は単位箱で1個12面（v0.78）
+summary instanced_prototypes <n>
+                                // instanced 出力がある場合のみ
+                                // （v0.98）。共有プロトタイプ数
+summary instance_faces <n>      // instances は単位箱で1個12面（v0.78）。
+                                // instanced の束縛要素はプロトタイプ
+                                // 面数で数える（v0.98、展開後の面数）
 summary total_faces <n>         // instance_faces + geometry_faces。
                                 // レンダラが描く面数（splats は含まない）
 overlap-check [frame <i>] groups <n> elements <n>
@@ -3355,6 +3414,26 @@ Meshに両API＋ `physics:approximation`（`--collision-approx`、
 `"approximation"` も）。除外ノードも `enabled: false` を明示する。
 素のUnity/UEインポータはextrasを無視するので、glTF側は取り込み
 プラグイン前提。実UE/Unityエディタへの取り込みは未検証。
+instanced 要素のコリジョンは、USD では共有プロトタイプ Mesh
+バリアント側に API が付き、衝突有無でバリアントが分かれる
+（要素プリム自体には付かない。UE インポータが instanceable
+参照から要素ごとのコライダを作るかは未検証）。glTF では束縛
+要素の extras shape が `"mesh"`（approximation 付き）、未束縛は
+`"box"`。
+
+共有表現の写像（v0.98）：glTF は（プロトタイプ×材質上書き）
+ごとに共有メッシュ（アクセサは上書きバリアント間で共有。
+プリミティブは実効材質×内部パスで分割し、内部パスは
+`extras.llvm_dcc_path` に入る。完全な識別はノードの由来パス＋
+内部パス）。要素ノードは由来パスの階層位置に置かれ、静的は
+行列そのまま（シアー・鏡像もそのまま）、フレーム列は TRS
+チャネル（シアーは落ちる、既存契約）。USD は
+`/World/Prototypes` 配下に（プロトタイプ×材質上書き×衝突有無）
+ごとの Xform＋Mesh を置き、要素は instanceable な Xform が
+それを参照して `xformOp:transform`（フレーム列は timeSamples）を
+持つ。PointInstancer／EXT_mesh_gpu_instancing は採用していない
+（TRS 配列形式で一般 mat4 と要素識別が落ちるため。判断と実測は
+DESIGN v0.98）。
 
 スプラットプレビューは等角投影で共分散を2Dに投影し（Σ2 = J Σ J^T）、
 深度ソートしてアルファブレンドする検証用表示（透視投影なし、

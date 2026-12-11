@@ -169,8 +169,13 @@ class Instance(Node):
     expr: object = None
     # 'instance' emits a mat4 / instances value; 'splats' (v0.10) emits
     # a splats value (Gaussian set); 'geometry' (v0.12) emits a mesh,
-    # optionally named. Same node, checker enforces the type.
+    # optionally named; 'instanced' (v0.98) emits an instances value
+    # together with a prototypes table (`instanced parts with table;`)
+    # so exits can share one prototype geometry per shape kind
+    # instead of baking a copy per element. Same node, checker
+    # enforces the types.
     kind: str = "instance"
+    table: object = None  # prototypes expr, kind == "instanced" only
 
 
 @dataclass

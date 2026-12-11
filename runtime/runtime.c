@@ -757,6 +757,12 @@ typedef struct {
 static Emitted *emitted = NULL;
 static int emitted_count = 0;
 static int emitted_cap = 0;
+/* Drawn faces of emitted instances for --summary (v0.78/v0.98):
+ * a plain instance is a unit box (12 faces); an instanced element
+ * (v0.98) draws its bound prototype's faces, or 12 when unbound. */
+static long long emitted_instance_faces = 0;
+/* Prototype bindings emitted by instanced statements (v0.98). */
+static int emitted_instanced_prototypes = 0;
 
 static void record_emitted(const char *name, const float *m) {
     if (emitted_count == emitted_cap) {
@@ -777,13 +783,19 @@ static const char *kind_of(const char *name) {
     return slash ? slash + 1 : name;
 }
 
-static void emit_instance(const char *name, const float *m) {
+static void emit_instance_faces(const char *name, const float *m,
+                                long long faces) {
     printf("instance");
     if (name) printf(" %s", name);
     printf(" ");
     print_mat(m);
     printf("\n");
     record_emitted(kind_of(name), m);
+    emitted_instance_faces += faces;
+}
+
+static void emit_instance(const char *name, const float *m) {
+    emit_instance_faces(name, m, 12);
 }
 
 void rt_instance(const char *name, const float *m) {
@@ -6487,42 +6499,60 @@ static void record_emitted_geometry(RtGeometry *a, const char *name) {
     }
 }
 
-void rt_geometry_emit(RtGeometry *a, const char *name) {
-    printf("geometry %s %d %d\n", name ? name : "(none)",
-           a->vcount, a->fcount);
+/* Geometry block body (material table, path table, vertices,
+ * faces), shared by rt_geometry_emit and the prototype blocks of
+ * rt_instanced_emit (v0.98). The keyword prefix differs
+ * ("geometry" vs "prototype") so a parser that does not know
+ * instanced blocks cannot mistake prototype vertices/faces for
+ * the previous geometry's; the element instance lines inside an
+ * instanced block stay plain "instance" lines, so older tools
+ * still see every element at box granularity. */
+static void print_geometry_body(RtGeometry *a, const char *prefix) {
+    char kw[32];
     for (int i = 0; i < a->mcount; i++) {
         RtMaterial *m = &a->materials[i];
-        print_material_line("geometry_material", m->color,
-                            m->opacity, m->roughness, m->emissive);
+        snprintf(kw, sizeof kw, "%s_material", prefix);
+        print_material_line(kw, m->color, m->opacity, m->roughness,
+                            m->emissive);
     }
     for (int i = 0; i < a->pcount; i++)
-        printf("geometry_path %s\n", a->paths[i]);
+        printf("%s_path %s\n", prefix, a->paths[i]);
+    const char *vk = strcmp(prefix, "geometry") == 0
+        ? "vertex" : "prototype_vertex";
     for (int i = 0; i < a->vcount; i++)
         if (a->has_uv)
-            printf("vertex %.9g %.9g %.9g %.9g %.9g\n",
+            printf("%s %.9g %.9g %.9g %.9g %.9g\n", vk,
                    (double)a->verts[3 * i],
                    (double)a->verts[3 * i + 1],
                    (double)a->verts[3 * i + 2],
                    (double)a->uvs[2 * i],
                    (double)a->uvs[2 * i + 1]);
         else
-            printf("vertex %.9g %.9g %.9g\n",
+            printf("%s %.9g %.9g %.9g\n", vk,
                    (double)a->verts[3 * i],
                    (double)a->verts[3 * i + 1],
                    (double)a->verts[3 * i + 2]);
     for (int i = 0; i < a->fcount; i++) {
+        const char *fk = strcmp(prefix, "geometry") == 0
+            ? "face" : "prototype_face";
         if (a->pcount)
-            printf("face %d %d %d %d %d\n", a->faces[3 * i],
+            printf("%s %d %d %d %d %d\n", fk, a->faces[3 * i],
                    a->faces[3 * i + 1], a->faces[3 * i + 2],
                    a->face_mat[i], a->face_path[i]);
         else if (a->mcount)
-            printf("face %d %d %d %d\n", a->faces[3 * i],
+            printf("%s %d %d %d %d\n", fk, a->faces[3 * i],
                    a->faces[3 * i + 1], a->faces[3 * i + 2],
                    a->face_mat[i]);
         else
-            printf("face %d %d %d\n", a->faces[3 * i],
+            printf("%s %d %d %d\n", fk, a->faces[3 * i],
                    a->faces[3 * i + 1], a->faces[3 * i + 2]);
     }
+}
+
+void rt_geometry_emit(RtGeometry *a, const char *name) {
+    printf("geometry %s %d %d\n", name ? name : "(none)",
+           a->vcount, a->fcount);
+    print_geometry_body(a, "geometry");
     if (a->vcount) {
         float mn[3], mx[3];
         rt_geometry_bounds(a, mn, mx);
@@ -6537,6 +6567,88 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
     emitted_geometries++;
     emitted_geometry_verts += a->vcount;
     emitted_geometry_faces += a->fcount;
+}
+
+/* Instanced emission (v0.98): `instanced parts with table;`
+ * writes the part set and its prototypes table as one block so
+ * an exit can share one prototype geometry per shape kind
+ * instead of baking a copy per element (the exit-side
+ * counterpart of instances_to_geometry(parts, table), with the
+ * same locality: the binding means something only inside this
+ * block). Format:
+ *   instanced <prototype_count> <element_count>
+ *   prototype <shape> <verts> <faces>   (per used binding,
+ *     table order; body lines prototype_material/_path/_vertex/
+ *     _face, same layout as a geometry block)
+ *   instance <path/shape> <16 floats>   (per element, order
+ *     preserved; material line follows as usual)
+ * Semantics mirror the bake: an unbound shape stays a unit box,
+ * an empty-geometry binding suppresses its elements (they are
+ * not emitted), a binding no element carries is not emitted,
+ * an element's explicit material overrides the whole prototype,
+ * and prototype-internal provenance paths nest under the element
+ * name at the exit. Element identity (full provenance name) and
+ * the general mat4 (shear included) cross over unchanged --
+ * the two things TRS-array instancing forms (USD PointInstancer,
+ * glTF EXT_mesh_gpu_instancing) would drop; see DESIGN v0.98. */
+void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
+    /* used bindings: some element carries the shape and the
+     * prototype is non-empty (empty suppresses, as in the bake) */
+    int nproto = 0, nelem = 0;
+    for (int i = 0; i < table->count; i++) {
+        if (table->items[i].geom->fcount == 0) continue;
+        for (int e = 0; e < a->count; e++)
+            if (a->items[e].shape &&
+                strcmp(a->items[e].shape, table->items[i].shape) == 0) {
+                nproto++;
+                break;
+            }
+    }
+    for (int e = 0; e < a->count; e++) {
+        int at = a->items[e].shape
+            ? prototypes_find(table, a->items[e].shape) : -1;
+        if (at >= 0 && table->items[at].geom->fcount == 0)
+            continue; /* suppressed by empty binding */
+        nelem++;
+    }
+    printf("instanced %d %d\n", nproto, nelem);
+    for (int i = 0; i < table->count; i++) {
+        RtGeometry *g = table->items[i].geom;
+        if (g->fcount == 0) continue;
+        int used = 0;
+        for (int e = 0; e < a->count; e++)
+            if (a->items[e].shape &&
+                strcmp(a->items[e].shape, table->items[i].shape) == 0) {
+                used = 1;
+                break;
+            }
+        if (!used) continue;
+        printf("prototype %s %d %d\n", table->items[i].shape,
+               g->vcount, g->fcount);
+        print_geometry_body(g, "prototype");
+        emitted_instanced_prototypes++;
+    }
+    for (int e = 0; e < a->count; e++) {
+        const RtInst *it = &a->items[e];
+        int at = it->shape ? prototypes_find(table, it->shape) : -1;
+        long long faces = 12; /* unbound: unit box */
+        if (at >= 0) {
+            if (table->items[at].geom->fcount == 0)
+                continue; /* suppressed */
+            faces = table->items[at].geom->fcount;
+        }
+        if (!it->path) {
+            emit_instance_faces(it->shape, it->m, faces);
+        } else {
+            size_t n = strlen(it->path) + 1 + strlen(it->shape) + 1;
+            char *full = arena_alloc(n);
+            snprintf(full, n, "%s/%s", it->path, it->shape);
+            emit_instance_faces(full, it->m, faces);
+        }
+        if (it->has_material)
+            print_material_line("material", it->color, it->opacity,
+                                it->roughness, it->emissive);
+    }
 }
 
 /* ---- field values (v0.13): signed distance fields ----
@@ -8183,13 +8295,16 @@ static void print_summary(void) {
                (double)splat_mx[0], (double)splat_mx[1],
                (double)splat_mx[2]);
     }
-    /* face budget (v0.78): instances are unit boxes, 12 faces
-     * each; total_faces is what a renderer actually draws
-     * (splats are not faces and stay out of the total) */
-    printf("summary instance_faces %lld\n",
-           12LL * (long long)emitted_count);
+    if (emitted_instanced_prototypes > 0)
+        printf("summary instanced_prototypes %d\n",
+               emitted_instanced_prototypes);
+    /* face budget (v0.78): plain instances are unit boxes, 12
+     * faces each; instanced elements (v0.98) draw their bound
+     * prototype's faces. total_faces is what a renderer actually
+     * draws (splats are not faces and stay out of the total) */
+    printf("summary instance_faces %lld\n", emitted_instance_faces);
     printf("summary total_faces %lld\n",
-           12LL * (long long)emitted_count + emitted_geometry_faces);
+           emitted_instance_faces + emitted_geometry_faces);
     /* semantic annotations (v0.39), deduplicated in
      * first-appearance order; absent entirely when the scene has
      * no notes, so existing summary output is unchanged */
@@ -8833,6 +8948,8 @@ int dcc_eval(double t) {
     assert_failures = 0;
     require_site_count = 0;
     emitted_count = 0;
+    emitted_instance_faces = 0;
+    emitted_instanced_prototypes = 0;
     emitted_notes_count = 0;
     emitted_splats = 0;
     emitted_geometries = 0;
@@ -8893,6 +9010,8 @@ int main(int argc, char **argv) {
         if (frames > 1)
             printf("frame %ld t=%.9g\n", f, t);
         emitted_count = 0;
+        emitted_instance_faces = 0;
+        emitted_instanced_prototypes = 0;
         emitted_notes_count = 0;
         emitted_splats = 0;
         emitted_geometries = 0;

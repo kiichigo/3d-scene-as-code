@@ -51,6 +51,9 @@ Grammar (v0.6):
                    named arguments)
   scene_stmt := 'let' IDENT '=' expr ';'
               | 'instance' STRING? expr ';'
+              | 'instanced' expr 'with' expr ';'
+                (emit an instances value with a prototypes table
+                as a shared-representation block, v0.98)
               | 'splats' expr ';'   (emit a Gaussian set, v0.10)
               | 'geometry' STRING? expr ';'  (emit a mesh, v0.12)
               | 'output' expr ';'
@@ -523,6 +526,26 @@ class Parser:
                 expr = self.parse_expr()
                 self.expect_sym(";")
                 return A.Instance(kw.line, kw.col, None, name, expr)
+            if t.text == "instanced":
+                # Contextual keyword (like note): 'instanced' stays
+                # usable as a variable name elsewhere.
+                # instanced <instances expr> with <prototypes expr>;
+                # emits the part set plus its binding table as one
+                # shared-representation block (v0.98), the exit-side
+                # counterpart of instances_to_geometry(parts, table).
+                kw = self.next()
+                expr = self.parse_expr()
+                w = self.peek()
+                if w.kind != "ident" or w.text != "with":
+                    self.error(
+                        "instanced statement takes a prototypes "
+                        "table: 'instanced <parts> with <table>;' "
+                        f"(got '{w.text}')", w)
+                self.next()
+                table = self.parse_expr()
+                self.expect_sym(";")
+                return A.Instance(kw.line, kw.col, None, None, expr,
+                                  kind="instanced", table=table)
             if t.text == "splats":
                 kw = self.next()
                 expr = self.parse_expr()
@@ -591,7 +614,8 @@ class Parser:
                 self.expect_sym("}")
                 return A.For(kw.line, kw.col, None, var.text, count, body)
         self.error(
-            "expected 'let', 'instance', 'splats', 'geometry', 'output', "
+            "expected 'let', 'instance', 'instanced', 'splats', "
+            "'geometry', 'output', "
             "'assert', 'note' or 'for' "
             f"in scene block, got '{t.text}'", t)
 

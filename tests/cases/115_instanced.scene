@@ -1,0 +1,26 @@
+// instanced statement (v0.98): part set + prototypes table
+// emitted as one shared-representation block. Bound shapes
+// carry their prototype geometry once; unbound stay boxes;
+// an empty binding suppresses its elements; a binding no
+// element carries is not emitted.
+scene {
+  let ball = geometry_material(
+    geometry_sphere(0.5, 4.0, 3.0),
+    vec3(0.1, 0.7, 0.2), 1.0, 0.4);
+  let table = prototypes_bind(
+    prototypes_bind(
+      prototypes_bind(prototypes_empty(), "ball", ball),
+      "ghost", geometry_empty()),
+    "unused", geometry_box(vec3(1.0, 1.0, 1.0)));
+  let parts = instances_color(
+      instances_one("ball",
+        mat4_translation(vec3(0.0, 0.5, 0.0))),
+      vec3(0.8, 0.2, 0.1))
+    + instances_one("ball",
+        mat4_translation(vec3(1.0, 0.5, 0.0)))
+    + instances_one("crate",
+        mat4_translation(vec3(2.0, 0.5, 0.0)))
+    + instances_one("ghost",
+        mat4_translation(vec3(3.0, 0.5, 0.0)));
+  instanced instances_prefix(parts, "room") with table;
+}

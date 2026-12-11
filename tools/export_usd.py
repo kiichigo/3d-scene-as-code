@@ -22,6 +22,14 @@ shape kind (last segment).
   .../inst_<n>/cube          Cube, size = 1 (unit box -0.5..0.5),
                              primvars:displayColor from the shape name
 
+Instanced blocks (v0.98): prototypes are authored once under
+/World/Prototypes (one Xform+Mesh per prototype x material
+override x collision state); bound elements are instanceable
+Xforms referencing them with the full xformOp:transform
+matrix; unbound elements stay Xform+Cube. PointInstancer is
+not used (TRS arrays cannot carry general mat4 or element
+identity; see DESIGN.md v0.98).
+
 Materials (v0.37): an element with an explicit material (a
 "material" line after its instance line) gets displayColor from
 its linear-RGB color, primvars:displayOpacity when opacity < 1,
@@ -250,11 +258,218 @@ def primvar_lines(indent, type_name, name, value, interpolation):
             f"{indent})"]
 
 
+def parse_instanced_block(lines, i):
+    """Parse one instanced block (v0.98) starting at lines[i]
+    (the "instanced <nproto> <nelem>" header). Returns
+    (group, next_i) where group is {"prototypes": {shape: geo},
+    "elements": [(name, m16, material|None)]} and geo is the
+    same tuple shape as a geometries entry: (shape, verts,
+    faces, materials, face_materials, uvs, paths, face_paths).
+    Shared by the USD and glTF exporters so the block means the
+    same thing at both exits."""
+    parts = lines[i].split()
+    nproto, nelem = int(parts[1]), int(parts[2])
+    i += 1
+    prototypes = {}
+    for _ in range(nproto):
+        parts = lines[i].split(); i += 1
+        shape, nv, nf = parts[1], int(parts[2]), int(parts[3])
+        geo = (shape, [], [], [], [], [], [], [])
+        while i < len(lines) and \
+                lines[i].split()[:1] == ["prototype_material"]:
+            p = lines[i].split(); i += 1
+            geo[3].append(tuple(float(x) for x in p[1:9])
+                          + (0.0,) * (9 - len(p)))
+        while i < len(lines) and \
+                lines[i].split()[:1] == ["prototype_path"]:
+            geo[6].append(lines[i].split()[1]); i += 1
+        for _ in range(nv):
+            p = lines[i].split(); i += 1
+            geo[1].append(tuple(float(x) for x in p[1:4]))
+            if len(p) >= 6:
+                geo[5].append((float(p[4]), float(p[5])))
+        for _ in range(nf):
+            p = lines[i].split(); i += 1
+            geo[2].append(tuple(int(x) for x in p[1:4]))
+            geo[4].append(int(p[4]) if len(p) > 4 else -1)
+            geo[7].append(int(p[5]) if len(p) > 5 else -1)
+        prototypes[shape] = geo
+    elements = []
+    for _ in range(nelem):
+        parts = lines[i].split(); i += 1
+        rest = parts[1:]
+        name = None
+        try:
+            float(rest[0])
+        except ValueError:
+            name, rest = rest[0], rest[1:]
+        mat = None
+        if i < len(lines) and lines[i].split()[:1] == ["material"]:
+            p = lines[i].split(); i += 1
+            mat = tuple(float(x) for x in p[1:9]) \
+                + (0.0,) * (9 - len(p))
+        elements.append((name, [float(x) for x in rest[:16]], mat))
+    return {"prototypes": prototypes, "elements": elements}, i
+
+
+def emit_mesh_prim(lines, indent, prim, geo, color_name, collide,
+                   collision_approx, material_index, override=None,
+                   animated_points=None):
+    """Append one Mesh prim (geometry value or instanced
+    prototype, v0.98) at the given indent. override is an
+    element material replacing every face material (bake
+    semantics); animated_points, when given, is the per-frame
+    vertex list for points.timeSamples. color_name picks the
+    shape-name fallback color for material-free faces."""
+    name, verts, faces = geo[0], geo[1], geo[2]
+    table = geo[3] if len(geo) > 3 else []
+    face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
+    body = indent + "    "
+    r, g, b = shape_color(color_name)
+    color = f"({fmt(r / 255)}, {fmt(g / 255)}, {fmt(b / 255)})"
+    if collide:
+        lines.append(f'{indent}def Mesh "{prim}" (')
+        lines.append(f"{body}prepend apiSchemas = "
+                     '["PhysicsCollisionAPI", '
+                     '"PhysicsMeshCollisionAPI"]')
+        lines.append(f"{indent})")
+    else:
+        lines.append(f'{indent}def Mesh "{prim}"')
+    lines.append(f"{indent}{{")
+    if collide:
+        lines.append(f"{body}bool physics:collisionEnabled = true")
+        lines.append(f"{body}uniform token "
+                     "physics:approximation = "
+                     f'"{collision_approx}"')
+    lines.append(f'{body}uniform token subdivisionScheme = "none"')
+    counts = ", ".join("3" for _ in faces)
+    lines.append(f"{body}int[] faceVertexCounts = [{counts}]")
+    indices = ", ".join(str(i) for face in faces for i in face)
+    lines.append(f"{body}int[] faceVertexIndices = [{indices}]")
+    if animated_points is not None:
+        samples = ", ".join(
+            f"{f}: [" + ", ".join(
+                "(" + ", ".join(fmt(c) for c in v) + ")"
+                for v in animated_points[f]) + "]"
+            for f in range(len(animated_points)))
+        lines.append(
+            f"{body}point3f[] points.timeSamples = "
+            f"{{ {samples} }}")
+    else:
+        points = ", ".join(
+            "(" + ", ".join(fmt(c) for c in v) + ")" for v in verts)
+        lines.append(f"{body}point3f[] points = [{points}]")
+    # UVs (v0.72) as primvars:st, vertex interpolation. The
+    # geometry value follows the glTF top-left convention;
+    # USD st origin is bottom-left, so v flips (as in OBJ).
+    uvs = geo[5] if len(geo) > 5 else None
+    if uvs:
+        st = ", ".join(f"({fmt(u)}, {fmt(1.0 - vv)})"
+                       for u, vv in uvs)
+        lines.extend(primvar_lines(body, "texCoord2f[]",
+                                   "st", f"[{st}]", "vertex"))
+    # per-face materials (v0.38): uniform displayColor when
+    # faces differ, GeomSubset bindings per distinct material;
+    # a single material over all faces binds directly. An
+    # element override (v0.98) makes every face that material.
+    if override is not None:
+        face_mat = [override] * len(faces)
+    else:
+        face_mat = [table[slot] if 0 <= slot < len(table) else None
+                    for slot in face_mats]
+    distinct = []
+    for mat in face_mat:
+        if mat is not None and mat not in distinct:
+            distinct.append(mat)
+    if not distinct:
+        lines.extend(primvar_lines(body, "color3f[]",
+                                   "displayColor", f"[{color}]",
+                                   "constant"))
+    elif len(distinct) == 1 and all(m is not None
+                                    for m in face_mat):
+        mat = distinct[0]
+        lines.extend(primvar_lines(
+            body, "color3f[]", "displayColor",
+            f"[({fmt(mat[0])}, {fmt(mat[1])}, {fmt(mat[2])})]",
+            "constant"))
+        if mat[3] < 1.0:
+            lines.extend(primvar_lines(
+                body, "float[]", "displayOpacity",
+                f"[{fmt(mat[3])}]", "constant"))
+        lines.append(
+            f"{body}rel material:binding = "
+            f"</World/Materials/mat_{material_index[mat]}>")
+    else:
+        name_col = (r / 255, g / 255, b / 255)
+        cols = ", ".join(
+            f"({fmt(m[0])}, {fmt(m[1])}, {fmt(m[2])})"
+            if m is not None else
+            f"({fmt(name_col[0])}, {fmt(name_col[1])}, "
+            f"{fmt(name_col[2])})"
+            for m in face_mat)
+        lines.extend(primvar_lines(body, "color3f[]",
+                                   "displayColor", f"[{cols}]",
+                                   "uniform"))
+        if any(m is not None and m[3] < 1.0 for m in face_mat):
+            ops = ", ".join(
+                fmt(m[3]) if m is not None else "1"
+                for m in face_mat)
+            lines.extend(primvar_lines(body, "float[]",
+                                       "displayOpacity", f"[{ops}]",
+                                       "uniform"))
+        for si, mat in enumerate(distinct):
+            idx = ", ".join(str(i) for i, m in
+                            enumerate(face_mat) if m == mat)
+            lines.append(f'{body}def GeomSubset "subset_{si}"')
+            lines.append(f"{body}{{")
+            lines.append(
+                f'{body}    uniform token elementType = "face"')
+            lines.append(f"{body}    int[] indices = [{idx}]")
+            lines.append(
+                f"{body}    rel material:binding = "
+                f"</World/Materials/mat_{material_index[mat]}>")
+            lines.append(f"{body}}}")
+    # provenance-path subsets (v0.75), after material subsets.
+    # In a prototype these are the prototype-internal paths;
+    # the full identity is the element prim path plus this.
+    paths = geo[6] if len(geo) > 6 else []
+    face_paths = geo[7] if len(geo) > 7 else []
+    if paths:
+        used_subset_names = set()
+        for pslot, path in enumerate(paths):
+            idx = ", ".join(str(i) for i, s in
+                            enumerate(face_paths) if s == pslot)
+            if not idx:
+                continue
+            base = "path_" + "_".join(
+                sanitize_prim_name(seg) for seg in path.split("/"))
+            sname, n = base, 2
+            while sname in used_subset_names:
+                sname = f"{base}_{n}"
+                n += 1
+            used_subset_names.add(sname)
+            lines.append(f'{body}def GeomSubset "{sname}"')
+            lines.append(f"{body}{{")
+            lines.append(
+                f'{body}    uniform token elementType = "face"')
+            lines.append(
+                f'{body}    uniform token familyName = '
+                '"llvm_dcc_path"')
+            lines.append(f"{body}    int[] indices = [{idx}]")
+            lines.append(
+                f'{body}    custom string llvm_dcc:path = '
+                f'"{path}"')
+            lines.append(f"{body}}}")
+    lines.append(f"{indent}}}")
+
+
 def build_usda(frames, dt=None, source_name=None, collision=False,
                collision_exclude=(), collision_approx="none"):
     """frames: list of {"instances": [(shape_name|None, m16,
     material|None)], "geometries": [(name|None, verts, faces,
-    materials, face_materials, uvs, paths, face_paths)]}.
+    materials, face_materials, uvs, paths, face_paths)],
+    "instanced": [{"prototypes": {shape: geo}, "elements":
+    [(name, m16, material|None)]}]} (v0.98; may be absent).
     Instance tuples may also be 2-tuples and geometry tuples
     3-tuples (no material); trailing geometry elements default
     to no UVs / no paths.
@@ -303,16 +518,76 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
                     f"need stable vertex/face counts and indices "
                     f"across frames, and materials are not "
                     f"time-sampled")
+        def inst_key(groups):
+            return [(sorted(g["prototypes"].items()),
+                     [(e[0], e[2]) for e in g["elements"]])
+                    for g in groups]
+        first_i = inst_key(frames[0].get("instanced", []))
+        for i, frame in enumerate(frames[1:], 1):
+            if inst_key(frame.get("instanced", [])) != first_i:
+                raise ValueError(
+                    f"frame {i} has different instanced "
+                    f"prototypes, element names or materials "
+                    f"than frame 0; prototype geometry and "
+                    f"materials are not time-sampled")
 
     # Group instance indices by full name (provenance path + shape
     # kind, v0.20), first-appearance order; order within a group
     # follows the numeric output order. The name's segments become
     # nested Scopes, so identity hierarchy is prim hierarchy. A
     # single-segment name keeps the original flat layout.
+    # Unified element list (v0.98): plain instances plus
+    # instanced-group elements. Element: (name, [matrix per
+    # frame], material, variant key or None). A bound element
+    # references a shared prototype prim under
+    # /World/Prototypes (scene-graph instancing: instanceable +
+    # reference, full mat4 on the element prim) instead of
+    # carrying a Cube; variants split by material override and
+    # collision state so each shared prim is exact for its
+    # elements. UsdGeomPointInstancer is not used: its
+    # positions/orientations/scales arrays cannot carry shear
+    # or per-element provenance identity (DESIGN v0.98).
+    elements = []
+    variants = {}       # key -> prim name under Prototypes
+    variant_order = []  # keys, first-use order
+
+    def variant_prim(key):
+        if key not in variants:
+            base = sanitize_prim_name(key[1])
+            prim, n = base, 2
+            while prim in variants.values():
+                prim = f"{base}_{n}"
+                n += 1
+            variants[key] = prim
+            variant_order.append(key)
+        return variants[key]
+
+    for idx, inst in enumerate(frames[0]["instances"]):
+        elements.append((
+            inst[0],
+            [frames[f]["instances"][idx][1]
+             for f in range(len(frames))],
+            inst[2] if len(inst) > 2 else None, None))
+    for gi, group in enumerate(frames[0].get("instanced", [])):
+        for ei, elem in enumerate(group["elements"]):
+            name, _m, mat = elem
+            kind = name.rsplit("/", 1)[-1] if name else None
+            vkey = None
+            if kind is not None and kind in group["prototypes"]:
+                collide = collision and not collision_excluded(
+                    name, collision_exclude)
+                vkey = (gi, kind, mat, collide)
+                variant_prim(vkey)
+            elements.append((
+                name,
+                [frames[f]["instanced"][gi]["elements"][ei][1]
+                 for f in range(len(frames))],
+                mat, vkey))
+
     name_order = []
     groups = {}
-    for idx, inst in enumerate(frames[0]["instances"]):
-        name = inst[0]
+    for idx, elem in enumerate(elements):
+        name = elem[0]
         if name not in groups:
             groups[name] = []
             name_order.append(name)
@@ -361,18 +636,25 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
             shape_col = f"({fmt(r / 255)}, {fmt(g / 255)}, " \
                         f"{fmt(b / 255)})"
             for n, idx in enumerate(node["instances"]):
-                inst = frames[0]["instances"][idx]
-                mat = inst[2] if len(inst) > 2 else None
+                _name, matrices, mat, vkey = elements[idx]
                 if mat is not None:
                     color = (f"({fmt(mat[0])}, {fmt(mat[1])}, "
                              f"{fmt(mat[2])})")
                 else:
                     color = shape_col
-                lines.append(f'{indent}    def Xform "inst_{n}"')
+                if vkey is not None:
+                    lines.append(f'{indent}    def Xform "inst_{n}" (')
+                    lines.append(f"{indent}        instanceable = true")
+                    lines.append(
+                        f"{indent}        prepend references = "
+                        f"</World/Prototypes/{variants[vkey]}>")
+                    lines.append(f"{indent}    )")
+                else:
+                    lines.append(f'{indent}    def Xform "inst_{n}"')
                 lines.append(f"{indent}    {{")
                 if animated:
                     samples = ", ".join(
-                        f"{f}: {fmt_matrix(frames[f]['instances'][idx][1])}"
+                        f"{f}: {fmt_matrix(matrices[f])}"
                         for f in range(len(frames)))
                     lines.append(
                         f"{indent}        matrix4d "
@@ -381,9 +663,12 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
                 else:
                     lines.append(
                         f"{indent}        matrix4d xformOp:transform = "
-                        f"{fmt_matrix(frames[0]['instances'][idx][1])}")
+                        f"{fmt_matrix(matrices[0])}")
                 lines.append(f"{indent}        uniform token[] "
                              'xformOpOrder = ["xformOp:transform"]')
+                if vkey is not None:
+                    lines.append(f"{indent}    }}")
+                    continue
                 lines.append("")
                 collide = collision and not collision_excluded(
                     full_name, collision_exclude)
@@ -435,6 +720,17 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
         if mat is not None and mat not in material_index:
             material_index[mat] = len(materials)
             materials.append(mat)
+    for group in frames[0].get("instanced", []):
+        for elem in group["elements"]:
+            mat = elem[2]
+            if mat is not None and mat not in material_index:
+                material_index[mat] = len(materials)
+                materials.append(mat)
+        for geo in group["prototypes"].values():
+            for mat in (geo[3] if len(geo) > 3 else []):
+                if mat not in material_index:
+                    material_index[mat] = len(materials)
+                    materials.append(mat)
     for geo in frames[0]["geometries"]:
         for mat in (geo[3] if len(geo) > 3 else []):
             if mat not in material_index:
@@ -471,16 +767,34 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
             lines.append("            }")
             lines.append("        }")
         lines.append("    }")
+    if variants:
+        # shared prototype prims (v0.98): one Xform > Mesh per
+        # variant; bound element prims reference these with
+        # instanceable = true
+        lines.append('    def Scope "Prototypes"')
+        lines.append("    {")
+        for vkey in variant_order:
+            gi, shape, override, collide = vkey
+            geo = frames[0]["instanced"][gi]["prototypes"][shape]
+            lines.append(f'        def Xform "{variants[vkey]}"')
+            lines.append("        {")
+            emit_mesh_prim(lines, "            ", "mesh", geo,
+                           shape, collide, collision_approx,
+                           material_index, override=override)
+            lines.append("        }")
+        lines.append("    }")
     top_prims = group_prim_names(list(tree["children"]))
-    if materials and "Materials" in top_prims.values():
-        # a shape scope named "Materials" would collide with the
-        # materials scope above; suffix it like other collisions
-        for seg, prim in top_prims.items():
-            if prim == "Materials":
-                n = 2
-                while f"Materials_{n}" in top_prims.values():
-                    n += 1
-                top_prims[seg] = f"Materials_{n}"
+    for reserved, present in (("Materials", bool(materials)),
+                              ("Prototypes", bool(variants))):
+        if present and reserved in top_prims.values():
+            # a shape scope named like a reserved scope would
+            # collide with it; suffix it like other collisions
+            for seg, prim in top_prims.items():
+                if prim == reserved:
+                    n = 2
+                    while f"{reserved}_{n}" in top_prims.values():
+                        n += 1
+                    top_prims[seg] = f"{reserved}_{n}"
     for seg, child in tree["children"].items():
         emit_scope(child, top_prims[seg], 1, seg)
     # top-level prim names taken by instance scopes (geometry Mesh
@@ -488,6 +802,8 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
     used_prims = set(top_prims.values())
     if materials:
         used_prims.add("Materials")
+    if variants:
+        used_prims.add("Prototypes")
     # Geometry values as Mesh prims (v0.12). Prim names share the
     # /World namespace with the shape Scopes above, so collisions
     # (a geometry named like a shape) get numeric suffixes too.
@@ -504,141 +820,14 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
                 n += 1
             prim = f"{prim}_{n}"
         used_prims.add(prim)
-        r, g, b = shape_color(name)
-        color = f"({fmt(r / 255)}, {fmt(g / 255)}, {fmt(b / 255)})"
         collide = collision and not collision_excluded(
             name, collision_exclude)
-        if collide:
-            lines.append(f'    def Mesh "{prim}" (')
-            lines.append("        prepend apiSchemas = "
-                         '["PhysicsCollisionAPI", '
-                         '"PhysicsMeshCollisionAPI"]')
-            lines.append("    )")
-        else:
-            lines.append(f'    def Mesh "{prim}"')
-        lines.append("    {")
-        if collide:
-            lines.append("        bool physics:collisionEnabled "
-                         "= true")
-            lines.append("        uniform token "
-                         "physics:approximation = "
-                         f'"{collision_approx}"')
-        lines.append('        uniform token subdivisionScheme = "none"')
-        counts = ", ".join("3" for _ in faces)
-        lines.append(f"        int[] faceVertexCounts = [{counts}]")
-        indices = ", ".join(str(i) for face in faces for i in face)
-        lines.append(f"        int[] faceVertexIndices = [{indices}]")
-        if animated:
-            samples = ", ".join(
-                f"{f}: [" + ", ".join(
-                    "(" + ", ".join(fmt(c) for c in v) + ")"
-                    for v in frames[f]["geometries"][gi][1]) + "]"
-                for f in range(len(frames)))
-            lines.append(
-                f"        point3f[] points.timeSamples = "
-                f"{{ {samples} }}")
-        else:
-            points = ", ".join(
-                "(" + ", ".join(fmt(c) for c in v) + ")" for v in verts)
-            lines.append(f"        point3f[] points = [{points}]")
-        # UVs (v0.72) as primvars:st, vertex interpolation. The
-        # geometry value follows the glTF top-left convention;
-        # USD st origin is bottom-left, so v flips (as in OBJ).
-        uvs = geo[5] if len(geo) > 5 else None
-        if uvs:
-            st = ", ".join(f"({fmt(u)}, {fmt(1.0 - vv)})"
-                           for u, vv in uvs)
-            lines.extend(primvar_lines("        ", "texCoord2f[]",
-                                       "st", f"[{st}]", "vertex"))
-        # per-face materials (v0.38): uniform displayColor when
-        # faces differ, GeomSubset bindings per distinct material;
-        # a single material over all faces binds directly
-        face_mat = [table[slot] if 0 <= slot < len(table) else None
-                    for slot in face_mats]
-        distinct = []
-        for mat in face_mat:
-            if mat is not None and mat not in distinct:
-                distinct.append(mat)
-        if not distinct:
-            lines.extend(primvar_lines("        ", "color3f[]",
-                                   "displayColor", f"[{color}]",
-                                   "constant"))
-        elif len(distinct) == 1 and all(m is not None
-                                        for m in face_mat):
-            mat = distinct[0]
-            lines.extend(primvar_lines(
-                "        ", "color3f[]", "displayColor",
-                f"[({fmt(mat[0])}, {fmt(mat[1])}, {fmt(mat[2])})]",
-                "constant"))
-            if mat[3] < 1.0:
-                lines.extend(primvar_lines(
-                    "        ", "float[]", "displayOpacity",
-                    f"[{fmt(mat[3])}]", "constant"))
-            lines.append(
-                "        rel material:binding = "
-                f"</World/Materials/mat_{material_index[mat]}>")
-        else:
-            r, g, b = shape_color(name)
-            name_col = (r / 255, g / 255, b / 255)
-            cols = ", ".join(
-                f"({fmt(m[0])}, {fmt(m[1])}, {fmt(m[2])})"
-                if m is not None else
-                f"({fmt(name_col[0])}, {fmt(name_col[1])}, "
-                f"{fmt(name_col[2])})"
-                for m in face_mat)
-            lines.extend(primvar_lines("        ", "color3f[]",
-                                   "displayColor", f"[{cols}]",
-                                   "uniform"))
-            if any(m is not None and m[3] < 1.0 for m in face_mat):
-                ops = ", ".join(
-                    fmt(m[3]) if m is not None else "1"
-                    for m in face_mat)
-                lines.extend(primvar_lines("        ", "float[]",
-                                       "displayOpacity", f"[{ops}]",
-                                       "uniform"))
-            for si, mat in enumerate(distinct):
-                idx = ", ".join(str(i) for i, m in
-                                enumerate(face_mat) if m == mat)
-                lines.append(f'        def GeomSubset "subset_{si}"')
-                lines.append("        {")
-                lines.append(
-                    '            uniform token elementType = "face"')
-                lines.append(
-                    f"            int[] indices = [{idx}]")
-                lines.append(
-                    "            rel material:binding = "
-                    f"</World/Materials/mat_{material_index[mat]}>")
-                lines.append("        }")
-        # provenance-path subsets (v0.75), after material subsets
-        paths = geo[6] if len(geo) > 6 else []
-        face_paths = geo[7] if len(geo) > 7 else []
-        if paths:
-            used_subset_names = set()
-            for pslot, path in enumerate(paths):
-                idx = ", ".join(str(i) for i, s in
-                                enumerate(face_paths) if s == pslot)
-                if not idx:
-                    continue
-                base = "path_" + "_".join(
-                    sanitize_prim_name(seg) for seg in path.split("/"))
-                sname, n = base, 2
-                while sname in used_subset_names:
-                    sname = f"{base}_{n}"
-                    n += 1
-                used_subset_names.add(sname)
-                lines.append(f'        def GeomSubset "{sname}"')
-                lines.append("        {")
-                lines.append(
-                    '            uniform token elementType = "face"')
-                lines.append(
-                    '            uniform token familyName = '
-                    '"llvm_dcc_path"')
-                lines.append(f"            int[] indices = [{idx}]")
-                lines.append(
-                    f'            custom string llvm_dcc:path = '
-                    f'"{path}"')
-                lines.append("        }")
-        lines.append("    }")
+        emit_mesh_prim(
+            lines, "    ", prim, geo, name, collide,
+            collision_approx, material_index,
+            animated_points=[frames[f]["geometries"][gi][1]
+                             for f in range(len(frames))]
+            if animated else None)
     lines.append("}")
     lines.append("")
     return "\n".join(lines)
@@ -669,15 +858,26 @@ def run_scene(scene, frames, dt, t0):
     per_frame = []
     current = None
     if frames == 1:
-        current = {"instances": [], "geometries": []}
+        current = {"instances": [], "geometries": [],
+                   "instanced": []}
         per_frame.append(current)
     geo = None
-    for line in r.stdout.splitlines():
+    lines = r.stdout.splitlines()
+    li = 0
+    while li < len(lines):
+        line = lines[li]
+        li += 1
         parts = line.split()
         if not parts:
             continue
+        if parts[0] == "instanced" and current is not None:
+            group, li = parse_instanced_block(lines, li - 1)
+            current["instanced"].append(group)
+            geo = None
+            continue
         if parts[0] == "frame":
-            current = {"instances": [], "geometries": []}
+            current = {"instances": [], "geometries": [],
+                   "instanced": []}
             per_frame.append(current)
             geo = None
         elif parts[0] == "geometry" and current is not None:
@@ -795,7 +995,10 @@ def main(argv):
         return 2
 
     per_frame = run_scene(scene, frames, dt, t0)
-    if not per_frame[0]["instances"] and not per_frame[0]["geometries"]:
+    instanced_elems = [e for g in per_frame[0].get("instanced", [])
+                       for e in g["elements"]]
+    if not per_frame[0]["instances"] and not per_frame[0]["geometries"] \
+            and not instanced_elems:
         print("warning: scene emitted no instances or geometry; "
               "writing an empty stage", file=sys.stderr)
     try:
@@ -815,6 +1018,7 @@ def main(argv):
         return 1
     shapes = sorted({n.rsplit("/", 1)[-1]
                      for inst in per_frame[0]["instances"]
+                     + instanced_elems
                      for n in [inst[0]] if n})
     geos = per_frame[0]["geometries"]
     colliders = 0
@@ -823,9 +1027,13 @@ def main(argv):
             1 for inst in per_frame[0]["instances"]
             if not collision_excluded(inst[0], collision_exclude))
         colliders += sum(
+            1 for e in instanced_elems
+            if not collision_excluded(e[0], collision_exclude))
+        colliders += sum(
             1 for geo in geos
             if not collision_excluded(geo[0], collision_exclude))
     print(f"wrote {out} ({len(per_frame[0]['instances'])} instances, "
+          f"{len(instanced_elems)} instanced elements, "
           f"{len(geos)} geometries"
           + (f", {frames} frames" if frames > 1 else "")
           + (f", {colliders} colliders" if collision else "")

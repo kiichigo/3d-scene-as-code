@@ -89,9 +89,14 @@ def parse_output(text):
     notes = []
     splats = []
     geometries = []
+    instanced = []
     geo = None
     summary = None
-    for line in text.strip().splitlines():
+    lines = text.strip().splitlines()
+    li = 0
+    while li < len(lines):
+        line = lines[li]
+        li += 1
         parts = line.split()
         if not parts:
             continue
@@ -126,6 +131,8 @@ def parse_output(text):
             elif parts[1] == "geometry_path":
                 summary.setdefault("geometry_paths", {})[
                     parts[2]] = int(parts[3])
+            elif parts[1] == "instanced_prototypes":
+                summary["instanced_prototypes"] = int(parts[2])
             elif parts[1] in ("instance_faces", "total_faces"):
                 summary[parts[1]] = int(parts[2])
             elif parts[1] in ("geometry_bounds_min",
@@ -139,6 +146,68 @@ def parse_output(text):
                            "instances": 0})
         elif parts[0] == "splat":
             splats.append([float(x) for x in parts[1:]])
+        elif parts[0] == "instanced":
+            nproto, nelem = int(parts[1]), int(parts[2])
+            group = {"prototypes": {}, "elements": []}
+            instanced.append(group)
+            for _ in range(nproto):
+                hp = lines[li].split(); li += 1
+                assert hp[0] == "prototype", f"bad prototype: {hp}"
+                pgeo = {"name": hp[1], "vertices": int(hp[2]),
+                        "faces": int(hp[3]), "vertex_lines": 0,
+                        "face_lines": 0, "materials": [],
+                        "face_materials": [], "uvs": [],
+                        "paths": [], "face_paths": []}
+                group["prototypes"][hp[1]] = pgeo
+                while li < len(lines) and lines[li].split()[:1] in (
+                        ["prototype_material"], ["prototype_path"]):
+                    pp = lines[li].split(); li += 1
+                    if pp[0] == "prototype_material":
+                        pgeo["materials"].append(
+                            [float(x) for x in pp[1:]])
+                    else:
+                        pgeo["paths"].append(pp[1])
+                for _ in range(pgeo["vertices"]):
+                    pp = lines[li].split(); li += 1
+                    assert pp[0] == "prototype_vertex", pp
+                    if len(pp) == 6:
+                        pgeo["uvs"].append([float(pp[4]),
+                                            float(pp[5])])
+                    pgeo["vertex_lines"] += 1
+                for _ in range(pgeo["faces"]):
+                    pp = lines[li].split(); li += 1
+                    assert pp[0] == "prototype_face", pp
+                    idx = [int(x) for x in pp[1:]]
+                    assert all(0 <= i < pgeo["vertices"]
+                               for i in idx[:3])
+                    pgeo["face_materials"].append(
+                        idx[3] if len(idx) >= 4 else -1)
+                    pgeo["face_paths"].append(
+                        idx[4] if len(idx) == 5 else -1)
+                    pgeo["face_lines"] += 1
+                assert pgeo["vertex_lines"] == pgeo["vertices"]
+                assert pgeo["face_lines"] == pgeo["faces"]
+            for _ in range(nelem):
+                pp = lines[li].split(); li += 1
+                assert pp[0] == "instance", pp
+                rest = pp[1:]
+                name = None
+                try:
+                    float(rest[0])
+                except ValueError:
+                    name, rest = rest[0], rest[1:]
+                elem = {"name": name,
+                        "m": [float(x) for x in rest[:16]],
+                        "material": None}
+                if li < len(lines) and \
+                        lines[li].split()[:1] == ["material"]:
+                    mp = lines[li].split(); li += 1
+                    elem["material"] = [float(x) for x in mp[1:]]
+                group["elements"].append(elem)
+                instances.append(elem)
+                if frames:
+                    frames[-1]["instances"] += 1
+            geo = None
         elif parts[0] == "geometry":
             geo = {"name": None if parts[1] == "(none)" else parts[1],
                    "vertices": int(parts[2]), "faces": int(parts[3]),
@@ -240,7 +309,7 @@ def parse_output(text):
             f"geometry {g['name']!r}: {len(g['uvs'])} UV pairs " \
             f"for {g['vertices']} vertices"
     return instances, outputs, asserts, frames, summaries, splats, \
-        geometries, notes, requires
+        geometries, notes, requires, instanced
 
 
 def check_case(name, src, expected, workdir):
@@ -283,7 +352,8 @@ def check_case(name, src, expected, workdir):
     else:
         assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
     instances, outputs, asserts, frames, summaries, splats, \
-        geometries, notes, requires = parse_output(r.stdout)
+        geometries, notes, requires, instanced = \
+        parse_output(r.stdout)
     for sub, n in expected.get("stdout_count", {}).items():
         assert r.stdout.count(sub) == n, \
             f"stdout contains {sub!r} {r.stdout.count(sub)}x, " \
@@ -307,7 +377,7 @@ def check_case(name, src, expected, workdir):
                 f"summary splats {got.get('splats')} != {exp['splats']}"
         for key in ("geometries", "geometry_vertices",
                     "geometry_faces", "instance_faces",
-                    "total_faces"):
+                    "total_faces", "instanced_prototypes"):
             if key in exp:
                 assert got.get(key) == exp[key], \
                     f"summary {key} {got.get(key)} != {exp[key]}"
@@ -413,6 +483,55 @@ def check_case(name, src, expected, workdir):
                     assert close(gu[0], eu[0]) and \
                         close(gu[1], eu[1]), \
                         f"geometry uv {gu} != {eu}"
+
+    exp_instanced = expected.get("instanced", [])
+    assert len(instanced) == len(exp_instanced), \
+        f"instanced group count {len(instanced)} != " \
+        f"{len(exp_instanced)}"
+    for got_g, exp_g in zip(instanced, exp_instanced):
+        assert sorted(got_g["prototypes"]) == \
+            sorted(exp_g["prototypes"]), \
+            f"prototype shapes {sorted(got_g['prototypes'])} != " \
+            f"{sorted(exp_g['prototypes'])}"
+        for shape, exp_p in exp_g["prototypes"].items():
+            got_p = got_g["prototypes"][shape]
+            assert got_p["vertices"] == exp_p["vertices"], \
+                f"prototype {shape} vertices {got_p['vertices']} " \
+                f"!= {exp_p['vertices']}"
+            assert got_p["faces"] == exp_p["faces"], \
+                f"prototype {shape} faces {got_p['faces']} != " \
+                f"{exp_p['faces']}"
+            if "materials" in exp_p:
+                assert len(got_p["materials"]) == \
+                    len(exp_p["materials"])
+                for gm, em in zip(got_p["materials"],
+                                  exp_p["materials"]):
+                    gm = gm + [0.0] * (8 - len(gm))
+                    em = em + [0.0] * (8 - len(em))
+                    for g, e in zip(gm, em):
+                        assert close(g, e)
+            if "paths" in exp_p:
+                assert got_p["paths"] == exp_p["paths"]
+        assert len(got_g["elements"]) == len(exp_g["elements"]), \
+            f"instanced element count " \
+            f"{len(got_g['elements'])} != {len(exp_g['elements'])}"
+        for got_e, exp_e in zip(got_g["elements"],
+                                exp_g["elements"]):
+            if "name" in exp_e:
+                assert got_e["name"] == exp_e["name"]
+            if "m" in exp_e:
+                for g, e in zip(got_e["m"], exp_e["m"]):
+                    assert close(g, e)
+            if "material" in exp_e:
+                if exp_e["material"] is None:
+                    assert got_e["material"] is None
+                else:
+                    gm = got_e["material"] + [0.0] * \
+                        (8 - len(got_e["material"]))
+                    em = exp_e["material"] + [0.0] * \
+                        (8 - len(exp_e["material"]))
+                    for g, e in zip(gm, em):
+                        assert close(g, e)
 
     exp_notes = expected.get("notes", [])
     assert notes == exp_notes, f"notes {notes} != {exp_notes}"

@@ -1,0 +1,4 @@
+scene {
+  let parts = instances_one("leg", mat4_identity());
+  instanced parts with 1.0;
+}

@@ -561,13 +561,40 @@ scene {
         assert r.returncode != 0 and "Traceback" not in r.stderr
         checks += 1
 
+        # instanced expansion (v0.98): bound elements become
+        # transformed prototype geometry (override material
+        # wins), unbound stay instance boxes
+        text = (
+            "instanced 1 2\n"
+            "prototype ball 3 1\n"
+            "prototype_material 0 1 0 1 0.5\n"
+            "prototype_vertex -0.5 0 0\n"
+            "prototype_vertex 0.5 0 0\n"
+            "prototype_vertex 0 1 0\n"
+            "prototype_face 0 1 2 0\n"
+            "instance room/ball 1 0 0 0 0 1 0 0 0 0 1 0 "
+            "2 0 0 1\n"
+            "material 1 0 0 1 0.3\n"
+            "instance room/crate 1 0 0 0 0 1 0 0 0 0 1 0 "
+            "5 0 0 1\n")
+        insts, geos = dcc_render.parse_output(text)
+        assert len(insts) == 1 and insts[0][0] == "room/crate"
+        assert len(geos) == 1
+        _name, verts, faces, mats, face_mats = geos[0][:5]
+        assert faces.tolist() == [[0, 1, 2]], faces
+        assert verts[0].tolist() == [1.5, 0.0, 0.0], verts
+        assert mats[0][:3] == (1.0, 0.0, 0.0), mats
+        assert face_mats.tolist() == [0]
+        checks += 1
+
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
           "geometry materials merged/transparent, emissive, "
           "gi emissive bounce/deterministic/opt-in, "
           "emissive direct sampling MIS units + gi4 warmth, "
           "bloom spill/deterministic/opt-in/no-op, "
-          "texture sampling units + baked GLB vs face render")
+          "texture sampling units + baked GLB vs face render, "
+          "instanced expansion")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

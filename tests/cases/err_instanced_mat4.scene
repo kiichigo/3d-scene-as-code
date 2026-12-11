@@ -1,0 +1,3 @@
+scene {
+  instanced mat4_identity() with prototypes_empty();
+}

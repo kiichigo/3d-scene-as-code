@@ -126,6 +126,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from preview_iso import CORNERS, FACES, shape_color  # noqa: E402
+from export_usd import parse_instanced_block  # noqa: E402
 
 # fixed lighting (world space): direction TO the light
 LIGHT_DIR = np.array([-0.45, 0.85, 0.35], dtype=np.float64)
@@ -285,7 +286,41 @@ def parse_output(text):
         i += 1
         if not parts:
             continue
-        if parts[0] == "material" and instances:
+        if parts[0] == "instanced":
+            # Shared-representation block (v0.98): the renderer
+            # flattens everything to triangles anyway, so bound
+            # elements expand to geometry tuples here (prototype
+            # verts under the element matrix, winding flipped on
+            # mirror, element material overriding all faces --
+            # bake semantics); unbound elements stay instances.
+            group, i = parse_instanced_block(lines, i - 1)
+            for name, m, mat in group["elements"]:
+                kind = name.rsplit("/", 1)[-1] if name else None
+                geo = group["prototypes"].get(kind) \
+                    if kind is not None else None
+                if geo is None:
+                    instances.append((name, m, mat))
+                    continue
+                mat4 = np.array(m, dtype=np.float64).reshape(
+                    4, 4, order="F")
+                verts = np.array(geo[1], dtype=np.float64)
+                verts = verts @ mat4[:3, :3].T + mat4[:3, 3]
+                faces = np.array(geo[2], dtype=np.int64)
+                if np.linalg.det(mat4[:3, :3]) < 0:
+                    faces = faces[:, ::-1]
+                if mat is not None:
+                    materials = [mat]
+                    face_mats = np.zeros(len(faces), dtype=np.int64)
+                else:
+                    materials = geo[3]
+                    face_mats = np.array(
+                        geo[4] if len(geo) > 4
+                        else [-1] * len(faces), dtype=np.int64)
+                uvs = np.array(geo[5], dtype=np.float64) \
+                    if len(geo) > 5 and geo[5] else None
+                geometries.append((kind, verts, faces, materials,
+                                   face_mats, uvs))
+        elif parts[0] == "material" and instances:
             name, m, _ = instances[-1]
             instances[-1] = (name, m,
                              tuple(float(x) for x in parts[1:9])

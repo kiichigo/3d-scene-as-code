@@ -253,6 +253,7 @@ class Codegen:
             "declare void @rt_instances_bounds(ptr, ptr, ptr)",
             "declare float @rt_instances_overlap(ptr, ptr, ptr)",
             "declare void @rt_instances_emit(ptr)",
+            "declare void @rt_instanced_emit(ptr, ptr)",
             "declare ptr @rt_splats_empty()",
             "declare ptr @rt_splats_one(float, float, float, float, float, "
             "float, ptr, float, float, float, float)",
@@ -557,6 +558,12 @@ class Codegen:
             if isinstance(stmt, A.Let):
                 self.gen_let(fb, stmt, env)
             elif isinstance(stmt, A.Instance):
+                if stmt.kind == "instanced":
+                    v = self.gen_expr(fb, stmt.expr, env)
+                    t = self.gen_expr(fb, stmt.table, env)
+                    fb.emit(f"call void @rt_instanced_emit(ptr {v}, "
+                            f"ptr {t})")
+                    continue
                 if stmt.kind == "splats":
                     v = self.gen_expr(fb, stmt.expr, env)
                     fb.emit(f"call void @rt_splats_emit(ptr {v})")

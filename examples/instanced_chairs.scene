@@ -1,0 +1,70 @@
+// Shared-representation exit (v0.98): the same box chairs as
+// prototype_dining, but emitted with `instanced parts with
+// table;` instead of baked through instances_to_geometry.
+// The numeric output carries each prototype geometry once plus
+// one instance line per element; the glTF exporter writes one
+// shared mesh per shape kind (node per element, general mat4)
+// and the USD exporter one instanceable prim per element
+// referencing a shared prototype prim -- neither TRS-array
+// form (EXT_mesh_gpu_instancing / UsdGeomPointInstancer), so
+// shear and provenance identity survive. Baking the same part
+// set with the same table is asserted face-count-equal below:
+// the shared form is a representation change, not a shape
+// change.
+
+import "../lib/chair.scene";
+import "../lib/parts.scene";
+import "../lib/paint.scene";
+
+scene {
+  note "instanced"
+    "24 box chairs emitted with a prototypes table; exits share one mesh per shape kind";
+
+  let wood = vec3(0.20, 0.10, 0.045);
+  let fabric = vec3(0.26, 0.34, 0.26);
+  let floor_color = vec3(0.42, 0.32, 0.20);
+
+  // 6 x 4 chairs in a hall, all facing +Z
+  let chairs = collect i in range(24.0) {
+    let gx = (mod(i, 6.0) - 2.5) * 0.85;
+    let gz = (floor(i / 6.0) - 1.5) * 0.95;
+    let one = paint_shape(
+      instances_color(chair(0.46, 0.44, 0.45, 0.45).parts,
+                      wood),
+      "seat", fabric, 1.0, 0.92).parts;
+    instances_prefix_numbered(
+      mat4_translation(vec3(gx, 0.0, gz)) * one,
+      "hall/chair", i + 1.0)
+  };
+  let floor = instances_prefix(
+    instances_one_material("floor",
+      mat4_translation(vec3(0.0, -0.025, 0.0))
+        * mat4_scale(vec3(5.6, 0.05, 4.2)),
+      floor_color, 1.0, 0.8),
+    "room");
+  let parts = floor + chairs;
+
+  // prototypes in unit-box space, as in prototype_dining
+  let turned = mat4_translation(vec3(0.0, -0.5, 0.0))
+    * turned_leg(1.0, 0.5, 16.0).parts;
+  let seat = mat4_translation(vec3(0.0, -0.5, 0.0))
+    * cushion(vec3(1.0, 1.0, 1.0), 0.22, 3.0).parts;
+  let slat = mat4_translation(vec3(0.0, 0.0, -0.5))
+    * molding_bar(1.0, 1.0, 1.0).parts;
+  let bar = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.5, 2.0);
+  let t = prototypes_bind(prototypes_empty(), "leg", turned);
+  let t2 = prototypes_bind(t, "back_post", turned);
+  let t3 = prototypes_bind(t2, "seat", seat);
+  let t4 = prototypes_bind(t3, "back_slat", slat);
+  let table = prototypes_bind(t4, "stretcher", bar);
+
+  assert "part count" instances_count(parts) == 313.0;
+  assert "five bindings" prototypes_count(table) == 5.0;
+  assert "all painted" instances_unmaterialed_count(parts) == 0.0;
+  // the shared form draws exactly the baked face count
+  let baked = instances_to_geometry(parts, table);
+  assert "baked faces" geometry_face_count(baked) == 90444.0;
+  assert "baked watertight" geometry_closed(baked);
+
+  instanced parts with table;
+}

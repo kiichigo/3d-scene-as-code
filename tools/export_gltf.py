@@ -22,6 +22,13 @@ row-vector convention). Shape-name colors reuse the USD/preview
 palette values as-is; explicit materials are linear RGB as
 authored, which is what glTF baseColorFactor expects.
 
+Instanced blocks (v0.98): bound elements share one mesh per
+(prototype, material override) -- accessors shared across
+override variants -- under a per-element node with the full
+matrix; unbound elements stay boxes. EXT_mesh_gpu_instancing
+is not used (TRS arrays cannot carry general mat4 or element
+identity; see DESIGN.md v0.98).
+
 Mapping:
   instance name "room/chair1/leg" -> nested nodes room > chair1 >
     leg; the leaf node carries the matrix and a unit-box mesh
@@ -108,7 +115,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from export_obj import vertex_normals  # noqa: E402
 from export_usd import (COLLISION_APPROXIMATIONS,  # noqa: E402
-                        collision_excluded, shape_color)
+                        collision_excluded, parse_instanced_block,
+                        shape_color)
 
 # Unit box, 24 vertices (flat normals), outward CCW winding.
 _BOX_FACES = [
@@ -257,6 +265,21 @@ def _check_frames(frames):
                 f"materials than frame 0; morph targets need stable "
                 f"vertex/face counts and indices across frames, "
                 f"and materials are not animated")
+        # instanced groups (v0.98): element identity/materials
+        # stable and prototype geometries identical across frames
+        # (the shared mesh is written once; only element
+        # transforms animate)
+        def inst_key(groups):
+            return [(sorted(g["prototypes"].items()),
+                     [(e[0], e[2]) for e in g["elements"]])
+                    for g in groups]
+        if inst_key(frame.get("instanced", [])) != \
+                inst_key(first.get("instanced", [])):
+            raise ValueError(
+                f"frame {i} has different instanced prototypes, "
+                f"element names or materials than frame 0; "
+                f"prototype geometry and materials are not "
+                f"animated")
 
 
 def build_gltf(frames, dt=None, source_name=None, collision=False,
@@ -367,14 +390,115 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
             box_mesh_by_material[material_idx] = len(meshes) - 1
         return box_mesh_by_material[material_idx]
 
-    # tree node: {"children": {segment: node}, "leaves": [inst idx]}
+    # --- instanced groups (v0.98): shared prototype meshes ---
+    # One mesh per (group, shape, material override); accessors
+    # are shared across override variants, so an element whose
+    # explicit material overrides the whole prototype (bake
+    # semantics) costs a mesh entry, not a geometry copy. The
+    # element node keeps the general mat4 (shear included) and
+    # its provenance-path place in the tree -- the two things
+    # EXT_mesh_gpu_instancing (TRS attribute arrays on one node)
+    # would drop; see DESIGN v0.98.
+    proto_accessors = {}
+    proto_mesh_by_key = {}
+
+    def prototype_mesh(group_idx, shape, override):
+        key = (group_idx, shape, override)
+        if key in proto_mesh_by_key:
+            return proto_mesh_by_key[key]
+        geo = frames[0]["instanced"][group_idx]["prototypes"][shape]
+        name, verts, faces = geo[0], geo[1], geo[2]
+        table = geo[3] if len(geo) > 3 else []
+        face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
+        uvs = geo[5] if len(geo) > 5 else None
+        paths = geo[6] if len(geo) > 6 else []
+        face_paths = geo[7] if len(geo) > 7 else [-1] * len(faces)
+        acc_key = (group_idx, shape)
+        if acc_key not in proto_accessors:
+            normals = vertex_normals(verts, faces)
+            proto_accessors[acc_key] = (
+                buf.add_vecs(verts, "VEC3", target=ARRAY_BUFFER,
+                             min_max=True),
+                buf.add_vecs(normals, "VEC3", target=ARRAY_BUFFER),
+                buf.add_vecs(uvs, "VEC2", target=ARRAY_BUFFER)
+                if uvs else None)
+        pos_acc, nor_acc, uv_acc = proto_accessors[acc_key]
+        groups = []
+        group_pos = {}
+        for face, slot, pslot in zip(faces, face_mats, face_paths):
+            eff = override if override is not None else (
+                table[slot] if 0 <= slot < len(table) else None)
+            gkey = (eff, pslot if paths else -1)
+            if gkey not in group_pos:
+                group_pos[gkey] = len(groups)
+                groups.append((gkey, []))
+            groups[group_pos[gkey]][1].extend(face)
+        primitives = []
+        for (eff, pslot), indices in groups:
+            attrs = {"POSITION": pos_acc, "NORMAL": nor_acc}
+            if uv_acc is not None:
+                attrs["TEXCOORD_0"] = uv_acc
+            prim = {"attributes": attrs,
+                    "indices": buf.add(
+                        indices, "SCALAR",
+                        component_type=UNSIGNED_INT,
+                        target=ELEMENT_ARRAY_BUFFER),
+                    "material": material_for(eff, shape, True)}
+            if 0 <= pslot < len(paths):
+                # prototype-internal path; the full identity is
+                # the element node's provenance path plus this
+                prim["extras"] = {"llvm_dcc_path": paths[pslot]}
+            primitives.append(prim)
+        meshes.append({"name": f"prototype_{shape}",
+                       "primitives": primitives})
+        proto_mesh_by_key[key] = len(meshes) - 1
+        return proto_mesh_by_key[key]
+
+    # Unified element list: plain instances (box leaves) plus
+    # instanced-group elements (shared prototype mesh when the
+    # shape kind is bound in its group, box when unbound).
+    # Element: (name, [matrix per frame], material, mesh key,
+    # collision shape token). Meshes resolve lazily in emit_tree
+    # so material/mesh creation order (and thus the bytes for
+    # scenes without instanced groups) is unchanged.
+    elements = []
+    for idx, inst in enumerate(frames[0]["instances"]):
+        mat = inst[2] if len(inst) > 2 else None
+        elements.append((
+            inst[0],
+            [frames[f]["instances"][idx][1]
+             for f in range(len(frames))],
+            mat, ("box", mat, inst[0]), "box"))
+    for gi, group in enumerate(frames[0].get("instanced", [])):
+        for ei, elem in enumerate(group["elements"]):
+            name, _m, mat = elem
+            kind = name.rsplit("/", 1)[-1] if name else None
+            if kind is not None and kind in group["prototypes"]:
+                mesh_key = ("proto", gi, kind, mat)
+                shape_token = "mesh"
+            else:
+                mesh_key = ("box", mat, name)
+                shape_token = "box"
+            elements.append((
+                name,
+                [frames[f]["instanced"][gi]["elements"][ei][1]
+                 for f in range(len(frames))],
+                mat, mesh_key, shape_token))
+
+    def resolve_mesh(mesh_key):
+        if mesh_key[0] == "box":
+            return box_mesh(material_for(mesh_key[1], mesh_key[2],
+                                         False))
+        return prototype_mesh(mesh_key[1], mesh_key[2], mesh_key[3])
+
+    # tree node: {"children": {segment: node}, "leaves": [elem idx]}
     def new_tree_node():
         return {"children": {}, "leaves": []}
 
     tree = new_tree_node()
-    for idx, inst in enumerate(frames[0]["instances"]):
-        segments = ["unnamed"] if inst[0] is None \
-            else inst[0].split("/")
+    for idx, elem in enumerate(elements):
+        segments = ["unnamed"] if elem[0] is None \
+            else elem[0].split("/")
         node = tree
         for seg in segments[:-1]:
             node = node["children"].setdefault(seg, new_tree_node())
@@ -386,7 +510,7 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
         # leaves first or scopes first? Numeric output order is
         # not preserved across the grouping either way (USD groups
         # the same way); keep scopes in first-appearance order and
-        # leaves in instance order, scopes before leaves at each
+        # leaves in element order, scopes before leaves at each
         # level for a readable hierarchy.
         for seg, child in node["children"].items():
             child_idx = len(nodes)
@@ -396,23 +520,23 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
                 nodes[child_idx]["children"] = kids
             result.append(child_idx)
         for seg, idx in node["leaves"]:
-            inst = frames[0]["instances"][idx]
-            mat = inst[2] if len(inst) > 2 else None
-            leaf = {"name": seg,
-                    "mesh": box_mesh(material_for(mat, inst[0],
-                                                  False))}
+            name, matrices, mat, mesh_key, shape_token = \
+                elements[idx]
+            leaf = {"name": seg, "mesh": resolve_mesh(mesh_key)}
             if collision:
                 leaf["extras"] = {"llvm_dcc_collision": {
                     "enabled": not collision_excluded(
-                        inst[0], collision_exclude),
-                    "shape": "box"}}
+                        name, collision_exclude),
+                    "shape": shape_token}}
+                if shape_token == "mesh":
+                    leaf["extras"]["llvm_dcc_collision"][
+                        "approximation"] = collision_approx
             leaf_idx = len(nodes)
             nodes.append(leaf)
             if not animated:
-                leaf["matrix"] = list(inst[1])
+                leaf["matrix"] = list(matrices[0])
             else:
-                trs = [trs_decompose(frames[f]["instances"][idx][1])
-                       for f in range(len(frames))]
+                trs = [trs_decompose(m) for m in matrices]
                 # quaternion sign continuity across keys
                 for f in range(1, len(trs)):
                     dot = sum(a * b for a, b in
@@ -586,15 +710,26 @@ def run_scene(scene, frames, dt, t0):
     per_frame = []
     current = None
     if frames == 1:
-        current = {"instances": [], "geometries": []}
+        current = {"instances": [], "geometries": [],
+                   "instanced": []}
         per_frame.append(current)
     geo = None
-    for line in r.stdout.splitlines():
+    lines = r.stdout.splitlines()
+    li = 0
+    while li < len(lines):
+        line = lines[li]
+        li += 1
         parts = line.split()
         if not parts:
             continue
+        if parts[0] == "instanced" and current is not None:
+            group, li = parse_instanced_block(lines, li - 1)
+            current["instanced"].append(group)
+            geo = None
+            continue
         if parts[0] == "frame":
-            current = {"instances": [], "geometries": []}
+            current = {"instances": [], "geometries": [],
+                   "instanced": []}
             per_frame.append(current)
             geo = None
         elif parts[0] == "geometry" and current is not None:
@@ -716,7 +851,10 @@ def main(argv):
         return 2
 
     per_frame = run_scene(scene, frames, dt, t0)
-    if not per_frame[0]["instances"] and not per_frame[0]["geometries"]:
+    instanced_elems = [e for g in per_frame[0].get("instanced", [])
+                       for e in g["elements"]]
+    if not per_frame[0]["instances"] and not per_frame[0]["geometries"] \
+            and not instanced_elems:
         print("warning: scene emitted no instances or geometry; "
               "writing an empty scene", file=sys.stderr)
     try:
@@ -754,10 +892,14 @@ def main(argv):
             1 for inst in per_frame[0]["instances"]
             if not collision_excluded(inst[0], collision_exclude))
         colliders += sum(
+            1 for e in instanced_elems
+            if not collision_excluded(e[0], collision_exclude))
+        colliders += sum(
             1 for geo in geos
             if not collision_excluded(geo[0], collision_exclude))
     print(f"wrote {out}{extra} ({len(per_frame[0]['instances'])} "
-          f"instances, {len(geos)} geometries"
+          f"instances, {len(instanced_elems)} instanced elements, "
+          f"{len(geos)} geometries"
           + (f", {frames} frames" if frames > 1 else "")
           + (f", {colliders} colliders" if collision else "")
           + f", {len(gltf['nodes'])} nodes, "

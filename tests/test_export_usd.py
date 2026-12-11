@@ -621,6 +621,41 @@ def test_geometry_paths():
     print("  geometry paths: GeomSubset family + llvm_dcc:path ok")
 
 
+def test_instanced():
+    """Instanced (v0.98): prototypes authored once under
+    /World/Prototypes; bound elements are instanceable Xforms
+    referencing them with the full matrix (shear included);
+    unbound elements stay Xform+Cube. Collision APIs ride the
+    shared prototype Mesh variant, split by collide state."""
+    frames = export_usd.run_scene(
+        os.path.join(ROOT, "examples", "instanced_chairs.scene"),
+        1, None, 0.0)
+    text = export_usd.build_usda(frames)
+    assert 'def Scope "Prototypes"' in text
+    assert text.count("instanceable = true") == 312, \
+        text.count("instanceable = true")
+    assert text.count("prepend references = "
+                      "</World/Prototypes/") == 312
+    # 5 prototype meshes + no per-element mesh copies; the
+    # unbound floor is the only Cube
+    assert text.count('def Mesh "mesh"') == 5, \
+        text.count('def Mesh "mesh"')
+    assert text.count('def Cube "cube"') == 1
+    # collision: APIs on the 5 prototype meshes + floor cube
+    text = export_usd.build_usda(frames, collision=True)
+    assert text.count('"PhysicsMeshCollisionAPI"') == 5
+    assert text.count('"PhysicsCollisionAPI"') == 6
+    # excluding one chair splits its leg variant: a second,
+    # collision-free leg prototype appears
+    text = export_usd.build_usda(
+        frames, collision=True,
+        collision_exclude=["hall/chair1"])
+    assert 'def Xform "leg_2"' in text, "no split variant"
+    print("  instanced: 312 instanceable references to 5 "
+          "prototypes, floor Cube, collision on prototype "
+          "variants ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
              test_materials, test_geometry_materials,
@@ -628,7 +663,8 @@ def main():
              test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,
              test_weird_shape_names, test_empty_scene, test_errors,
-             test_collision, test_geometry_paths]
+             test_collision, test_geometry_paths,
+             test_instanced]
     passed = failed = 0
     for test in tests:
         try:

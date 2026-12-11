@@ -937,7 +937,40 @@ class Checker:
                 self._check_let(stmt, env)
             elif isinstance(stmt, A.Instance):
                 ty = self._check_expr(stmt.expr, env)
-                if stmt.kind == "geometry":
+                if stmt.kind == "instanced":
+                    # instanced <parts> with <table>; (v0.98): the
+                    # part set and its prototypes table are emitted
+                    # together so an exit can share one prototype
+                    # geometry per shape kind. Same locality as
+                    # instances_to_geometry(parts, table): the
+                    # binding means something only at this site.
+                    if ty != "instances":
+                        hint = ""
+                        if ty == "mat4":
+                            hint = ("; a single transform has no "
+                                    "shape kind to bind -- use "
+                                    "'instance <expr>;' for it")
+                        elif ty == "geometry":
+                            hint = ("; the table binds shape kinds "
+                                    "of an instances value -- bake "
+                                    "with instances_to_geometry(parts, "
+                                    "table) and emit that with "
+                                    "'geometry <expr>;'")
+                        raise CompileError(
+                            f"instanced statement expects an "
+                            f"instances value, got "
+                            f"{type_name(ty)}{hint}",
+                            stmt.expr.line, stmt.expr.col)
+                    table_ty = self._check_expr(stmt.table, env)
+                    if table_ty != "prototypes":
+                        raise CompileError(
+                            f"instanced statement expects a "
+                            f"prototypes table after 'with', got "
+                            f"{type_name(table_ty)}; build one with "
+                            f"prototypes_empty() and "
+                            f"prototypes_bind(...)",
+                            stmt.table.line, stmt.table.col)
+                elif stmt.kind == "geometry":
                     if ty != "geometry":
                         hint = ""
                         if is_struct(ty):
@@ -1062,7 +1095,8 @@ class Checker:
                     raise CompileError(
                         "output does not accept a prototypes value; "
                         "apply it with instances_to_geometry(parts, "
-                        "table) or use prototypes_count(<expr>) "
+                        "table), emit it with 'instanced parts with "
+                        "table;', or use prototypes_count(<expr>) "
                         "for its size",
                         stmt.expr.line, stmt.expr.col)
                 if is_array(ty):

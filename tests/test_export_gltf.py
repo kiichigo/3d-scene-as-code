@@ -541,12 +541,113 @@ def test_geometry_paths():
     print("  geometry paths: primitive extras llvm_dcc_path ok")
 
 
+def test_instanced():
+    # v0.98: instanced statement -> one shared mesh per
+    # (prototype, material override), one node per element with
+    # the full matrix (shear preserved, unlike TRS instancing
+    # extensions). Expansion through the independent decoder
+    # must reproduce the baked face count.
+    scene = os.path.join(ROOT, "examples",
+                         "instanced_chairs.scene")
+    numeric = run_scene(scene, 1, None, 0.0)[0]["instanced"][0]
+    protos, elements = numeric["prototypes"], numeric["elements"]
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "chairs.glb")
+        export(scene, out)
+        g = Gltf(out)
+    leaves = g.leaves()
+    assert len(leaves) == len(elements) == 313, len(leaves)
+    # 5 prototypes + floor box, not 313 baked meshes
+    assert len(g.json["meshes"]) <= 8, len(g.json["meshes"])
+    chair_meshes = len(g.json["meshes"])
+    expanded = 0
+    for path, node in leaves:
+        mesh = g.json["meshes"][node["mesh"]]
+        for prim in mesh["primitives"]:
+            expanded += len(g.accessor(prim["indices"])) // 3
+    expect = sum(len(protos[name.rsplit("/", 1)[-1]][2])
+                 if name.rsplit("/", 1)[-1] in protos else 12
+                 for name, _m, _mat in elements)
+    assert expanded == expect == 90444, (expanded, expect)
+    # element matrices exact (float32 rounding only)
+    remaining = {}
+    for path, node in leaves:
+        remaining.setdefault(path, []).append(node)
+    for name, matrix, _mat in elements:
+        cands = remaining[name]
+        match = [n for n in cands
+                 if seq_close(n["matrix"], matrix, 1e-6)]
+        assert match, name
+        cands.remove(match[0])
+    # shear element: matrix survives verbatim (TRS forms of
+    # EXT_mesh_gpu_instancing / PointInstancer cannot)
+    shear_scene = """
+scene {
+  let table = prototypes_bind(prototypes_empty(), "ball",
+    geometry_sphere(0.5, 6.0, 4.0));
+  let m = mat4_scale(vec3(2.0, 1.0, 1.0))
+        * mat4_rotation_y(0.7853982);
+  instanced instances_one("ball", m) with table;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        sp = os.path.join(td, "shear.scene")
+        with open(sp, "w") as f:
+            f.write(shear_scene)
+        out = os.path.join(td, "shear.glb")
+        export(sp, out)
+        g = Gltf(out)
+        numeric_m = run_scene(sp, 1, None, 0.0)[0]["instanced"][0]
+    leaf = g.leaves()[0][1]
+    assert seq_close(leaf["matrix"],
+                     numeric_m["elements"][0][1], 1e-6)
+    # animated elements: TRS channels; a prototype that changes
+    # across frames is an error, not a silent bake
+    anim_scene = """
+scene(t: f32) {
+  let table = prototypes_bind(prototypes_empty(), "ball",
+    geometry_sphere(0.5, 6.0, 4.0));
+  instanced instances_one("ball",
+    mat4_translation(vec3(t, 0.5, 0.0))) with table;
+}
+"""
+    changing_scene = """
+scene(t: f32) {
+  let table = prototypes_bind(prototypes_empty(), "ball",
+    geometry_sphere(0.5, 6.0 + t, 4.0));
+  instanced instances_one("ball", mat4_identity()) with table;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        sp = os.path.join(td, "anim.scene")
+        with open(sp, "w") as f:
+            f.write(anim_scene)
+        out = os.path.join(td, "anim.glb")
+        export(sp, out, ["--frames", "3", "--dt", "0.5"])
+        g = Gltf(out)
+        assert g.json.get("animations"), "no animation channels"
+        sp2 = os.path.join(td, "changing.scene")
+        with open(sp2, "w") as f:
+            f.write(changing_scene)
+        r = run_tool([os.path.join(ROOT, "tools",
+                                   "export_gltf.py"),
+                      sp2, "-o", os.path.join(td, "c.glb"),
+                      "--frames", "3", "--dt", "0.5"])
+        assert r.returncode != 0
+        assert "prototype" in (r.stdout + r.stderr)
+    print("  instanced: 313 elements -> "
+          f"{chair_meshes} meshes, "
+          "expansion 90444 faces, shear matrix exact, "
+          "animated TRS + changing-prototype error ok")
+
+
 def main():
     tests = [test_instances_and_materials,
              test_geometry_materials, test_animation,
              test_morph_targets, test_errors,
              test_collision_extras, test_emissive,
-             test_geometry_paths]
+             test_geometry_paths,
+             test_instanced]
     passed = failed = 0
     for test in tests:
         try:

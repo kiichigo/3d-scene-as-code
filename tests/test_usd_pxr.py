@@ -629,6 +629,46 @@ def test_baked_texture_usd():
           "wrap/colorSpace/scale, seam st ok")
 
 
+def test_instanced():
+    # v0.98: instanceable element prims referencing shared
+    # prototypes, read back through real pxr composition:
+    # IsInstance, prototype child mesh, world bound of an
+    # element matching its numeric transform.
+    path = os.path.join(ROOT, "examples",
+                        "instanced_chairs.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+        proto_scope = stage.GetPrimAtPath("/World/Prototypes")
+        assert proto_scope.IsValid()
+        proto_names = sorted(c.GetName()
+                             for c in proto_scope.GetChildren())
+        assert proto_names == ["back_post", "back_slat", "leg",
+                               "seat", "stretcher"], proto_names
+        instances = [p for p in stage.Traverse()
+                     if p.IsInstance()]
+        assert len(instances) == 312, len(instances)
+        assert all(p.IsInstanceable() for p in instances)
+        # every instance's prototype holds exactly one Mesh
+        for p in instances[:8]:
+            proto = p.GetPrototype()
+            kids = proto.GetChildren()
+            assert len(kids) == 1
+            assert kids[0].GetTypeName() == "Mesh"
+        # world bound of the whole hall matches the numeric
+        # summary bounds (floor extent, chair height)
+        cache = UsdGeom.BBoxCache(
+            Usd.TimeCode.Default(),
+            [UsdGeom.Tokens.default_])
+        bound = cache.ComputeWorldBound(
+            stage.GetPrimAtPath("/World")).GetRange()
+        lo, hi = bound.GetMin(), bound.GetMax()
+        assert abs(lo[0] - -2.8) < 1e-4, lo
+        assert abs(hi[0] - 2.8) < 1e-4, hi
+        assert abs(hi[1] - 0.932) < 1e-3, hi
+    print("  instanced: pxr 312 instances -> 5 prototypes, "
+          "world bound ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
@@ -636,7 +676,7 @@ def main():
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox,
              test_collision, test_uv_primvar, test_geometry_paths,
-             test_baked_texture_usd]
+             test_baked_texture_usd, test_instanced]
     passed = failed = 0
     for test in tests:
         try:

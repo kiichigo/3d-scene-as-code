@@ -1,0 +1,135 @@
+// Library: IK chain + skinning integration (v0.32).
+//
+// geometry_skin (v0.31) consumes bone matrices relative to the
+// bind pose, but an IK solver (lib/ik.scene) produces joint
+// positions. This file bridges the two:
+//
+// - skin_chain_bones(bind, current, up): derive one bone matrix
+//   per segment from the bind-pose joint positions and the
+//   current joint positions. Bone j maps bind joint j to current
+//   joint j and the bind segment direction to the current one,
+//   so a vertex rigidly weighted to bone j follows segment j
+//   exactly. Feed the result straight to geometry_skin with
+//   weights anchored at the bind segment midpoints
+//   (geometry_skin_weights).
+// - tentacle(lengths, radius, tip_ratio, sides): a tapered tube
+//   in a straight-up (+Y) bind pose plus the bind joint
+//   positions and per-segment anchors, ready to skin onto an
+//   ik_chain pose with the same segment lengths.
+//
+// How the rotation is chosen (the twist question): joint
+// positions alone do not determine rotation about a segment's
+// own axis -- that degree of freedom is genuinely absent from
+// the IK output. Each segment gets a frame (+Z along the
+// segment). The first frame is mat4_facing(dir, up); later
+// frames are the previous frame rotated by the shortest arc
+// from the previous segment direction to this one (parallel
+// transport along the chain). Bind and current frames are built
+// the same way and the bone is F_current * inverse(F_bind).
+// Consequences, stated plainly:
+// - No twist accumulates along the chain beyond what the path
+//   of directions forces; a planar bend stays planar.
+// - The absolute twist of the first segment is whatever `up`
+//   implies in each pose, so if the first segment swings, the
+//   tube may roll around its own axis. There is no pole vector
+//   or twist control; that would need extra input the IK solver
+//   does not produce.
+// - A segment direction flipping to exactly opposite the
+//   previous one picks a deterministic perpendicular axis
+//   (180-degree arc), so the result is still deterministic,
+//   but the roll there is arbitrary. Joint limits well below
+//   pi keep real chains away from this.
+import "ik.scene";
+
+// Rotate v by the shortest arc taking unit direction `from` to
+// unit direction `to` (Rodrigues). Parallel: identity.
+// Antiparallel: pi about a deterministic perpendicular axis.
+compound skin_arc_rotate(v: vec3, from: vec3, to: vec3) -> (r: vec3) {
+  let d = clamp(dot(from, to), -1.0, 1.0);
+  let axis_raw = cross(from, to);
+  let helper = if abs(from.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let axis = normalize(if length(axis_raw) > 0.000001 { axis_raw }
+                       else { cross(from, helper) });
+  let ang = if d < -0.999999 { pi } else { acos(d) };
+  let rotated = v * cos(ang) + cross(axis, v) * sin(ang)
+              + axis * (dot(axis, v) * (1.0 - cos(ang)));
+  return if d > 0.999999 { v } else { rotated };
+}
+
+compound skin_frames_state(frames: mat4[], dir: vec3, frame: mat4)
+    -> (frames: mat4[], dir: vec3, frame: mat4) {
+  return (frames, dir, frame);
+}
+
+// One frame per segment: origin at the segment's start joint,
+// +Z along the segment, twist by parallel transport (see the
+// file header). joints has one more entry than segments.
+compound skin_chain_frames(joints: vec3[], up: vec3)
+    -> (frames: mat4[]) {
+  let n = array_len(joints) - 1.0;
+  let dir0 = ik_dir_or(joints[1.0] - joints[0.0], up).dir;
+  let frame0 = mat4_translation(joints[0.0]) * mat4_facing(dir0, up);
+  let s = fold k in range(max(0.0, n - 1.0))
+      from skin_frames_state([frame0], dir0, frame0) as state {
+    let j = k + 1.0;
+    let dir = ik_dir_or(joints[j + 1.0] - joints[j], state.dir).dir;
+    let x = skin_arc_rotate(transform_dir(state.frame, vec3(1.0, 0.0, 0.0)),
+                            state.dir, dir).r;
+    let y = skin_arc_rotate(transform_dir(state.frame, vec3(0.0, 1.0, 0.0)),
+                            state.dir, dir).r;
+    let frame = mat4_basis(x, y, dir, joints[j]);
+    skin_frames_state(state.frames + [frame], dir, frame)
+  };
+  return s.frames;
+}
+
+// Bone matrices relative to the bind pose, one per segment,
+// ready for geometry_skin. bind and current are joint position
+// arrays of equal length (>= 2). When current == bind every
+// bone is the identity. Segment lengths need not match between
+// poses, but if they differ the bone is still a rigid transform
+// (no stretch): the mesh follows the joint positions only as
+// far as rigid bones and blending allow, which is the honest
+// behavior for IK output (lengths are exact there anyway).
+compound skin_chain_bones(bind: vec3[], current: vec3[], up: vec3)
+    -> (bones: mat4[]) {
+  let bind_frames = skin_chain_frames(bind, up).frames;
+  let cur_frames = skin_chain_frames(current, up).frames;
+  let n = array_len(bind) - 1.0;
+  return collect k in range(n) {
+    cur_frames[k] * mat4_inverse(bind_frames[k])
+  };
+}
+
+// Tapered tube in a straight-up bind pose for a chain with the
+// given segment lengths: base at the origin, tip at
+// (0, total_len, 0), radius tapering linearly to
+// radius * tip_ratio at the tip. The lathe profile has several
+// rings per segment so there are vertices to bend smoothly.
+// Returns the bind mesh, bind joint positions (root..tip) and
+// one anchor per segment (midpoints) for geometry_skin_weights.
+compound tentacle(lengths: f32[], radius: f32, tip_ratio: f32,
+                  sides: f32)
+    -> (parts: geometry, bind_joints: vec3[], anchors: vec3[],
+        total_len: f32) {
+  let n = array_len(lengths);
+  let bind_joints = fold k in range(n) from [vec3(0.0, 0.0, 0.0)]
+      as pts {
+    pts + [vec3(0.0, pts[array_len(pts) - 1.0].y + lengths[k], 0.0)]
+  };
+  let total_len = bind_joints[n].y;
+  let rings = n * 4.0;
+  let profile = collect i in range(rings + 1.0) {
+    let f = i / rings;
+    let r = radius * (1.0 - (1.0 - tip_ratio) * f);
+    vec3(r, total_len * f, 0.0)
+  };
+  let anchors = collect k in range(n) {
+    (bind_joints[k] + bind_joints[k + 1.0]) * 0.5
+  };
+  return (parts: geometry_lathe_profile(profile, sides),
+          bind_joints: bind_joints,
+          anchors: anchors,
+          total_len: total_len);
+}

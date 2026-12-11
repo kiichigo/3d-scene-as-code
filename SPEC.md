@@ -562,6 +562,11 @@ assert "vase is closed" geometry_closed(vase);
 - 不正な形（ボーン0個、weights 長不一致、NaN ウェイト）は
   実行時エラー。黙ってフォールバックしない。
 
+IKチェーンの関節位置からボーン行列を作る橋渡しは
+`lib/skinning.scene` の `skin_chain_bones(bind, current, up)`
+（v0.32、ライブラリ節参照）。ねじれは平行移動フレームで
+決まり、制御はできない。
+
 ウェイト配列の生成支援：
 
 - `geometry_skin_weights(g, anchors, radius) -> f32[]`：ボーン
@@ -1060,6 +1065,25 @@ compound ik_chain(root: vec3, target: vec3, lengths: f32[],
     // 関節位置は vec3[] の fold 状態で FABRIK を回す。関節制限・
     // 固定反復・決定的は ik_chain6 と同じ。parts は chain
     // セグメント箱＋joint 箱、joints は最終関節位置の配列
+
+// lib/skinning.scene — IKチェーン＋スキニング統合（v0.32）。
+// 関節位置列からボーン行列列を導出する。セグメントごとに
+// フレーム（原点=始点関節、+Z=セグメント方向）を作り、
+// ねじれは平行移動（前フレームを最短弧で回す）で決める。
+// 関節位置だけでは軸周りの回転は決まらないため、ねじれ制御・
+// ポールは無い（限界はファイル冒頭コメントに明記）
+compound skin_chain_bones(bind: vec3[], current: vec3[], up: vec3)
+    -> (bones: mat4[])
+    // バインド／現在関節位置（同数、2個以上）からセグメント数分の
+    // ボーン行列（バインドポーズからの相対変換）。current == bind
+    // なら全て単位行列。geometry_skin にそのまま渡せる
+compound tentacle(lengths: f32[], radius: f32, tip_ratio: f32,
+                  sides: f32)
+    -> (parts: geometry, bind_joints: vec3[], anchors: vec3[],
+        total_len: f32)
+    // 直立バインドポーズのテーパー付きチューブ（回転体、セグメント
+    // あたり4リング）。anchors はセグメント中点で
+    // geometry_skin_weights 用。実例 examples/tentacle.scene
 
 // lib/mechanism.scene — クランク＋連接棒＋スライダ機構（v0.22）。
 // 閉形式解（円と直線の交点）。axis がスライダ方向、normal は

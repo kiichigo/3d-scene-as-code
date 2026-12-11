@@ -1,0 +1,60 @@
+// IK chain + skinning (v0.32): a tapered tube tentacle follows
+// an ik_chain pose. The bind pose is straight up; each frame the
+// FABRIK chain chases a circling target, skin_chain_bones turns
+// bind/current joint positions into bone matrices (parallel-
+// transport frames; twist is not controlled -- see
+// lib/skinning.scene), and geometry_skin deforms the tube with
+// anchor-distance weights.
+//
+// Verified per frame from the deformed mesh itself: still
+// closed, volume roughly preserved (linear blend loss bounded,
+// not hidden), the target inside the mesh bounds (the tip
+// reaches it), plus the solver's own err / joint-limit asserts.
+//
+// Animated preview: render frames with tools/render.py --time
+// and assemble (see CHANGES.md v0.32).
+import "../lib/ik.scene";
+import "../lib/skinning.scene";
+
+scene(t: f32) {
+  let lengths = collect i in range(8.0) { 0.34 - 0.02 * i };
+  let body = tentacle(lengths, 0.1, 0.35, 20.0);
+  let bind_volume = geometry_volume(body.parts);
+  let weights = geometry_skin_weights(body.parts, body.anchors, 0.5);
+
+  let root = vec3(0.0, 0.0, 0.0);
+  let target = vec3(1.15 * cos(1.1 * t),
+                    1.25 + 0.35 * sin(1.7 * t),
+                    1.15 * sin(1.1 * t));
+  let chain = ik_chain(root, target, lengths, 0.6, 24.0,
+                       vec3(0.0, 1.0, 0.0), 0.03);
+  let bones = skin_chain_bones(body.bind_joints, chain.joints,
+                               vec3(0.0, 0.0, 1.0)).bones;
+  let posed = geometry_skin(body.parts, weights, bones);
+
+  // ground disc and a small sphere at the target
+  let ground = mat4_translation(vec3(0.0, -0.03, 0.0))
+    * geometry_cylinder(1.6, 0.06, 48.0);
+  let marker = mat4_translation(target) * geometry_sphere(0.07, 16.0, 12.0);
+
+  assert "chain reaches target" chain.err < 0.01;
+  assert "joint limit respected" chain.bend_max <= 0.6001;
+  assert "skinned tentacle is closed" geometry_closed(posed);
+  assert "volume roughly preserved"
+    geometry_volume(posed) > bind_volume * 0.95
+      && geometry_volume(posed) < bind_volume * 1.05;
+  let lo = geometry_bounds_min(posed);
+  let hi = geometry_bounds_max(posed);
+  assert "target inside mesh bounds"
+    target.x > lo.x - 0.15 && target.x < hi.x + 0.15
+      && target.y > lo.y - 0.15 && target.y < hi.y + 0.15
+      && target.z > lo.z - 0.15 && target.z < hi.z + 0.15;
+  assert "base stays at root" lo.y > -0.15 && lo.y < 0.15;
+
+  output chain.err;
+  output chain.bend_max;
+  output geometry_volume(posed) / bind_volume;
+  geometry "tentacle" posed;
+  geometry "ground" ground;
+  geometry "target" marker;
+}

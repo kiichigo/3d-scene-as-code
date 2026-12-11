@@ -1,0 +1,55 @@
+// IK chain + skinning integration (v0.32): bone matrices derived
+// from bind/current joint positions (parallel-transport frames).
+import "../../lib/ik.scene";
+import "../../lib/skinning.scene";
+
+scene {
+  let bind = [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+              vec3(0.0, 2.0, 0.0)];
+
+  // bind == current: every bone is the identity.
+  let same = skin_chain_bones(bind, bind, vec3(0.0, 0.0, 1.0)).bones;
+  output array_len(same);
+  output transform_point(same[0.0], vec3(0.3, 0.7, -0.2));
+  output transform_point(same[1.0], vec3(0.3, 1.7, -0.2));
+
+  // Known rotation: whole chain rotated -90 deg about Z
+  // (+Y axis onto +X). Bones map bind joints to current joints.
+  let rotated = [vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0),
+                 vec3(2.0, 0.0, 0.0)];
+  let rb = skin_chain_bones(bind, rotated, vec3(0.0, 0.0, 1.0)).bones;
+  output transform_point(rb[0.0], vec3(0.0, 1.0, 0.0));
+  output transform_point(rb[1.0], vec3(0.0, 1.0, 0.0));
+  output transform_point(rb[1.0], vec3(0.0, 2.0, 0.0));
+  // +Z offset from joint 1 stays +Z (no roll about the segment).
+  output transform_point(rb[1.0], vec3(0.0, 1.0, 1.0));
+
+  // Planar bend at joint 1 only: bone 0 identity, bone 1 maps
+  // the tip (0,2,0) to (1,1,0) and keeps +Z offsets in +Z
+  // (parallel transport: a planar bend introduces no twist).
+  let bent = [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+              vec3(1.0, 1.0, 0.0)];
+  let bb = skin_chain_bones(bind, bent, vec3(0.0, 0.0, 1.0)).bones;
+  output transform_point(bb[0.0], vec3(0.0, 1.0, 0.0));
+  output transform_point(bb[1.0], vec3(0.0, 2.0, 0.0));
+  output transform_point(bb[1.0], vec3(0.0, 1.0, 1.0));
+
+  // Tentacle bind pose + one skinned IK pose.
+  let lengths = collect i in range(8.0) { 0.34 - 0.02 * i };
+  let body = tentacle(lengths, 0.1, 0.35, 20.0);
+  output body.total_len;
+  output array_len(body.bind_joints);
+  output array_len(body.anchors);
+  assert "bind tube closed" geometry_closed(body.parts);
+  let weights = geometry_skin_weights(body.parts, body.anchors, 0.5);
+  let chain = ik_chain(vec3(0.0, 0.0, 0.0), vec3(1.15, 1.25, 0.0),
+                       lengths, 0.6, 24.0, vec3(0.0, 1.0, 0.0), 0.03);
+  let bones = skin_chain_bones(body.bind_joints, chain.joints,
+                               vec3(0.0, 0.0, 1.0)).bones;
+  output array_len(bones);
+  let posed = geometry_skin(body.parts, weights, bones);
+  assert "posed tube closed" geometry_closed(posed);
+  assert "chain reaches" chain.err < 0.01;
+  output geometry_volume(posed) / geometry_volume(body.parts);
+  geometry "tentacle" posed;
+}

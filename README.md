@@ -156,6 +156,11 @@ python3 tests/test_preview_splats.py
 # バインドポーズからの相対変換。生成支援はアンカー距離減衰
 python3 dcc.py run examples/skinning.scene --frames 9 --dt 0.5
 python3 tools/render.py examples/skinning.scene --time 2
+
+# IKチェーン＋スキニング統合（v0.32）: 関節位置列からボーン行列を
+# 導出（平行移動フレーム、ねじれ制御なし）し触手チューブを追従させる
+python3 dcc.py run examples/tentacle.scene --frames 25 --dt 0.25
+python3 tools/render.py examples/tentacle.scene --time 1.5 --distance 5.4
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。
@@ -261,7 +266,7 @@ scene {
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / pendulum / splats /
-  double_pendulum / geometry / field / ik）。importして使う
+  double_pendulum / geometry / field / ik / skinning）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース

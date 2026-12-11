@@ -165,6 +165,14 @@ BUILTINS = {
     # winding) and watertightness (every edge shared by exactly
     # two faces): verification queries, like bounds for instances.
     "geometry_volume": [(["geometry"], "f32")],
+    # Material attributes (v0.38): per-face material slots over a
+    # material table, mirroring instances_material / _color.
+    # geometry_material sets all faces; geometry_color sets the
+    # color only (opacity/roughness preserved, defaulted 1 / 0.6).
+    # Merging differently materialed meshes keeps both materials.
+    "geometry_material": [(["geometry", "vec3", "f32", "f32"],
+                           "geometry")],
+    "geometry_color": [(["geometry", "vec3"], "geometry")],
     "geometry_weld": [(["geometry", "f32"], "geometry")],
     #   merge vertices closer than eps (quantized), drop degenerate
     #   faces. Collect-built lathes need this before geometry_closed:

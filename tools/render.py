@@ -19,12 +19,12 @@ triangulated with flat normals, which is exact for planar faces;
 geometry meshes get vertex-averaged smooth normals. Splats are not
 rendered here (see preview_splats.py).
 
-Materials (v0.37): an element with an explicit material (a "material"
-line after its instance line) is shaded with its linear-RGB color;
-roughness drives the Blinn-Phong specular (power/strength), and
-opacity < 1 is composited back-to-front over the opaque image
-(depth-peeled, up to 8 layers) and casts no shadow. Elements
-without a material keep shape-name coloring at the default
+Materials (v0.37 instances, v0.38 geometry): an element / mesh
+face with an explicit material is shaded with its linear-RGB
+color; roughness drives the Blinn-Phong specular (power/strength),
+and opacity < 1 is composited back-to-front over the opaque image
+(depth-peeled, up to 8 layers) and casts no shadow. Elements and
+faces without a material keep shape-name coloring at the default
 roughness, so existing scenes render byte-identically.
 """
 import argparse
@@ -81,7 +81,9 @@ def parse_output(text):
 
     instances: list of (name, 16 floats column-major,
     material (r, g, b, opacity, roughness) or None)
-    geometries: list of (name, verts (n,3), faces (m,3) int)
+    geometries: list of (name, verts (n,3), faces (m,3) int,
+    materials [(r,g,b,opacity,roughness)...], face_materials (m,)
+    int slot per face, -1 = none)  (v0.38)
     """
     instances, geometries = [], []
     lines = text.splitlines()
@@ -107,15 +109,24 @@ def parse_output(text):
         elif parts[0] == "geometry":
             name = None if parts[1] == "(none)" else parts[1]
             nv, nf = int(parts[2]), int(parts[3])
+            materials = []
+            while i < len(lines) and \
+                    lines[i].split()[:1] == ["geometry_material"]:
+                p = lines[i].split(); i += 1
+                materials.append(tuple(float(x) for x in p[1:6]))
             verts = np.empty((nv, 3))
             faces = np.empty((nf, 3), dtype=np.int64)
+            face_mats = np.full(nf, -1, dtype=np.int64)
             for k in range(nv):
                 p = lines[i].split(); i += 1
                 verts[k] = [float(p[1]), float(p[2]), float(p[3])]
             for k in range(nf):
                 p = lines[i].split(); i += 1
                 faces[k] = [int(p[1]), int(p[2]), int(p[3])]
-            geometries.append((name, verts, faces))
+                if len(p) > 4:
+                    face_mats[k] = int(p[4])
+            geometries.append((name, verts, faces, materials,
+                               face_mats))
     return instances, geometries
 
 
@@ -126,6 +137,9 @@ def build_triangles(instances, geometries):
 
     def add_mesh(verts, faces, color, smooth,
                  opacity=1.0, roughness=DEFAULT_ROUGHNESS):
+        # color / opacity / roughness: scalar-per-mesh values, or
+        # per-face arrays (colors (m,3), opacities/roughnesses (m,))
+        # for geometry materials (v0.38)
         v0 = verts[faces[:, 0]]; v1 = verts[faces[:, 1]]; v2 = verts[faces[:, 2]]
         fn = np.cross(v1 - v0, v2 - v0)
         ln = np.linalg.norm(fn, axis=1, keepdims=True)
@@ -141,9 +155,15 @@ def build_triangles(instances, geometries):
             n = np.repeat(fn[:, None, :], 3, axis=1)
         tris.append(np.stack([v0, v1, v2], axis=1))
         normals.append(n)
-        colors.append(np.repeat(color[None, :], len(faces), axis=0))
-        opacities.append(np.full(len(faces), opacity))
-        roughnesses.append(np.full(len(faces), roughness))
+        color = np.asarray(color, dtype=np.float64)
+        colors.append(color if color.ndim == 2 else
+                      np.repeat(color[None, :], len(faces), axis=0))
+        opacity = np.asarray(opacity, dtype=np.float64)
+        opacities.append(opacity if opacity.ndim else
+                         np.full(len(faces), opacity))
+        roughness = np.asarray(roughness, dtype=np.float64)
+        roughnesses.append(roughness if roughness.ndim else
+                           np.full(len(faces), roughness))
 
     corners = np.array(CORNERS, dtype=np.float64)
     box_faces = []
@@ -168,8 +188,29 @@ def build_triangles(instances, geometries):
         else:
             add_mesh(verts, faces,
                      srgb_to_linear(shape_color(name)), smooth=False)
-    for name, verts, faces in geometries:
-        if len(faces):
+    for geo in geometries:
+        name, verts, faces = geo[0], geo[1], geo[2]
+        if not len(faces):
+            continue
+        materials = geo[3] if len(geo) > 3 else []
+        face_mats = geo[4] if len(geo) > 4 else None
+        if materials and face_mats is not None:
+            # per-face material; slot -1 keeps name coloring
+            table = np.asarray(materials, dtype=np.float64)
+            face_colors = np.repeat(
+                srgb_to_linear(shape_color(name))[None, :],
+                len(faces), axis=0)
+            face_opacities = np.ones(len(faces))
+            face_roughnesses = np.full(len(faces),
+                                       DEFAULT_ROUGHNESS)
+            hit = face_mats >= 0
+            face_colors[hit] = table[face_mats[hit], :3]
+            face_opacities[hit] = table[face_mats[hit], 3]
+            face_roughnesses[hit] = table[face_mats[hit], 4]
+            add_mesh(verts, faces, face_colors, smooth=True,
+                     opacity=face_opacities,
+                     roughness=face_roughnesses)
+        else:
             add_mesh(verts, faces, srgb_to_linear(shape_color(name)),
                      smooth=True)
     if not tris:
@@ -605,7 +646,7 @@ def main(argv):
         return 1
     from PIL import Image
     Image.fromarray(img, "RGB").save(out)
-    n_faces = sum(len(f) for _, _, f in geometries)
+    n_faces = sum(len(geo[2]) for geo in geometries)
     print(f"wrote {out} ({len(instances)} instances, "
           f"{len(geometries)} geometries/{n_faces} faces, "
           f"{args.width}x{args.height} ss={args.ss})")

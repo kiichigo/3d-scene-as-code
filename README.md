@@ -112,6 +112,14 @@ python3 tools/render.py examples/materials.scene
 python3 tools/preview_iso.py examples/materials.scene
 python3 tools/export_usd.py examples/materials.scene
 
+# geometryの材質（v0.38）: geometry_material / geometry_color で
+# 面ごとに色・不透明度・粗さを付ける。異なる材質のマージは両方
+# 保持される。USDは GeomSubset、OBJは兄弟 .mtl に出る
+python3 tools/render.py examples/geometry_materials.scene
+python3 tools/preview_geometry.py examples/geometry_materials.scene
+python3 tools/export_usd.py examples/geometry_materials.scene
+python3 tools/export_obj.py examples/geometry_materials.scene
+
 # レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30
@@ -245,7 +253,8 @@ scene {
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
   （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、
   geometry_empty/merge/transform/weld/vertex_count/face_count/
-  bounds_min/bounds_max/volume/closed と生成操作
+  bounds_min/bounds_max/volume/closed/material/color
+  （面ごとの色・不透明度・粗さ、v0.38）と生成操作
   geometry_box/sphere/cylinder/lathe_band/disc/torus/helix_tube/
   extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。
   回転体はプロファイル式を collect で帯に積み、weld で溶接）、

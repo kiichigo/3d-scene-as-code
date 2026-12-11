@@ -1,0 +1,53 @@
+// Geometry materials (v0.38): per-face material slots on meshes,
+// mirroring instances_material / instances_color (v0.37).
+//
+// geometry_material(g, color, opacity, roughness) assigns to every
+// face; geometry_color(g, color) sets the color only. Merging
+// meshes with different materials keeps both -- the material
+// tables concatenate (exact duplicates deduplicated) and face
+// slots remap, so neither side wins and nothing is dropped.
+// Faces without a material keep geometry-name coloring in the
+// views (renderer / preview / USD / OBJ).
+
+import "../lib/geometry.scene";
+
+scene {
+  // Glossy ceramic vase (low roughness) next to a matte one.
+  let v1 = vase(1.1, 0.22, 0.34, 0.16, 24.0, 48.0);
+  let ceramic = geometry_material(v1.parts,
+    vec3(0.10, 0.35, 0.55), 1.0, 0.08);
+  let v2 = vase(0.8, 0.26, 0.40, 0.20, 24.0, 48.0);
+  let terracotta = mat4_translation(vec3(1.2, 0.0, 0.0))
+    * geometry_material(v2.parts, vec3(0.55, 0.22, 0.10), 1.0, 0.9);
+
+  // A merged pair: glossy helix tube around a matte column.
+  // The merge keeps both materials (two table entries).
+  let rail = geometry_material(
+    geometry_helix_tube(0.55, 0.035, 1.6, 1.5, 96.0, 10.0),
+    vec3(0.75, 0.55, 0.15), 1.0, 0.15);
+  let post = column(1.7, 0.11, 24.0);
+  let post_matte = geometry_color(post.parts,
+    vec3(0.45, 0.45, 0.48));
+  let spiral = mat4_translation(vec3(-1.3, 0.0, 0.0))
+    * (rail + post_matte);
+  assert "spiral still closed pieces"
+    geometry_face_count(spiral)
+      == geometry_face_count(rail) + geometry_face_count(post_matte);
+
+  // Transparent glass sphere on an unmaterialed pedestal
+  // (name coloring for the pedestal, material for the sphere,
+  // merged into one geometry value).
+  let ball = geometry_material(
+    mat4_translation(vec3(0.0, 1.05, 0.0))
+      * geometry_sphere(0.34, 40.0, 24.0),
+    vec3(0.55, 0.75, 0.85), 0.30, 0.05);
+  let pedestal = mat4_translation(vec3(0.0, 0.36, 0.0))
+    * geometry_cylinder(0.20, 0.72, 32.0);
+  let display = mat4_translation(vec3(0.1, 0.0, 1.3))
+    * (ball + pedestal);
+
+  geometry "vase" ceramic;
+  geometry "vase_squat" terracotta;
+  geometry "handrail" spiral;
+  geometry "sphere" display;
+}

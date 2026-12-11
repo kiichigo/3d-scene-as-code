@@ -1,0 +1,16 @@
+// Geometry materials (v0.38): per-face slots over a material
+// table. Merging differently materialed meshes keeps both;
+// unmaterialed faces keep slot -1; plain meshes emit no table.
+scene {
+  let red = geometry_material(geometry_box(vec3(1.0, 1.0, 1.0)),
+                              vec3(0.8, 0.2, 0.1), 1.0, 0.3);
+  let blue = geometry_color(geometry_box(vec3(0.5, 0.5, 0.5)),
+                            vec3(0.1, 0.3, 0.9));
+  let plain = geometry_box(vec3(0.25, 0.25, 0.25));
+  // clamping mirrors instances_material
+  let clamped = geometry_material(plain, vec3(2.0, -1.0, 0.5),
+                                  1.5, -0.5);
+  geometry "merged" red + blue + plain;
+  geometry "clamped" clamped;
+  geometry "plain" plain;
+}

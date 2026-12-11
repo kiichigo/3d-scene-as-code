@@ -105,6 +105,24 @@
  * the kind/identity; material is appearance only and plays no part
  * in selection queries.
  *
+ * Geometry materials (v0.38): a geometry value carries a material
+ * table plus one material slot per face (index into the table, or
+ * -1 for none), the mesh analogue of the per-element instances
+ * material. geometry_material / geometry_color assign to every
+ * face; merging meshes with different materials keeps both (the
+ * tables concatenate with exact duplicates deduplicated, face
+ * slots are remapped), so no material is silently dropped or
+ * wins over another. Faces without a material keep geometry-name
+ * coloring in the views. Emitted form, only when the table is
+ * non-empty (existing output is byte-identical otherwise):
+ *   geometry <name> <vcount> <fcount>
+ *   geometry_material <r g b> <opacity> <roughness>  (per table entry)
+ *   vertex ...
+ *   face <a> <b> <c> <material index or -1>
+ * The distinct geometry_material keyword (not "material") keeps
+ * instance-material parsers from attaching it to the previous
+ * instance line.
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -1243,7 +1261,16 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
  * positions + face indices (counter-clockwise seen from outside).
  * Normals are NOT stored; preview/exporters derive them (flat or
  * vertex-averaged), so there is one less attribute to keep
- * consistent under merge/transform. No other attributes yet.
+ * consistent under merge/transform. The one stored attribute is
+ * material (v0.38): a table of (linear RGB, opacity, roughness)
+ * plus a slot index per face (-1 = none, name coloring). Per-face
+ * slots -- not one material per mesh, not vertex colors -- mirror
+ * the per-element instances material: merge/collect of differently
+ * materialed pieces keeps every material, and geometry_material
+ * (all faces) is the common case. Vertex colors were rejected:
+ * they cannot express opacity/roughness changes at a sharp edge
+ * without splitting vertices, and weld would have to arbitrate
+ * colors of merged vertices.
  *
  * Authors never write raw vertex lists: generation operations
  * (primitives, lathe bands, disc caps, torus / helix-tube sweeps,
@@ -1255,9 +1282,32 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
  *
  * Emitted form (machine-readable, like instance/splat lines):
  *   geometry <name|(none)> <vertex_count> <face_count>
+ *   geometry_material <r g b> <opacity> <roughness>
+ *                               (one per material-table entry,
+ *                                v0.38; omitted when empty)
  *   vertex <x> <y> <z>          (one per vertex)
- *   face <a> <b> <c>            (one per face, 0-based indices)
+ *   face <a> <b> <c> [<material index or -1>]
+ *                               (one per face, 0-based indices;
+ *                                the material index appears only
+ *                                when the table is non-empty)
  */
+
+typedef struct {
+    float color[3]; /* linear RGB, clamped [0, 1] */
+    float opacity;  /* clamped [0, 1]; 1 = opaque */
+    float roughness; /* clamped [0, 1]; 0 = glossy, 1 = matte */
+} RtMaterial;
+
+static RtMaterial material_make(float r, float g, float b,
+                                float opacity, float roughness) {
+    RtMaterial m;
+    m.color[0] = clamp01(r);
+    m.color[1] = clamp01(g);
+    m.color[2] = clamp01(b);
+    m.opacity = clamp01(opacity);
+    m.roughness = clamp01(roughness);
+    return m;
+}
 
 typedef struct {
     int vcount;
@@ -1266,6 +1316,11 @@ typedef struct {
     int fcap;
     float *verts; /* 3 * vcount */
     int *faces;   /* 3 * fcount */
+    /* material table + per-face slot (v0.38); slot -1 = none */
+    int mcount;
+    int mcap;
+    RtMaterial *materials;
+    int *face_mat; /* fcount entries */
 } RtGeometry;
 
 static RtGeometry *geometry_alloc(int vcount, int fcount) {
@@ -1276,6 +1331,63 @@ static RtGeometry *geometry_alloc(int vcount, int fcount) {
     g->fcap = fcount;
     g->verts = vcount ? malloc(sizeof(float) * 3 * (size_t)vcount) : NULL;
     g->faces = fcount ? malloc(sizeof(int) * 3 * (size_t)fcount) : NULL;
+    g->mcount = 0;
+    g->mcap = 0;
+    g->materials = NULL;
+    g->face_mat = fcount ? malloc(sizeof(int) * (size_t)fcount) : NULL;
+    for (int i = 0; i < fcount; i++)
+        g->face_mat[i] = -1;
+    return g;
+}
+
+/* Index of material m in g's table, appending it if new. Exact
+ * equality dedupes, so collect over many same-material pieces
+ * keeps a one-entry table. */
+static int geometry_add_material(RtGeometry *g, RtMaterial m) {
+    for (int i = 0; i < g->mcount; i++) {
+        RtMaterial *e = &g->materials[i];
+        if (e->color[0] == m.color[0] && e->color[1] == m.color[1] &&
+            e->color[2] == m.color[2] && e->opacity == m.opacity &&
+            e->roughness == m.roughness)
+            return i;
+    }
+    if (g->mcount == g->mcap) {
+        g->mcap = g->mcap ? g->mcap * 2 : 4;
+        g->materials = realloc(g->materials,
+                               sizeof(RtMaterial) * (size_t)g->mcap);
+    }
+    g->materials[g->mcount] = m;
+    return g->mcount++;
+}
+
+/* Copy src's material table into dst (dst must be fresh) and
+ * return a remap array old index -> new index (malloc'd; caller
+ * frees), or NULL when src has no materials. */
+static int *geometry_copy_materials(RtGeometry *dst,
+                                    RtGeometry *src) {
+    if (!src->mcount)
+        return NULL;
+    int *remap = malloc(sizeof(int) * (size_t)src->mcount);
+    for (int i = 0; i < src->mcount; i++)
+        remap[i] = geometry_add_material(dst, src->materials[i]);
+    return remap;
+}
+
+/* Copy verts/faces/materials of a into a fresh geometry (the
+ * shared start of transform / skin / material assignment). */
+static RtGeometry *geometry_clone(RtGeometry *a) {
+    RtGeometry *g = geometry_alloc(a->vcount, a->fcount);
+    if (a->vcount)
+        memcpy(g->verts, a->verts, sizeof(float) * 3 * (size_t)a->vcount);
+    if (a->fcount)
+        memcpy(g->faces, a->faces, sizeof(int) * 3 * (size_t)a->fcount);
+    int *remap = geometry_copy_materials(g, a);
+    if (remap) {
+        for (int i = 0; i < a->fcount; i++)
+            g->face_mat[i] =
+                a->face_mat[i] < 0 ? -1 : remap[a->face_mat[i]];
+        free(remap);
+    }
     return g;
 }
 
@@ -1347,7 +1459,71 @@ RtGeometry *rt_geometry_merge(RtGeometry *a, RtGeometry *b) {
         memcpy(g->faces, a->faces, sizeof(int) * 3 * (size_t)a->fcount);
     for (int i = 0; i < 3 * b->fcount; i++)
         g->faces[3 * a->fcount + i] = b->faces[i] + a->vcount;
+    /* Materials: both tables survive (deduplicated); face slots
+     * remap. Neither side wins, nothing is dropped. */
+    int *ra = geometry_copy_materials(g, a);
+    int *rb = geometry_copy_materials(g, b);
+    if (ra)
+        for (int i = 0; i < a->fcount; i++)
+            g->face_mat[i] =
+                a->face_mat[i] < 0 ? -1 : ra[a->face_mat[i]];
+    if (rb)
+        for (int i = 0; i < b->fcount; i++)
+            g->face_mat[a->fcount + i] =
+                b->face_mat[i] < 0 ? -1 : rb[b->face_mat[i]];
+    free(ra);
+    free(rb);
     return g;
+}
+
+/* Assign a material to every face (v0.38), mirroring
+ * rt_instances_material: previous materials are replaced. */
+RtGeometry *rt_geometry_material(RtGeometry *a,
+                                 float r, float g, float b,
+                                 float opacity, float roughness) {
+    RtGeometry *out = geometry_clone(a);
+    out->mcount = 0; /* drop the cloned table */
+    int idx = geometry_add_material(
+        out, material_make(r, g, b, opacity, roughness));
+    for (int i = 0; i < out->fcount; i++)
+        out->face_mat[i] = idx;
+    return out;
+}
+
+/* Color-only form, mirroring rt_instances_color: opacity and
+ * roughness are preserved per face where a material exists,
+ * defaulted (1 / 0.6) where it does not. Distinct opacity /
+ * roughness combinations stay distinct table entries. */
+RtGeometry *rt_geometry_color(RtGeometry *a,
+                              float r, float g, float b) {
+    RtGeometry *out = geometry_clone(a);
+    /* remap old slot -> recolored slot, built lazily */
+    int *remap = NULL;
+    if (a->mcount) {
+        remap = malloc(sizeof(int) * (size_t)a->mcount);
+        for (int i = 0; i < a->mcount; i++)
+            remap[i] = -1;
+    }
+    out->mcount = 0;
+    int plain = -1;
+    for (int i = 0; i < out->fcount; i++) {
+        int old = a->face_mat[i];
+        if (old < 0) {
+            if (plain < 0)
+                plain = geometry_add_material(
+                    out, material_make(r, g, b, 1.0f, 0.6f));
+            out->face_mat[i] = plain;
+        } else {
+            if (remap[old] < 0)
+                remap[old] = geometry_add_material(
+                    out, material_make(r, g, b,
+                                       a->materials[old].opacity,
+                                       a->materials[old].roughness));
+            out->face_mat[i] = remap[old];
+        }
+    }
+    free(remap);
+    return out;
 }
 
 /* See rt_instances_collect_append. Face indices are rebased by
@@ -1375,6 +1551,15 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
                sizeof(float) * 3 * (size_t)b->vcount);
     for (int i = 0; i < 3 * b->fcount; i++)
         acc->faces[3 * acc->fcount + i] = b->faces[i] + acc->vcount;
+    if (fneed > 0) {
+        acc->face_mat = realloc(acc->face_mat,
+                                sizeof(int) * (size_t)acc->fcap);
+        int *rb = geometry_copy_materials(acc, b);
+        for (int i = 0; i < b->fcount; i++)
+            acc->face_mat[acc->fcount + i] =
+                (rb && b->face_mat[i] >= 0) ? rb[b->face_mat[i]] : -1;
+        free(rb);
+    }
     acc->vcount = vneed;
     acc->fcount = fneed;
     return acc;
@@ -1404,6 +1589,13 @@ RtGeometry *rt_geometry_transform(const float *m, RtGeometry *a) {
         g->faces[3 * i] = x;
         g->faces[3 * i + 1] = det < 0 ? z : y;
         g->faces[3 * i + 2] = det < 0 ? y : z;
+    }
+    int *remap = geometry_copy_materials(g, a);
+    if (remap) {
+        for (int i = 0; i < a->fcount; i++)
+            g->face_mat[i] =
+                a->face_mat[i] < 0 ? -1 : remap[a->face_mat[i]];
+        free(remap);
     }
     return g;
 }
@@ -1515,16 +1707,33 @@ RtGeometry *rt_geometry_weld(RtGeometry *a, float eps) {
         }
         i = j;
     }
+    int *kept = malloc(sizeof(int) * (size_t)(a->fcount ? a->fcount : 1));
+    int nkept = 0;
     for (int i = 0; i < a->fcount; i++) {
         int x = remap[a->faces[3 * i]];
         int y = remap[a->faces[3 * i + 1]];
         int z = remap[a->faces[3 * i + 2]];
-        if (x != y && y != z && z != x)
+        if (x != y && y != z && z != x) {
             gb_face(&b, x, y, z);
+            kept[nkept++] = i;
+        }
     }
     free(keys);
     free(remap);
-    return gb_finish(&b);
+    RtGeometry *g = gb_finish(&b);
+    /* Face materials ride along; degenerate faces drop theirs.
+     * Welding is positional, so no material arbitration arises
+     * (unlike vertex colors, which weld would have to merge). */
+    int *mremap = geometry_copy_materials(g, a);
+    if (mremap) {
+        for (int i = 0; i < nkept; i++) {
+            int old = a->face_mat[kept[i]];
+            g->face_mat[i] = old < 0 ? -1 : mremap[old];
+        }
+        free(mremap);
+    }
+    free(kept);
+    return g;
 }
 
 /* ---- skinning (v0.31): linear blend skinning as a value ----
@@ -1578,6 +1787,13 @@ RtGeometry *rt_geometry_skin(RtGeometry *g, RtArray *weights,
     if (g->fcount)
         memcpy(out->faces, g->faces,
                sizeof(int) * 3 * (size_t)g->fcount);
+    int *mremap = geometry_copy_materials(out, g);
+    if (mremap) {
+        for (int i = 0; i < g->fcount; i++)
+            out->face_mat[i] =
+                g->face_mat[i] < 0 ? -1 : mremap[g->face_mat[i]];
+        free(mremap);
+    }
     for (int i = 0; i < g->vcount; i++) {
         const float *p = &g->verts[3 * i];
         double acc[3] = {0.0, 0.0, 0.0};
@@ -2163,13 +2379,26 @@ static float geometry_mn[3], geometry_mx[3];
 void rt_geometry_emit(RtGeometry *a, const char *name) {
     printf("geometry %s %d %d\n", name ? name : "(none)",
            a->vcount, a->fcount);
+    for (int i = 0; i < a->mcount; i++) {
+        RtMaterial *m = &a->materials[i];
+        printf("geometry_material %.9g %.9g %.9g %.9g %.9g\n",
+               (double)m->color[0], (double)m->color[1],
+               (double)m->color[2], (double)m->opacity,
+               (double)m->roughness);
+    }
     for (int i = 0; i < a->vcount; i++)
         printf("vertex %.9g %.9g %.9g\n",
                (double)a->verts[3 * i], (double)a->verts[3 * i + 1],
                (double)a->verts[3 * i + 2]);
-    for (int i = 0; i < a->fcount; i++)
-        printf("face %d %d %d\n", a->faces[3 * i],
-               a->faces[3 * i + 1], a->faces[3 * i + 2]);
+    for (int i = 0; i < a->fcount; i++) {
+        if (a->mcount)
+            printf("face %d %d %d %d\n", a->faces[3 * i],
+                   a->faces[3 * i + 1], a->faces[3 * i + 2],
+                   a->face_mat[i]);
+        else
+            printf("face %d %d %d\n", a->faces[3 * i],
+                   a->faces[3 * i + 1], a->faces[3 * i + 2]);
+    }
     if (a->vcount) {
         float mn[3], mx[3];
         rt_geometry_bounds(a, mn, mx);

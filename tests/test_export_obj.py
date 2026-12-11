@@ -6,7 +6,9 @@ geometry output of the same scene (the source of truth): group
 names/order, vertex positions, face indices, and unit normals.
 This verifies our conversion and file structure; it does not
 verify that a real OBJ viewer accepts the file (none is available
-here, same caveat as the USD/PLY exporters).
+here, same caveat as the USD/PLY exporters). Geometry materials
+(v0.38) additionally check the sibling .mtl and usemtl assignment
+against the numeric material table / face slots.
 
 Run: python3 tests/test_export_obj.py
 """
@@ -38,7 +40,11 @@ def numeric_geometry(scene):
 
 def parse_obj(path):
     """Returns [(group_name, verts, normals, faces)] with faces as
-    0-based indices local to the group."""
+    0-based indices local to the group. mtllib/usemtl lines are
+    collected into the module-level LAST_MTL / LAST_USEMTL for the
+    material test."""
+    global LAST_MTL, LAST_USEMTL
+    LAST_MTL, LAST_USEMTL = None, []
     groups = []
     verts, normals = [], []
     current = None
@@ -47,7 +53,11 @@ def parse_obj(path):
             parts = line.split()
             if not parts or parts[0] == "#":
                 continue
-            if parts[0] == "o":
+            if parts[0] == "mtllib":
+                LAST_MTL = parts[1]
+            elif parts[0] == "usemtl":
+                LAST_USEMTL.append(parts[1])
+            elif parts[0] == "o":
                 current = (parts[1], [], [], [])
                 groups.append(current)
             elif parts[0] == "v":
@@ -94,8 +104,9 @@ def test_geometry_example():
         assert r.returncode == 0, r.stdout + r.stderr
         groups = parse_obj(out)
     assert len(groups) == len(numeric), (len(groups), len(numeric))
-    for (gname, gverts, gnormals, gfaces), (name, verts, faces) \
+    for (gname, gverts, gnormals, gfaces), geo \
             in zip(groups, numeric):
+        name, verts, faces = geo[0], geo[1], geo[2]
         assert gname == (name or "unnamed"), (gname, name)
         assert len(gverts) == len(verts)
         assert gfaces == [tuple(f) for f in faces]
@@ -105,8 +116,8 @@ def test_geometry_example():
         for n in gnormals:
             length = math.sqrt(sum(c * c for c in n))
             assert close(length, 1.0), (gname, n)
-    total_v = sum(len(v) for _, v, _ in numeric)
-    total_f = sum(len(f) for _, _, f in numeric)
+    total_v = sum(len(geo[1]) for geo in numeric)
+    total_f = sum(len(geo[2]) for geo in numeric)
     print(f"  geometry example: {len(groups)} groups, "
           f"{total_v} vertices, {total_f} faces match numeric")
 
@@ -135,8 +146,55 @@ def test_errors():
     print("  error cases ok (missing file, unknown opt, assert fail)")
 
 
+def test_geometry_materials():
+    """v0.38: .mtl written beside the OBJ, usemtl per material run,
+    Kd/d/Pr match the numeric material table."""
+    scene = os.path.join(ROOT, "examples",
+                         "geometry_materials.scene")
+    numeric = numeric_geometry(scene)
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "gm.obj")
+        r = run_tool([os.path.join(ROOT, "tools", "export_obj.py"),
+                      scene, "-o", out])
+        assert r.returncode == 0, r.stdout + r.stderr
+        parse_obj(out)
+        assert LAST_MTL == "gm.mtl", LAST_MTL
+        with open(os.path.join(td, "gm.mtl")) as f:
+            mtl = f.read()
+    # distinct materials across the numeric output
+    distinct = []
+    for geo in numeric:
+        for mat in geo[3]:
+            if mat not in distinct:
+                distinct.append(mat)
+    assert mtl.count("newmtl mat_") == len(distinct) + 1, mtl
+    for mat in distinct:
+        kd = "Kd " + " ".join("%.9g" % c for c in mat[:3])
+        assert kd in mtl, (kd, mtl)
+        assert "d %.9g" % mat[3] in mtl, mtl
+        assert "Pr %.9g" % mat[4] in mtl, mtl
+    # every distinct material is used; unmaterialed faces (the
+    # pedestal) switch to mat_none
+    for i in range(len(distinct)):
+        assert f"mat_{i}" in LAST_USEMTL, LAST_USEMTL
+    assert "mat_none" in LAST_USEMTL, LAST_USEMTL
+    # material-free scene: no .mtl, no mtllib
+    scene = os.path.join(ROOT, "examples", "geometry.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "g.obj")
+        r = run_tool([os.path.join(ROOT, "tools", "export_obj.py"),
+                      scene, "-o", out])
+        assert r.returncode == 0, r.stdout + r.stderr
+        parse_obj(out)
+        assert LAST_MTL is None and not LAST_USEMTL
+        assert not os.path.exists(os.path.join(td, "g.mtl"))
+    print(f"  geometry materials: {len(distinct)} materials in "
+          ".mtl, usemtl runs match, plain scene has no .mtl")
+
+
 def main():
-    tests = [test_geometry_example, test_errors]
+    tests = [test_geometry_example, test_geometry_materials,
+             test_errors]
     passed = failed = 0
     for test in tests:
         try:

@@ -7,9 +7,12 @@ Usage: preview_geometry.py <scene-file> [-o out.png] [--width N]
 The scene is built and run; its numeric geometry output
 (`geometry <name> <vcount> <fcount>` header, then vertex/face
 lines) is rendered with flat shading and a per-pixel z-buffer,
-colored by geometry name. Normals are derived from the faces
-(they are not stored in the geometry value). This is a
-verification view: the numeric output remains the source of truth.
+colored by geometry name -- or by explicit per-face material
+(v0.38: `geometry_material` table lines + material slot on face
+lines; transparent faces blend far-to-near over the opaque
+z-buffer). Normals are derived from the faces (they are not
+stored in the geometry value). This is a verification view: the
+numeric output remains the source of truth.
 """
 import colorsys
 import hashlib
@@ -51,10 +54,25 @@ def project(p):
     return ((x - z) * 0.8660254, (x + z) * 0.5 - y)
 
 
+def linear_to_srgb255(color):
+    """Linear RGB (0..1) -> sRGB bytes, for material colors."""
+    out = []
+    for c in color:
+        c = min(max(c, 0.0), 1.0)
+        sr = c * 12.92 if c <= 0.0031308 else \
+            1.055 * c ** (1.0 / 2.4) - 0.055
+        out.append(int(round(sr * 255)))
+    return tuple(out)
+
+
 def parse_geometry_output(text):
     """Parse geometry blocks from scene stdout.
 
-    Returns a list of (name|None, [(x,y,z)...], [(a,b,c)...]).
+    Returns a list of (name|None, [(x,y,z)...], [(a,b,c)...],
+    materials, face_materials): materials is the material table
+    [(r,g,b,opacity,roughness)...] (linear RGB, v0.38; empty when
+    the mesh carries none) and face_materials the per-face slot
+    index (-1 = no material, name coloring).
     """
     geometries = []
     current = None
@@ -64,23 +82,25 @@ def parse_geometry_output(text):
             continue
         if parts[0] == "geometry":
             name = None if parts[1] == "(none)" else parts[1]
-            current = (name, [], [])
-            geometries.append(current)
             # counts are checked against the lines that follow
-            current = (name, current[1], current[2],
-                       int(parts[2]), int(parts[3]))
-            geometries[-1] = current
+            current = [name, [], [], [], [], int(parts[2]),
+                       int(parts[3])]
+            geometries.append(current)
+        elif parts[0] == "geometry_material" and current is not None:
+            current[3].append(tuple(float(x) for x in parts[1:6]))
         elif parts[0] == "vertex" and current is not None:
             current[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and current is not None:
             current[2].append(tuple(int(x) for x in parts[1:4]))
+            current[4].append(int(parts[4]) if len(parts) > 4 else -1)
     result = []
-    for name, verts, faces, vcount, fcount in geometries:
+    for name, verts, faces, materials, face_mats, vcount, fcount \
+            in geometries:
         if len(verts) != vcount or len(faces) != fcount:
             raise ValueError(
                 f"geometry {name!r}: header says {vcount} vertices / "
                 f"{fcount} faces, got {len(verts)} / {len(faces)}")
-        result.append((name, verts, faces))
+        result.append((name, verts, faces, materials, face_mats))
     return result
 
 
@@ -106,13 +126,25 @@ def normalize(v):
 
 
 def collect_triangles(geometries):
-    """(screen pts, vertex depths, rgb) per front-facing triangle."""
+    """(screen pts, vertex depths, rgb, alpha) per front-facing
+    triangle. Material faces (v0.38) use their material color and
+    opacity; other faces the geometry-name color, opaque."""
     view = normalize(VIEW)
     light = normalize(LIGHT)
     tris = []
-    for name, verts, faces in geometries:
-        base = shape_color(name)
-        for face in faces:
+    for geo in geometries:
+        name, verts, faces = geo[0], geo[1], geo[2]
+        materials = geo[3] if len(geo) > 3 else []
+        face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
+        name_base = shape_color(name)
+        for face, slot in zip(faces, face_mats):
+            if 0 <= slot < len(materials):
+                mat = materials[slot]
+                base = linear_to_srgb255(mat[:3])
+                alpha = mat[3]
+            else:
+                base = name_base
+                alpha = 1.0
             pts = [verts[i] for i in face]
             e1 = tuple(pts[1][k] - pts[0][k] for k in range(3))
             e2 = tuple(pts[2][k] - pts[0][k] for k in range(3))
@@ -127,12 +159,13 @@ def collect_triangles(geometries):
             rgb = tuple(min(255, int(c * shade)) for c in base)
             depths = [sum(p[k] * view[k] for k in range(3))
                       for p in pts]
-            tris.append(([project(p) for p in pts], depths, rgb))
+            tris.append(([project(p) for p in pts], depths, rgb,
+                         alpha))
     return tris
 
 
 def ground_grid(geometries):
-    verts = [v for _, vs, _ in geometries for v in vs]
+    verts = [v for geo in geometries for v in geo[1]]
     xs = [v[0] for v in verts]
     zs = [v[2] for v in verts]
     lo_x, hi_x = math.floor(min(xs)), math.ceil(max(xs))
@@ -152,7 +185,7 @@ def render(geometries, width):
 
     tris = collect_triangles(geometries)
     grid = ground_grid(geometries)
-    pts = [p for tri, _, _ in tris for p in tri]
+    pts = [p for tri, _, _, _ in tris for p in tri]
     pts += [p for line in grid for p in line]
     minx = min(p[0] for p in pts)
     maxx = max(p[0] for p in pts)
@@ -177,7 +210,12 @@ def render(geometries, width):
     color = np.asarray(img).astype(np.uint8).copy()
     zbuf = np.full((h, w), -np.inf, dtype=np.float64)
 
-    for tri, depths, rgb in tris:
+    # opaque first (z-buffer), then transparent far-to-near
+    # blending where not occluded, without writing depth
+    ordered = [t for t in tris if t[3] >= 1.0] + sorted(
+        (t for t in tris if t[3] < 1.0),
+        key=lambda t: sum(t[1]) / 3.0)
+    for tri, depths, rgb, alpha in ordered:
         spts = [tuple(c * ss for c in px(p)) for p in tri]
         (x0, y0), (x1, y1), (x2, y2) = spts
         den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
@@ -202,9 +240,13 @@ def render(geometries, width):
         win = inside & (depth > region)
         if not win.any():
             continue
-        region[win] = depth[win]
         patch = color[lo_y:hi_y + 1, lo_x:hi_x + 1]
-        patch[win] = rgb
+        if alpha >= 1.0:
+            region[win] = depth[win]
+            patch[win] = rgb
+        else:
+            patch[win] = (patch[win] * (1.0 - alpha)
+                          + np.asarray(rgb) * alpha)
 
     img = Image.fromarray(color)
     return img.resize((width, height), Image.LANCZOS)
@@ -252,8 +294,8 @@ def main(argv):
         return 1
     img = render(geometries, width)
     img.save(out)
-    total_v = sum(len(v) for _, v, _ in geometries)
-    total_f = sum(len(f) for _, _, f in geometries)
+    total_v = sum(len(geo[1]) for geo in geometries)
+    total_f = sum(len(geo[2]) for geo in geometries)
     print(f"wrote {out} ({len(geometries)} geometries, "
           f"{total_v} vertices, {total_f} faces)")
     return 0

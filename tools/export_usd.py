@@ -37,6 +37,16 @@ Geometry values (v0.12) become Mesh prims under /World:
 With --frames, points become timeSamples (topology -- vertex/face
 counts and indices -- must be identical across frames).
 
+Geometry materials (v0.38): per-face material slots map to
+primvars:displayColor / displayOpacity with "uniform" (per-face)
+interpolation when faces differ, plus one GeomSubset per distinct
+material carrying the material:binding to the same
+/World/Materials UsdPreviewSurface prims instances use. A mesh
+whose faces all share one material gets a constant displayColor
+and a direct binding on the Mesh, no subsets. Faces without a
+material keep the geometry-name displayColor. Materials must be
+identical across frames, like instance materials.
+
 Per-instance full matrices are used instead of UsdGeomPointInstancer
 because our mat4 may contain shear or rotation * non-uniform scale,
 which does not decompose losslessly into position/orientation/scale.
@@ -169,10 +179,22 @@ def fmt_matrix(m):
     return "(" + ", ".join(rows) + ")"
 
 
+def primvar_lines(indent, type_name, name, value, interpolation):
+    """Primvar attribute with interpolation as attribute metadata
+    (the form pxr reads; a separate
+    primvars:<name>:interpolation attribute is ignored by USD --
+    verified with pxr in v0.38, where per-face "uniform" display
+    colors silently read back as "constant")."""
+    return [f"{indent}{type_name} primvars:{name} = {value} (",
+            f'{indent}    interpolation = "{interpolation}"',
+            f"{indent})"]
+
+
 def build_usda(frames, dt=None, source_name=None):
     """frames: list of {"instances": [(shape_name|None, m16,
-    material|None)], "geometries": [(name|None, verts, faces)]}.
-    Instance tuples may also be 2-tuples (no material).
+    material|None)], "geometries": [(name|None, verts, faces,
+    materials, face_materials)]}. Instance tuples may also be
+    2-tuples and geometry tuples 3-tuples (no material).
     dt is required iff len(frames) > 1. Returns USDA text."""
     animated = len(frames) > 1
     if animated:
@@ -193,16 +215,20 @@ def build_usda(frames, dt=None, source_name=None):
                 raise ValueError(
                     f"frame {i} has different instance materials "
                     f"than frame 0; materials are not time-sampled")
-        first_g = [(name, len(verts), faces)
-                   for name, verts, faces in frames[0]["geometries"]]
+        def geo_key(geo):
+            return (geo[0], len(geo[1]), geo[2],
+                    geo[3] if len(geo) > 3 else [],
+                    geo[4] if len(geo) > 4 else [])
+        first_g = [geo_key(g) for g in frames[0]["geometries"]]
         for i, frame in enumerate(frames[1:], 1):
-            got = [(name, len(verts), faces)
-                   for name, verts, faces in frame["geometries"]]
+            got = [geo_key(g) for g in frame["geometries"]]
             if got != first_g:
                 raise ValueError(
                     f"frame {i} has different geometry topology "
-                    f"than frame 0; points timeSamples need stable "
-                    f"vertex/face counts and indices across frames")
+                    f"or materials than frame 0; points timeSamples "
+                    f"need stable vertex/face counts and indices "
+                    f"across frames, and materials are not "
+                    f"time-sampled")
 
     # Group instance indices by full name (provenance path + shape
     # kind, v0.20), first-appearance order; order within a group
@@ -287,22 +313,15 @@ def build_usda(frames, dt=None, source_name=None):
                 lines.append("")
                 lines.append(f'{indent}        def Cube "cube"')
                 lines.append(f"{indent}        {{")
-                lines.append(
-                    f"{indent}            color3f[] "
-                    f"primvars:displayColor = [{color}]")
-                lines.append(
-                    f"{indent}            uniform token "
-                    'primvars:displayColor:interpolation = "constant"')
+                lines.extend(primvar_lines(
+                    f"{indent}            ", "color3f[]",
+                    "displayColor", f"[{color}]", "constant"))
                 if mat is not None:
                     if mat[3] < 1.0:
-                        lines.append(
-                            f"{indent}            float[] "
-                            f"primvars:displayOpacity = "
-                            f"[{fmt(mat[3])}]")
-                        lines.append(
-                            f"{indent}            uniform token "
-                            "primvars:displayOpacity:interpolation "
-                            '= "constant"')
+                        lines.extend(primvar_lines(
+                            f"{indent}            ", "float[]",
+                            "displayOpacity", f"[{fmt(mat[3])}]",
+                            "constant"))
                     lines.append(
                         f"{indent}            rel material:binding = "
                         f"</World/Materials/"
@@ -320,6 +339,7 @@ def build_usda(frames, dt=None, source_name=None):
         lines.append(f"{indent}}}")
 
     # distinct explicit materials, first-appearance order
+    # (instances first, then geometry material tables, v0.38)
     materials = []
     material_index = {}
     for inst in frames[0]["instances"]:
@@ -327,6 +347,11 @@ def build_usda(frames, dt=None, source_name=None):
         if mat is not None and mat not in material_index:
             material_index[mat] = len(materials)
             materials.append(mat)
+    for geo in frames[0]["geometries"]:
+        for mat in (geo[3] if len(geo) > 3 else []):
+            if mat not in material_index:
+                material_index[mat] = len(materials)
+                materials.append(mat)
     if materials:
         lines.append('    def Scope "Materials"')
         lines.append("    {")
@@ -372,8 +397,11 @@ def build_usda(frames, dt=None, source_name=None):
     # /World namespace with the shape Scopes above, so collisions
     # (a geometry named like a shape) get numeric suffixes too.
     geo_names = group_prim_names(
-        [name for name, _v, _f in frames[0]["geometries"]])
-    for gi, (name, verts, faces) in enumerate(frames[0]["geometries"]):
+        [geo[0] for geo in frames[0]["geometries"]])
+    for gi, geo in enumerate(frames[0]["geometries"]):
+        name, verts, faces = geo[0], geo[1], geo[2]
+        table = geo[3] if len(geo) > 3 else []
+        face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
         prim = geo_names[name]
         if prim in used_prims:
             n = 2
@@ -403,11 +431,65 @@ def build_usda(frames, dt=None, source_name=None):
             points = ", ".join(
                 "(" + ", ".join(fmt(c) for c in v) + ")" for v in verts)
             lines.append(f"        point3f[] points = [{points}]")
-        lines.append(
-            f"        color3f[] primvars:displayColor = [{color}]")
-        lines.append(
-            '        uniform token '
-            'primvars:displayColor:interpolation = "constant"')
+        # per-face materials (v0.38): uniform displayColor when
+        # faces differ, GeomSubset bindings per distinct material;
+        # a single material over all faces binds directly
+        face_mat = [table[slot] if 0 <= slot < len(table) else None
+                    for slot in face_mats]
+        distinct = []
+        for mat in face_mat:
+            if mat is not None and mat not in distinct:
+                distinct.append(mat)
+        if not distinct:
+            lines.extend(primvar_lines("        ", "color3f[]",
+                                   "displayColor", f"[{color}]",
+                                   "constant"))
+        elif len(distinct) == 1 and all(m is not None
+                                        for m in face_mat):
+            mat = distinct[0]
+            lines.extend(primvar_lines(
+                "        ", "color3f[]", "displayColor",
+                f"[({fmt(mat[0])}, {fmt(mat[1])}, {fmt(mat[2])})]",
+                "constant"))
+            if mat[3] < 1.0:
+                lines.extend(primvar_lines(
+                    "        ", "float[]", "displayOpacity",
+                    f"[{fmt(mat[3])}]", "constant"))
+            lines.append(
+                "        rel material:binding = "
+                f"</World/Materials/mat_{material_index[mat]}>")
+        else:
+            r, g, b = shape_color(name)
+            name_col = (r / 255, g / 255, b / 255)
+            cols = ", ".join(
+                f"({fmt(m[0])}, {fmt(m[1])}, {fmt(m[2])})"
+                if m is not None else
+                f"({fmt(name_col[0])}, {fmt(name_col[1])}, "
+                f"{fmt(name_col[2])})"
+                for m in face_mat)
+            lines.extend(primvar_lines("        ", "color3f[]",
+                                   "displayColor", f"[{cols}]",
+                                   "uniform"))
+            if any(m is not None and m[3] < 1.0 for m in face_mat):
+                ops = ", ".join(
+                    fmt(m[3]) if m is not None else "1"
+                    for m in face_mat)
+                lines.extend(primvar_lines("        ", "float[]",
+                                       "displayOpacity", f"[{ops}]",
+                                       "uniform"))
+            for si, mat in enumerate(distinct):
+                idx = ", ".join(str(i) for i, m in
+                                enumerate(face_mat) if m == mat)
+                lines.append(f'        def GeomSubset "subset_{si}"')
+                lines.append("        {")
+                lines.append(
+                    '            uniform token elementType = "face"')
+                lines.append(
+                    f"            int[] indices = [{idx}]")
+                lines.append(
+                    "            rel material:binding = "
+                    f"</World/Materials/mat_{material_index[mat]}>")
+                lines.append("        }")
         lines.append("    }")
     lines.append("}")
     lines.append("")
@@ -452,12 +534,15 @@ def run_scene(scene, frames, dt, t0):
             geo = None
         elif parts[0] == "geometry" and current is not None:
             name = None if parts[1] == "(none)" else parts[1]
-            geo = (name, [], [])
+            geo = (name, [], [], [], [])
             current["geometries"].append(geo)
+        elif parts[0] == "geometry_material" and geo is not None:
+            geo[3].append(tuple(float(x) for x in parts[1:6]))
         elif parts[0] == "vertex" and geo is not None:
             geo[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and geo is not None:
             geo[2].append(tuple(int(x) for x in parts[1:4]))
+            geo[4].append(int(parts[4]) if len(parts) > 4 else -1)
         elif parts[0] == "material" and current is not None \
                 and current["instances"]:
             name, m, _ = current["instances"][-1]

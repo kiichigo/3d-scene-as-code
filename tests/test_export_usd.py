@@ -80,12 +80,16 @@ def parse_usda(text):
             stack.append(node)
         elif s == "{":
             continue
+        elif s == ")" or s.startswith("interpolation = "):
+            continue  # primvar interpolation metadata (v0.38)
         elif s == "}":
             assert len(stack) > 1, "unbalanced closing brace"
             stack.pop()
         else:
             key, sep, value = s.partition(" = ")
             assert sep, f"unparsable line: {line!r}"
+            if value.endswith(" ("):  # primvar metadata follows
+                value = value[:-2]
             stack[-1]["attrs"][key] = value
     assert len(stack) == 1, "unbalanced braces at end of file"
 
@@ -491,9 +495,38 @@ def test_materials():
           "binding, dedupe, frame stability ok")
 
 
+def test_geometry_materials():
+    """Geometry materials (v0.38): single-material mesh binds
+    directly with constant displayColor; mixed mesh gets uniform
+    per-face displayColor/displayOpacity and GeomSubset bindings;
+    geometry materials share the /World/Materials table with
+    instance materials (dedupe across both)."""
+    red = (0.8, 0.2, 0.1, 1.0, 0.3)
+    glass = (0.55, 0.75, 0.85, 0.32, 0.05)
+    verts = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    faces = [(0, 1, 2), (0, 2, 3)]
+    frames = [{"instances": [],
+               "geometries": [
+                   ("single", verts, faces, [red], [0, 0]),
+                   ("mixed", verts, faces, [red, glass], [0, 1]),
+                   ("partly", verts, faces, [glass], [-1, 0]),
+                   ("plain", verts, faces, [], [-1, -1])]}]
+    text = export_usd.build_usda(frames, source_name="synthetic")
+    # red and glass only, shared across meshes
+    assert text.count('def Material "mat_') == 2, text
+    # single: direct binding, constant color, no subset for it
+    assert text.count('def GeomSubset') == 3, text
+    assert 'interpolation = "uniform"' in text
+    assert 'interpolation = "constant"' in text
+    # mixed + partly: subsets bind red and glass
+    assert text.count("rel material:binding") == 4, text
+    print("  geometry materials: direct binding, uniform "
+          "displayColor, GeomSubsets, shared table ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
-             test_materials,
+             test_materials, test_geometry_materials,
              test_provenance_paths,
              test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,

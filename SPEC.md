@@ -583,8 +583,9 @@ assert "furniture vs floor: contact only"
 回転体はプロファイル式を collect で帯に積む形でも、プロファイル
 点列（vec3[]）を直接渡す形（v0.27）でも書ける。値は
 instances/splats と同じく不変で、
-コンパウンドが値として返せる。法線・色・UV 等の属性は保持
+コンパウンドが値として返せる。法線・UV 等の属性は保持
 しない（法線はプレビュー／エクスポータが面から導出する）。
+保持する属性は材質のみ（v0.38、下記）。
 
 生成操作（分割数は f32 で渡し、ランタイムが丸めて下限で
 クランプする。プリミティブは中心原点、円柱・押し出しは
@@ -657,6 +658,48 @@ assert "vase is closed" geometry_closed(vase);
 ブーリアン演算は無い（部品同士は交差したまま重ねる）。
 任意多角形プロファイルの押し出し・任意曲線の掃引は
 配列型（v0.27）で書けるようになった（上記3操作）。
+
+### geometry の色・材質（v0.38）
+
+メッシュは面ごとの材質スロット（材質テーブルへの添字、無ければ
+-1）を持てる。instances の要素単位材質（v0.37）のメッシュ版で、
+意味・命名・既定値は揃えてある。材質を持たない面は従来通り
+geometry 名で色が決まる。値は [0, 1] クランプ。マージ・collect・
+全体変換・weld・skin を通して保持される。
+
+- `geometry_material(g, color, opacity, roughness)`：全ての面に
+  材質を一括設定（既存の材質は置き換え）。`color` は vec3
+  （線形RGB）、`opacity` は f32（1=不透明）、`roughness` は
+  f32（0=光沢、1=マット）。
+- `geometry_color(g, color)`：色だけを設定。不透明度・粗さは
+  面ごとに既存の材質があれば保持、無ければ既定（1 / 0.6）。
+- 異なる材質のメッシュ同士のマージ（`+` / collect）は両方の
+  材質を保持する：テーブルは連結され（完全一致する材質は
+  重複排除）、面スロットは付け替えられる。片方が勝つ・黙って
+  落ちる、ということは無い。材質なしの面は -1 のまま混在できる。
+- 頂点色は無い：鋭い境界での不透明度・粗さの切り替えを頂点
+  分割なしに表せず、weld が統合頂点の色の仲裁を迫られるため。
+
+出力では材質テーブルが `geometry_material` 行（テーブル要素
+ごと）としてヘッダ直後に出て、face 行に材質スロットが第4要素
+として付く（テーブルが空ならどちらも出ず、既存出力はバイト
+同一。下記出力形式）。ビュー側の扱い：レンダラは面ごとに
+色・粗さ・透明（背面合成、影なし）を使う。ジオメトリ
+プレビューは面色＋透明ブレンド。USDは面が一様なら Mesh への
+直接バインディング、混在すれば uniform（面ごと）displayColor /
+displayOpacity＋材質ごとの GeomSubset バインディング
+（instances と同じ /World/Materials テーブルを共有）。OBJは
+兄弟 .mtl（Kd=線形RGB、d=不透明度、Pr=粗さ）＋usemtl。
+
+```text
+let ceramic = geometry_material(vase_parts,
+  vec3(0.10, 0.35, 0.55), 1.0, 0.08);
+let spiral = rail_gold + post_matte;  // 両方の材質が残る
+```
+
+実例は `examples/geometry_materials.scene`（光沢セラミック花瓶、
+マットなテラコッタ、螺旋チューブ＋柱のマージ、ガラス球＋
+材質なし台座）。
 
 ### スキニング（頂点ウェイトによるメッシュ変形、v0.31）
 
@@ -975,6 +1018,10 @@ splats_bounds_max(a) -> vec3
 geometry_empty() -> geometry
 geometry_merge(a, b) -> geometry
 geometry_transform(m, a) -> geometry
+geometry_material(g, color: vec3, opacity, roughness) -> geometry
+    // 全面に材質を設定（v0.38）
+geometry_color(g, color: vec3) -> geometry
+    // 色だけ設定（不透明度・粗さは保持、既定 1 / 0.6）
 geometry_weld(g, eps) -> geometry              // 位置量子化の溶接
 geometry_vertex_count(g) -> f32
 geometry_face_count(g) -> f32
@@ -1443,8 +1490,14 @@ material <r> <g> <b> <opacity> <roughness>
                                 // 材質を持つ要素のみ、直前の instance 行に
                                 // 対して出る（v0.37）。色は線形RGB
 geometry <name|(none)> <vertex_count> <face_count>
+geometry_material <r> <g> <b> <opacity> <roughness>
+                                // 材質テーブル要素ごと、ヘッダ直後
+                                // （v0.38。テーブルが空なら出ない）
 vertex <x> <y> <z>              // 頂点数だけ続く
-face <a> <b> <c>                // 面数だけ続く（0始まりインデックス）
+face <a> <b> <c> [<material_slot>]
+                                // 面数だけ続く（0始まりインデックス）。
+                                // 材質スロット（-1=なし）はテーブルが
+                                // ある場合のみ第4要素として付く
 splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
                                 // 共分散は対称行列の上三角、opacity/colorは線形値
 output f32 <v>  /  output i32 <v>  /  output bool <0|1>

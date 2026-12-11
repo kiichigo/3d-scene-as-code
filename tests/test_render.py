@@ -7,7 +7,9 @@ removes the ground, --no-shadow removes the shadow, and rendering is
 deterministic (identical bytes across runs). Material checks
 (v0.37): an explicit material color overrides shape-name coloring,
 a transparent pane blends over the box behind it, and transparent
-geometry casts no shadow.
+geometry casts no shadow. Geometry materials (v0.38): a merged
+mesh keeps both face materials (green half / red half), and a
+transparent geometry sphere blends and casts no shadow.
 
 Run: python3 tests/test_render.py
 """
@@ -134,6 +136,48 @@ scene {
         assert diff.max() <= 2, f"glass shadow diff {diff.max()}"
         checks += 1
 
+        # geometry materials (v0.38): merged mesh, green box left
+        # of a red box -- both face materials survive the merge
+        geo_scene = os.path.join(td, "geo_mat.scene")
+        with open(geo_scene, "w") as f:
+            f.write("""
+scene {
+  let left = mat4_translation(vec3(-0.55, 1.0, 0.0))
+    * geometry_material(geometry_box(vec3(1.0, 1.0, 1.0)),
+                        vec3(0.0, 0.6, 0.0), 1.0, 0.6);
+  let right = mat4_translation(vec3(0.55, 1.0, 0.0))
+    * geometry_material(geometry_box(vec3(1.0, 1.0, 1.0)),
+                        vec3(0.7, 0.05, 0.05), 1.0, 0.6);
+  geometry "pair" left + right;
+}
+""")
+        img_geo = render(geo_scene, os.path.join(td, "geo.png"))
+        green_px = ((img_geo[:, :, 1] > img_geo[:, :, 0] + 40)
+                    & (img_geo[:, :, 1] > img_geo[:, :, 2] + 40)).sum()
+        red_px = ((img_geo[:, :, 0] > img_geo[:, :, 1] + 40)
+                  & (img_geo[:, :, 0] > img_geo[:, :, 2] + 40)).sum()
+        assert green_px > 500 and red_px > 500, \
+            f"geometry material pixels green {green_px} red {red_px}"
+        checks += 1
+
+        # transparent geometry casts no shadow
+        geo_glass = os.path.join(td, "geo_glass.scene")
+        with open(geo_glass, "w") as f:
+            f.write("""
+scene {
+  geometry "ball" geometry_material(
+    mat4_translation(vec3(0.0, 1.0, 0.0))
+      * geometry_sphere(0.7, 24.0, 16.0),
+    vec3(0.1, 0.2, 0.9), 0.4, 0.05);
+}
+""")
+        img_gg = render(geo_glass, os.path.join(td, "gg.png"))
+        img_gg_ns = render(geo_glass, os.path.join(td, "ggns.png"),
+                           ["--no-shadow"])
+        diff = np.abs(img_gg.astype(int) - img_gg_ns.astype(int))
+        assert diff.max() <= 2, f"geometry glass shadow {diff.max()}"
+        checks += 1
+
         # missing file: clean error, no traceback
         r = subprocess.run(
             [sys.executable, os.path.join(ROOT, "tools", "render.py"),
@@ -143,7 +187,8 @@ scene {
         checks += 1
 
     print(f"  render: shadow {shadow_px}px, deterministic, "
-          "material color/transparent blend/no glass shadow")
+          "material color/transparent blend/no glass shadow, "
+          "geometry materials merged/transparent")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

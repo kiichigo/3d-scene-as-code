@@ -204,6 +204,9 @@ class Codegen:
             "declare float @rt_geometry_face_count(ptr)",
             "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
             "declare float @rt_geometry_volume(ptr)",
+            "declare ptr @rt_geometry_material(ptr, float, float, "
+            "float, float, float)",
+            "declare ptr @rt_geometry_color(ptr, float, float, float)",
             "declare ptr @rt_geometry_weld(ptr, float)",
             "declare i32 @rt_geometry_closed(ptr)",
             "declare ptr @rt_geometry_box(float, float, float)",
@@ -1469,14 +1472,16 @@ class Codegen:
                     f"(ptr {args[0]}, ptr {args[1]}, "
                     f"float {args[2]})")
             return t
-        if name in ("instances_material", "instances_color"):
-            # (parts, color[, opacity, roughness]) -> instances (v0.37)
+        if name in ("instances_material", "instances_color",
+                    "geometry_material", "geometry_color"):
+            # (value, color[, opacity, roughness]) -> same type
+            # (instances v0.37, geometry v0.38)
             comps = [self.extract_n(fb, args[1], i, 3)
                      for i in range(3)]
             t = fb.fresh("material")
             call = (f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     + ", ".join(f"float {c}" for c in comps))
-            if name == "instances_material":
+            if name in ("instances_material", "geometry_material"):
                 call += f", float {args[2]}, float {args[3]}"
             fb.emit(call + ")")
             return t

@@ -325,10 +325,62 @@ def test_materials():
           "binding match authored material")
 
 
+def test_geometry_materials():
+    """Geometry materials (v0.38) through real pxr: the ceramic
+    vase Mesh binds directly; the merged spiral Mesh has uniform
+    per-face displayColor and GeomSubsets bound to the authored
+    materials; the glass/pedestal Mesh subsets only the glass."""
+    from pxr import UsdShade
+    path = os.path.join(ROOT, "examples",
+                        "geometry_materials.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    vase = stage.GetPrimAtPath("/World/vase")
+    assert vase.IsValid(), "vase mesh missing"
+    binding = UsdShade.MaterialBindingAPI(vase) \
+        .GetDirectBindingRel().GetTargets()
+    assert len(binding) == 1, binding
+    material = UsdShade.Material(stage.GetPrimAtPath(binding[0]))
+    surface = material.GetSurfaceOutput().GetConnectedSource()[0]
+    shader = UsdShade.Shader(surface.GetPrim())
+    diffuse = shader.GetInput("diffuseColor").Get()
+    assert all(close(a, b) for a, b in
+               zip(diffuse, (0.10, 0.35, 0.55))), diffuse
+    assert close(shader.GetInput("roughness").Get(), 0.08)
+    pv = UsdGeom.PrimvarsAPI(vase).GetPrimvar("displayColor")
+    assert pv.GetInterpolation() == "constant", pv.GetInterpolation()
+    # merged spiral: uniform displayColor, two subsets
+    spiral = stage.GetPrimAtPath("/World/handrail")
+    assert spiral.IsValid(), "spiral mesh missing"
+    pv = UsdGeom.PrimvarsAPI(spiral).GetPrimvar("displayColor")
+    assert pv.GetInterpolation() == "uniform", pv.GetInterpolation()
+    mesh = UsdGeom.Mesh(spiral)
+    assert len(pv.Get()) == len(mesh.GetFaceVertexCountsAttr().Get())
+    subsets = UsdGeom.Subset.GetAllGeomSubsets(mesh)
+    assert len(subsets) == 2, subsets
+    bound = set()
+    for subset in subsets:
+        targets = UsdShade.MaterialBindingAPI(subset.GetPrim()) \
+            .GetDirectBindingRel().GetTargets()
+        assert len(targets) == 1, targets
+        bound.add(str(targets[0]))
+        assert len(subset.GetIndicesAttr().Get()) > 0
+    assert len(bound) == 2, bound
+    # glass sphere + plain pedestal: one subset (glass only),
+    # uniform displayOpacity present
+    display = stage.GetPrimAtPath("/World/sphere")
+    subsets = UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Mesh(display))
+    assert len(subsets) == 1, subsets
+    pv = UsdGeom.PrimvarsAPI(display).GetPrimvar("displayOpacity")
+    assert pv.GetInterpolation() == "uniform"
+    print("  geometry materials: pxr direct binding, uniform "
+          "displayColor/opacity, GeomSubsets ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
-             test_materials,
+             test_materials, test_geometry_materials,
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox]
     passed = failed = 0

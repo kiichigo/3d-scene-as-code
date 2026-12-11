@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Bake per-face materials into textures (v0.72, channels v0.86).
+"""Bake per-face materials into textures (v0.72, channels
+v0.86, USD exit v0.91).
 
 Usage: bake_texture.py <scene-file> [--geometry NAME]
                        [--size N] [--time T]
-                       [-o out.glb] [--png out.png]
+                       [-o out.glb|out.usda] [--png out.png]
 
 The procedural-material idiom (v0.62) evaluates color as a
 function of position at generation time, one flat material
@@ -13,6 +14,13 @@ floor). This tool collapses one named geometry value -- which
 must carry UVs (geometry_uv_planar / geometry_uv_cylindrical /
 geometry_uv_spherical / geometry_uv_box, v0.72/v0.87) and per-face materials -- into a single material plus
 an embedded PNG texture in a GLB, and writes the PNG alongside.
+With -o out.usda the same bake comes out as USDA text plus the
+PNG files next to it (v0.91): one Mesh with primvars:st and a
+single UsdPreviewSurface fed by UsdUVTexture nodes (diffuse /
+roughness / emissive as baked), asset paths relative to the
+USDA file. The PNGs are shared between the two exits -- the
+roughness PNG is the metallicRoughness image, of which USD
+reads only the G channel.
 
 What is baked: face material color (linear RGB -> sRGB, the
 glTF baseColorTexture encoding) and opacity (alpha). Since
@@ -63,6 +71,7 @@ from export_gltf import (ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER,  # noqa: E402
                          UNSIGNED_INT, BufferBuilder, pack_glb,
                          run_scene)
 from export_obj import vertex_normals  # noqa: E402
+from export_usd import fmt, primvar_lines, sanitize_prim_name  # noqa: E402
 from preview_geometry import linear_to_srgb255  # noqa: E402
 
 
@@ -309,16 +318,23 @@ def build_baked_glb(geo, png, source_name=None,
     if any(mat[3] < 1.0 for mat in table):
         material["alphaMode"] = "BLEND"
     if emissive_png is not None:
-        # Texels are emissive / strength (sRGB); the factor is
-        # white and the strength extension restores the scale.
+        # Texels are emissive / strength (sRGB); the scale is
+        # restored by the strength extension above 1 and by a
+        # gray emissiveFactor at or below 1 (v0.91: the factor
+        # used to stay white there, making sub-1 varying
+        # emissive too bright by 1 / strength).
         strength = analysis["emissive_strength"]
-        material["emissiveFactor"] = [1.0, 1.0, 1.0]
+        if strength <= 0.0:
+            strength = 1.0
         material["emissiveTexture"] = {
             "index": add_texture(emissive_png, "_emissive")}
         if strength > 1.0:
+            material["emissiveFactor"] = [1.0, 1.0, 1.0]
             material["extensions"] = {
                 "KHR_materials_emissive_strength": {
                     "emissiveStrength": strength}}
+        else:
+            material["emissiveFactor"] = [strength] * 3
     else:
         emissive = analysis["emissive_uniform"]
         if emissive and any(emissive):
@@ -362,9 +378,212 @@ def build_baked_glb(geo, png, source_name=None,
     return gltf, bytes(buf.data), notes
 
 
+def build_baked_usda(geo, diffuse_file, source_name=None,
+                     roughness_file=None, emissive_file=None):
+    """One geometry + baked PNG file names -> USDA text with a
+    single textured material (v0.91).
+
+    The USD counterpart of build_baked_glb: same bake, same
+    PNGs, but USDA text cannot embed images, so the texture
+    file names are authored as asset paths (relative to the
+    USDA file; the caller writes the PNGs alongside). The
+    material is a UsdPreviewSurface fed by UsdUVTexture nodes
+    through a UsdPrimvarReader_float2 on primvars:st (vertex
+    interpolation, v flipped from the glTF top-left
+    convention, as in export_usd). wrapS/wrapT are "repeat"
+    on both axes, matching the glTF sampler, so seam-split
+    UVs (u past 1, v0.89) sample correctly.
+    sourceColorSpace is "sRGB" for diffuse/emissive (the PNG
+    encoding) and "raw" for roughness (linear values; the
+    roughness PNG is the metallicRoughness image and only
+    its G channel is read). Varying emissive texels are
+    normalized by the strongest component and restored with
+    the texture node's scale, covering strength below 1 as
+    well. Uniform roughness / emissive stay plain surface
+    inputs, exactly as in the GLB. Opacity connects to the
+    diffuse alpha only when some material is transparent,
+    mirroring the GLB alphaMode decision (unpainted texels
+    are transparent black and must not punch holes in an
+    opaque bake). Smooth vertex normals are authored, as in
+    the GLB; export_usd leaves normals to the renderer, but
+    the baked asset should shade like its glTF twin. No
+    displayColor: the binding is the appearance, and a
+    constant fallback color would misstate the bake."""
+    name, verts, faces, table, face_mats, uvs = geo
+    if not uvs:
+        raise ValueError(
+            f"geometry {name!r} has no UVs; assign them with "
+            f"geometry_uv_planar / geometry_uv_cylindrical / "
+            f"geometry_uv_spherical / geometry_uv_box")
+    analysis = analyze_materials(geo)
+    for baked, extra, label in (
+            (analysis["roughness_baked"], roughness_file,
+             "roughness"),
+            (analysis["emissive_baked"], emissive_file,
+             "emissive")):
+        if baked and extra is None:
+            raise ValueError(
+                f"{label} varies per face; pass the baked "
+                f"{label} PNG file name from bake_channels")
+        if not baked and extra is not None:
+            raise ValueError(
+                f"{label} is uniform; no {label} texture "
+                f"should be passed")
+    for path in (diffuse_file, roughness_file, emissive_file):
+        if path is not None and ("@" in path or "\n" in path):
+            raise ValueError(
+                f"texture file name cannot be authored as a "
+                f"USD asset path: {path!r}")
+    prim = sanitize_prim_name(name)
+    if prim == "Materials":
+        prim = "Materials_2"
+    mat_path = "/World/Materials/baked"
+    lines = ["#usda 1.0", "(",
+             '    defaultPrim = "World"',
+             "    metersPerUnit = 1",
+             '    upAxis = "Y"',
+             ")", ""]
+    if source_name:
+        lines.append("# Generated by llvm-dcc "
+                     "tools/bake_texture.py "
+                     f"from {source_name}")
+        lines.append("# Baked texture material; the PNG "
+                     "files next to this USDA are part of "
+                     "the asset.")
+        lines.append("")
+    lines.append('def Xform "World"')
+    lines.append("{")
+
+    def texture_node(node, path, color_space, fallback,
+                     scale=None):
+        lines.append(f'            def Shader "{node}"')
+        lines.append("            {")
+        lines.append('                uniform token info:id = '
+                     '"UsdUVTexture"')
+        lines.append(f"                asset inputs:file = "
+                     f"@{path}@")
+        lines.append("                float2 inputs:st.connect "
+                     f"= <{mat_path}/primvar_st.outputs:result>")
+        lines.append('                token inputs:wrapS = '
+                     '"repeat"')
+        lines.append('                token inputs:wrapT = '
+                     '"repeat"')
+        lines.append("                token "
+                     "inputs:sourceColorSpace = "
+                     f'"{color_space}"')
+        if scale is not None:
+            lines.append("                float4 inputs:scale = "
+                         f"({fmt(scale)}, {fmt(scale)}, "
+                         f"{fmt(scale)}, 1)")
+        lines.append("                float4 inputs:fallback = "
+                     f"({', '.join(fmt(c) for c in fallback)})")
+        lines.append("                color3f outputs:rgb")
+        lines.append("                float outputs:r")
+        lines.append("                float outputs:g")
+        lines.append("                float outputs:b")
+        lines.append("                float outputs:a")
+        lines.append("            }")
+
+    lines.append('    def Scope "Materials"')
+    lines.append("    {")
+    lines.append('        def Material "baked"')
+    lines.append("        {")
+    lines.append("            token outputs:surface.connect "
+                 f"= <{mat_path}/surface.outputs:surface>")
+    lines.append('            def Shader "primvar_st"')
+    lines.append("            {")
+    lines.append('                uniform token info:id = '
+                 '"UsdPrimvarReader_float2"')
+    lines.append('                token inputs:varname = "st"')
+    lines.append("                float2 inputs:fallback = "
+                 "(0, 0)")
+    lines.append("                float2 outputs:result")
+    lines.append("            }")
+    texture_node("diffuse_tex", diffuse_file, "sRGB",
+                 (1, 1, 1, 1))
+    if roughness_file is not None:
+        texture_node("roughness_tex", roughness_file, "raw",
+                     (0.6, 0.6, 0.6, 1))
+    if emissive_file is not None:
+        strength = analysis["emissive_strength"]
+        if strength <= 0.0:
+            strength = 1.0
+        texture_node("emissive_tex", emissive_file, "sRGB",
+                     (0, 0, 0, 1),
+                     scale=strength if strength != 1.0 else None)
+    lines.append('            def Shader "surface"')
+    lines.append("            {")
+    lines.append('                uniform token info:id = '
+                 '"UsdPreviewSurface"')
+    lines.append("                color3f "
+                 "inputs:diffuseColor.connect "
+                 f"= <{mat_path}/diffuse_tex.outputs:rgb>")
+    if any(mat[3] < 1.0 for mat in table):
+        lines.append("                float inputs:opacity.connect"
+                     f" = <{mat_path}/diffuse_tex.outputs:a>")
+    else:
+        lines.append("                float inputs:opacity = 1")
+    if roughness_file is not None:
+        lines.append("                float "
+                     "inputs:roughness.connect "
+                     f"= <{mat_path}/roughness_tex.outputs:g>")
+    else:
+        roughness = analysis["roughness_uniform"]
+        if roughness is None:
+            roughness = 0.6  # no materialed faces at all
+        lines.append("                float inputs:roughness = "
+                     f"{fmt(roughness)}")
+    lines.append("                float inputs:metallic = 0")
+    if emissive_file is not None:
+        lines.append("                color3f "
+                     "inputs:emissiveColor.connect "
+                     f"= <{mat_path}/emissive_tex.outputs:rgb>")
+    else:
+        emissive = analysis["emissive_uniform"]
+        if emissive and any(emissive):
+            # HDR values as-is; UsdPreviewSurface allows them
+            # (same as export_usd, v0.57)
+            lines.append(
+                "                color3f inputs:emissiveColor = "
+                f"({fmt(emissive[0])}, {fmt(emissive[1])}, "
+                f"{fmt(emissive[2])})")
+    lines.append("                token outputs:surface")
+    lines.append("            }")
+    lines.append("        }")
+    lines.append("    }")
+
+    lines.append(f'    def Mesh "{prim}"')
+    lines.append("    {")
+    lines.append('        uniform token subdivisionScheme = '
+                 '"none"')
+    lines.append("        uniform bool doubleSided = true")
+    counts = ", ".join("3" for _ in faces)
+    lines.append(f"        int[] faceVertexCounts = [{counts}]")
+    indices = ", ".join(str(i) for face in faces for i in face)
+    lines.append(f"        int[] faceVertexIndices = [{indices}]")
+    points = ", ".join(
+        "(" + ", ".join(fmt(c) for c in v) + ")" for v in verts)
+    lines.append(f"        point3f[] points = [{points}]")
+    normals = ", ".join(
+        "(" + ", ".join(fmt(c) for c in n) + ")"
+        for n in vertex_normals(verts, faces))
+    lines.append(f"        normal3f[] normals = [{normals}] (")
+    lines.append('            interpolation = "vertex"')
+    lines.append("        )")
+    st = ", ".join(f"({fmt(u)}, {fmt(1.0 - vv)})"
+                   for u, vv in uvs)
+    lines.extend(primvar_lines("        ", "texCoord2f[]",
+                               "st", f"[{st}]", "vertex"))
+    lines.append(f"        rel material:binding = <{mat_path}>")
+    lines.append("    }")
+    lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
+
+
 USAGE = ("usage: bake_texture.py <scene-file> "
          "[--geometry NAME] [--size N] [--time T] [--wrap] "
-         "[-o out.glb] [--png out.png]")
+         "[-o out.glb|out.usda] [--png out.png]")
 
 
 def main(argv):
@@ -428,6 +647,17 @@ def main(argv):
            geo[3] if len(geo) > 3 else [],
            geo[4] if len(geo) > 4 else [-1] * len(geo[2]),
            geo[5] if len(geo) > 5 and geo[5] else None)
+    base = os.path.splitext(os.path.basename(scene))[0]
+    out = opt_value("-o") or os.path.join(
+        ROOT, "build",
+        f"{base}_{geo[0] or 'unnamed'}_baked.glb")
+    if not (out.endswith(".glb") or out.endswith(".usda")):
+        print(f"error: output must end in .glb or .usda: "
+              f"{out}\n{USAGE}", file=sys.stderr)
+        return 2
+    png_out = opt_value("--png") or os.path.splitext(out)[0] \
+        + ".png"
+    stem = os.path.splitext(png_out)[0]
     try:
         channels, stats = bake_channels(
             geo, size, wrap="--wrap" in rest)
@@ -438,24 +668,35 @@ def main(argv):
                   else None)
         em_png = (encode_png(size, size, channels["emissive"])
                   if channels["emissive"] is not None else None)
-        gltf, bin_data, notes = build_baked_glb(
-            geo, png, source_name=os.path.basename(scene),
-            metallic_roughness_png=mr_png,
-            emissive_png=em_png)
+        notes = []
+        if out.endswith(".usda"):
+            # asset paths relative to the USDA file, so the
+            # USDA + PNGs move together as one asset
+            out_dir = os.path.dirname(os.path.abspath(out))
+
+            def asset(path):
+                return os.path.relpath(
+                    os.path.abspath(path),
+                    out_dir).replace(os.sep, "/")
+
+            payload = build_baked_usda(
+                geo, asset(png_out),
+                source_name=os.path.basename(scene),
+                roughness_file=(asset(stem + "_roughness.png")
+                                if mr_png is not None
+                                else None),
+                emissive_file=(asset(stem + "_emissive.png")
+                               if em_png is not None
+                               else None)).encode()
+        else:
+            gltf, bin_data, notes = build_baked_glb(
+                geo, png, source_name=os.path.basename(scene),
+                metallic_roughness_png=mr_png,
+                emissive_png=em_png)
+            payload = pack_glb(gltf, bin_data)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    base = os.path.splitext(os.path.basename(scene))[0]
-    out = opt_value("-o") or os.path.join(
-        ROOT, "build",
-        f"{base}_{geo[0] or 'unnamed'}_baked.glb")
-    if not out.endswith(".glb"):
-        print(f"error: output must end in .glb: {out}\n{USAGE}",
-              file=sys.stderr)
-        return 2
-    png_out = opt_value("--png") or os.path.splitext(out)[0] \
-        + ".png"
-    stem = os.path.splitext(png_out)[0]
     extra_pngs = []
     if mr_png is not None:
         extra_pngs.append((stem + "_roughness.png", mr_png))
@@ -463,7 +704,7 @@ def main(argv):
         extra_pngs.append((stem + "_emissive.png", em_png))
     try:
         with open(out, "wb") as f:
-            f.write(pack_glb(gltf, bin_data))
+            f.write(payload)
         with open(png_out, "wb") as f:
             f.write(png)
         for path, data in extra_pngs:

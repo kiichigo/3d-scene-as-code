@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for tools/bake_texture.py (texture bake, v0.72;
-roughness/emissive channels v0.86) and UV plumbing in the
-exporters.
+roughness/emissive channels v0.86; USD exit v0.91) and UV
+plumbing in the exporters.
 
 Synthetic geometries (no scene compile) cover the rasterizer:
 flat-color quad coverage, cylindrical seam wrap, unmaterialed
@@ -26,7 +26,8 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from bake_texture import (bake_channels, bake_pixels,  # noqa: E402
-                          build_baked_glb, encode_png)
+                          build_baked_glb, build_baked_usda,
+                          encode_png)
 from export_gltf import build_gltf, pack_glb  # noqa: E402
 from export_obj import build_obj  # noqa: E402
 from export_usd import build_usda  # noqa: E402
@@ -312,6 +313,9 @@ def test_roughness_emissive_channels():
           "strength <= 1: no extension")
     check(mat3["pbrMetallicRoughness"]["roughnessFactor"]
           == 0.5, "uniform roughness beside emissive texture")
+    check(mat3["emissiveFactor"] == [0.8, 0.8, 0.8],
+          "sub-1 varying emissive: gray factor restores "
+          "the normalization scale (v0.91)")
     # uniform HDR emissive stays factor+extension, no texture
     geo3 = halves_geo((0.2,) * 3 + (1.0, 0.5, 2.0, 1.0, 0.0),
                       (0.4,) * 3 + (1.0, 0.5, 2.0, 1.0, 0.0))
@@ -342,6 +346,117 @@ def test_roughness_emissive_channels():
         check(False, "expected ValueError for spare PNG")
     except ValueError:
         check(True, "spare channel PNG rejected")
+
+
+def test_baked_usda():
+    """USD exit (v0.91): the same bake as USDA text + PNG
+    file names. UsdPreviewSurface fed by UsdUVTexture nodes
+    through a primvar reader; repeat wrap, sRGB/raw color
+    spaces, emissive scale; uniform channels stay plain
+    inputs; opacity alpha only when transparent. Real-pxr
+    readback is in tests/test_usd_pxr.py."""
+    mat_a = (0.2, 0.2, 0.2, 1.0, 0.2, 2.4, 1.2, 0.3)
+    mat_b = (0.4, 0.4, 0.4, 1.0, 0.8, 0.0, 0.0, 0.0)
+    geo = halves_geo(mat_a, mat_b)
+    usda = build_baked_usda(
+        geo, "halves.png",
+        roughness_file="halves_roughness.png",
+        emissive_file="halves_emissive.png")
+    check(usda.startswith("#usda 1.0"), "usda header")
+    check(usda.count('"UsdUVTexture"') == 3,
+          "three texture nodes")
+    check("asset inputs:file = @halves.png@" in usda,
+          "diffuse asset path")
+    check("asset inputs:file = @halves_roughness.png@"
+          in usda, "roughness asset path")
+    check("asset inputs:file = @halves_emissive.png@"
+          in usda, "emissive asset path")
+    check(usda.count('inputs:wrapS = "repeat"') == 3
+          and usda.count('inputs:wrapT = "repeat"') == 3,
+          "repeat wrap on every texture")
+    check(usda.count('inputs:sourceColorSpace = "sRGB"') == 2,
+          "sRGB diffuse + emissive")
+    check(usda.count('inputs:sourceColorSpace = "raw"') == 1,
+          "raw roughness")
+    check("inputs:diffuseColor.connect = "
+          "</World/Materials/baked/diffuse_tex.outputs:rgb>"
+          in usda, "diffuse connection")
+    check("inputs:roughness.connect = "
+          "</World/Materials/baked/roughness_tex.outputs:g>"
+          in usda, "roughness from G channel")
+    check("inputs:emissiveColor.connect = "
+          "</World/Materials/baked/emissive_tex.outputs:rgb>"
+          in usda, "emissive connection")
+    check("float4 inputs:scale = (2.4, 2.4, 2.4, 1)" in usda,
+          "emissive strength as texture scale")
+    check("float inputs:opacity = 1" in usda
+          and "opacity.connect" not in usda,
+          "opaque bake: no alpha connection")
+    check("float inputs:metallic = 0" in usda, "metallic 0")
+    check('"UsdPrimvarReader_float2"' in usda
+          and 'inputs:varname = "st"' in usda,
+          "primvar reader on st")
+    check("primvars:st" in usda, "st primvar authored")
+    # v flipped: uv (0.5, 0) -> st (0.5, 1), (0.5, 1) -> (0.5, 0)
+    check("(0.5, 1)" in usda and "(0.5, 0)" in usda,
+          "st v flip")
+    check("rel material:binding = </World/Materials/baked>"
+          in usda, "material binding")
+    check("doubleSided = true" in usda, "double-sided mesh")
+    check("normal3f[] normals" in usda, "authored normals")
+    check('def Mesh "halves"' in usda, "mesh prim name")
+    # uniform channels: single texture, plain surface inputs
+    usda_u = build_baked_usda(quad_geo(), "quad.png")
+    check(usda_u.count('"UsdUVTexture"') == 1,
+          "uniform: single texture node")
+    check("float inputs:roughness = 0.4" in usda_u,
+          "uniform roughness as plain input")
+    check("emissiveColor" not in usda_u,
+          "zero emissive omitted")
+    # uniform HDR emissive stays a plain input, as authored
+    geo_e = halves_geo((0.2,) * 3 + (1.0, 0.5, 2.0, 1.0, 0.0),
+                       (0.4,) * 3 + (1.0, 0.5, 2.0, 1.0, 0.0))
+    usda_e = build_baked_usda(geo_e, "e.png")
+    check("color3f inputs:emissiveColor = (2, 1, 0)"
+          in usda_e, "uniform HDR emissive plain input")
+    check(usda_e.count('"UsdUVTexture"') == 1,
+          "uniform emissive: no texture node")
+    # varying emissive below 1: scale restores it
+    geo_s = halves_geo((0.2,) * 3 + (1.0, 0.5, 0.8, 0.4, 0.0),
+                       (0.4,) * 3 + (1.0, 0.5, 0.0, 0.0, 0.0))
+    usda_s = build_baked_usda(geo_s, "s.png",
+                              emissive_file="s_emissive.png")
+    check("float4 inputs:scale = (0.8, 0.8, 0.8, 1)"
+          in usda_s, "sub-1 emissive scale")
+    check("float inputs:roughness = 0.5" in usda_s,
+          "uniform roughness beside emissive texture")
+    # transparent material: opacity from the diffuse alpha
+    geo_t = halves_geo((0.2,) * 3 + (0.5, 0.5, 0.0, 0.0, 0.0),
+                       (0.4,) * 3 + (1.0, 0.5, 0.0, 0.0, 0.0))
+    usda_t = build_baked_usda(geo_t, "t.png")
+    check("inputs:opacity.connect = "
+          "</World/Materials/baked/diffuse_tex.outputs:a>"
+          in usda_t, "transparent: opacity from alpha")
+    # analysis/file mismatch is an error, mirroring the GLB
+    for kwargs in ({}, {"roughness_file": "r.png"}):
+        try:
+            build_baked_usda(geo, "h.png", **kwargs)
+            check(False, f"expected ValueError {kwargs.keys()}")
+        except ValueError:
+            check(True, "missing channel file rejected")
+    try:
+        build_baked_usda(quad_geo(), "q.png",
+                         emissive_file="e.png")
+        check(False, "expected ValueError for spare file")
+    except ValueError:
+        check(True, "spare channel file rejected")
+    try:
+        build_baked_usda(
+            ("x", geo[1], geo[2], geo[3], geo[4], None),
+            "x.png")
+        check(False, "expected ValueError for missing UVs")
+    except ValueError as e:
+        check("no UVs" in str(e), f"error message: {e}")
 
 
 def test_exporter_uv():
@@ -501,6 +616,42 @@ def test_cli_end_to_end():
         center = pixel(rgba, 256, 128, 128)
         check(center[3] == 255 and center[0] > center[2],
               f"crate plank texel {center}")
+        # panel as USDA (v0.91): same bake, USDA text plus
+        # the PNGs, asset paths relative to the USDA file
+        out_usd = os.path.join(td, "panel.usda")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             os.path.join(ROOT, "examples",
+                          "texture_bake.scene"),
+             "--geometry", "panel", "--size", "256",
+             "-o", out_usd],
+            capture_output=True, text=True, cwd=ROOT)
+        check(r.returncode == 0, r.stdout + r.stderr)
+        check("roughness+emissive channels baked" in r.stdout,
+              f"USD channel report: {r.stdout}")
+        with open(out_usd) as f:
+            usda = f.read()
+        check("asset inputs:file = @panel.png@" in usda,
+              "CLI diffuse asset is a bare relative name")
+        check("asset inputs:file = @panel_roughness.png@"
+              in usda, "CLI roughness asset")
+        check("asset inputs:file = @panel_emissive.png@"
+              in usda, "CLI emissive asset")
+        check('def Mesh "panel"' in usda, "CLI mesh prim")
+        check(usda.count('"UsdUVTexture"') == 3,
+              "CLI three texture nodes")
+        # unknown output extension is a clean error
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             os.path.join(ROOT, "examples",
+                          "texture_bake.scene"),
+             "--geometry", "panel",
+             "-o", os.path.join(td, "panel.obj")],
+            capture_output=True, text=True, cwd=ROOT)
+        check(r.returncode == 2 and ".glb or .usda"
+              in r.stderr, f"bad extension error: {r.stderr}")
         # missing geometry name is a clean error
         r = subprocess.run(
             [sys.executable,
@@ -518,6 +669,7 @@ def main():
     test_seam_wrap()
     test_baked_glb()
     test_roughness_emissive_channels()
+    test_baked_usda()
     test_exporter_uv()
     test_cli_end_to_end()
     print(f"bake_texture: {CHECKS} checks passed")

@@ -1180,7 +1180,7 @@ geometry の面は、材質スロットと同型の**面グループ由来パス
 detail 1.0 で45,852面・0.5で29,586面・0.25で24,698面、
 予算 assert 付き）。
 
-### geometry の UV とテクスチャベイク（v0.72、球・箱投影はv0.87、継ぎ目分割はv0.89）
+### geometry の UV とテクスチャベイク（v0.72、球・箱投影はv0.87、継ぎ目分割はv0.89、USD出口はv0.91）
 
 geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
 全く無いかの二択）。規約は glTF と同じ：(0,0) がテクスチャ
@@ -1265,7 +1265,32 @@ OBJ は vt 行＋面 `f a/a/a`（v 反転）。UV が無ければ
 
 テクスチャベイクはツール `tools/bake_texture.py`：面材質
 （生成時に評価済みの位置→色）を UV 経由でラスタライズし、
-PNG テクスチャ＋材質1個の GLB を出す。色は線形→sRGB、
+PNG テクスチャ＋材質1個の GLB を出す。`-o out.usda` では
+同じベイクが USDA テキスト＋隣に置く PNG 群になる
+（v0.91。USDA は画像を埋め込めないため、テクスチャの
+asset パスは USDA ファイルからの相対パスで、USDA と PNG 群が
+1つのアセットとして一緒に移動する。PNG 自体は GLB 出口と
+共通で、粗さ PNG は metallicRoughness 画像のまま、USD 側は
+G チャネルだけを読む）。USD 側の材質は
+`/World/Materials/baked` の UsdPreviewSurface で、
+diffuse / roughness / emissive の UsdUVTexture を
+UsdPrimvarReader_float2（`primvars:st`、vertex 補間、
+v 反転）経由で接続する。wrapS/wrapT は両軸 `repeat`
+（glTF サンプラと同じで、継ぎ目分割済み UV の u>1 が
+そのまま正しくサンプリングされる）、sourceColorSpace は
+diffuse/emissive が `sRGB`、粗さが `raw`（線形値）。
+ばらつく発光の正規化はテクスチャノードの `scale` で
+戻す（強度1以下も含む。GLB 側は emissiveFactor の灰色で
+同じことをする）。一様な粗さ・発光は GLB と同じく
+材質パラメータ（surface 入力）のまま。不透明度は、
+透明な材質がある場合だけ diffuse のアルファに接続する
+（GLB の alphaMode 判定と同じ。未塗布テクセルは透明黒
+なので、不透明ベイクに穴を開けないため）。メッシュは
+滑らかな頂点法線と `doubleSided` を持ち（GLB と同じ
+陰影にするため。export_usd は法線をレンダラ任せに
+する）、displayColor は出さない（バインディングが
+見た目の正で、定数色のフォールバックはベイクを
+偽るため）。色は線形→sRGB、
 不透明度はアルファ。粗さ・発光は、面材質の間でばらつく
 場合だけテクスチャに焼く（v0.86）：粗さは
 metallicRoughnessTexture の G チャネル（線形。R=255 は
@@ -1296,6 +1321,9 @@ assert "floor has uv" geometry_has_uv(floor);
 ```sh
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256
+# USD出口（v0.91）: USDA＋PNG群（assetパスは相対）
+python3 tools/bake_texture.py examples/uv_projections.scene --geometry globe --size 512 -o build/globe_baked.usda
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry panel --size 256 -o build/panel_baked.usda
 ```
 
 ベイク結果の確認はレンダラでGLBを直接描く（v0.88）：
@@ -1335,7 +1363,12 @@ PNGは旧 `--wrap` ベイクとバイト同一）、
 木箱は6個→1個（256x256、塗布率98.4%）。ベイクGLBの
 レンダと面材質版の同一カメラ比較では平均絶対差が
 地球儀1.07/255・木箱1.90/255（v0.88実測。差は主に
-境界のバイリニア平滑と8bit量子化）。
+境界のバイリニア平滑と8bit量子化）。USD出口（v0.91）では
+地球儀が USDA 869,037バイト＋PNG 2枚（diffuse＋粗さ。
+頂点・面・st・法線をテキストで持つため GLB より大きい）、
+パネルが USDA 105,601バイト＋PNG 3枚で、どちらも実 pxr で
+開いて接続・wrap・色空間・発光 scale を読み戻して検証済み
+（tests/test_usd_pxr.py）。実 Maya/UE 取り込みは未検証。
 
 ### instances の geometry 化（v0.59）
 
@@ -2994,12 +3027,15 @@ python3 tools/export_gltf.py examples/materials.scene --collision --collision-ex
 
 # テクスチャベイク（v0.72）: UV付きgeometryの面材質をPNGに焼き、
 # 材質1個のGLB＋PNGを出す（既定 build/<シーン>_<geometry>_baked.*）。
+# -o out.usda では同じベイクがUSDA＋PNG群になる（v0.91、
+# UsdUVTexture接続、assetパスはUSDAからの相対）。
 # 円筒・球の継ぎ目は割り当て時に分割済み（v0.89）でフラグ不要。
 # --wrap は分割されていない旧UV向け。粗さ・発光がばらつけば
 # metallicRoughness / emissive テクスチャも焼く（v0.86）
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry panel --size 256
+python3 tools/bake_texture.py examples/uv_projections.scene --geometry globe --size 512 -o build/globe_baked.usda
 
 # ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と
 # OBJエクスポート（既定 build/<シーン名>.obj）

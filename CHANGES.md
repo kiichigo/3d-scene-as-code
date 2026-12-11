@@ -2455,11 +2455,40 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   キャッシュ／Wasm／プレイグラウンド32／LTO／field加速）。
   境界消去維持。
 
+## 2026-12-12 v0.91 USD側テクスチャ写像
+
+- テクスチャベイクに USD 出口を追加：`bake_texture.py` の
+  `-o out.usda` で、同じベイクが USDA テキスト＋隣に置く
+  PNG 群になる。材質は UsdPreviewSurface に
+  diffuse / roughness / emissive の UsdUVTexture を
+  UsdPrimvarReader_float2（primvars:st、vertex 補間、
+  v 反転）経由で接続。wrapS/wrapT は両軸 repeat
+  （継ぎ目分割済み UV の u>1 対応）、sourceColorSpace は
+  diffuse/emissive が sRGB・粗さが raw、粗さは
+  metallicRoughness 画像の G チャネルだけを読む。
+  asset パスは USDA からの相対で、PNG 群は GLB 出口と
+  共通。一様な粗さ・発光は surface 入力のまま、
+  不透明度は透明材質がある場合だけ diffuse アルファに
+  接続（GLB の alphaMode 判定と同じ）。メッシュは
+  滑らかな頂点法線と doubleSided を持ち、displayColor は
+  出さない。既定出力（GLB）は従来通り。
+- 検証で見つけて直した問題：ばらつく発光の強度が1以下の
+  とき、GLB の emissiveFactor が白のままで発光が
+  1/強度 倍明るくなっていた（テクセルは最強成分で
+  正規化済み）。灰色 factor で戻すよう修正。USD 側は
+  テクスチャ scale で同じ戻しをする。
+- 実測：地球儀 USDA 869,037バイト＋PNG 2枚、パネル
+  USDA 105,601バイト＋PNG 3枚。検証はテクスチャベイク
+  92→134件、実USD pxr 11→12件（接続・asset・wrap・
+  色空間・発光 scale・継ぎ目 st を読み戻し）。言語テスト
+  275ケース全合格、境界消去維持。実 Maya/UE 取り込みは
+  未検証。
+
 ## 現在の状態
 
 - テスト275ケース全合格＋プレビューZバッファの単体確認
-  ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
-  ＋テクスチャベイク検証92件（v0.72/v0.86/v0.87/v0.89）
+  ＋USDエクスポート検証13件＋実USD（pxr）検証12件＋PLYエクスポート検証6件
+  ＋テクスチャベイク検証134件（v0.72/v0.86/v0.87/v0.89/v0.91）
   ＋glTFエクスポート検証8件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証4件＋ジオメトリプレビュー検証1件

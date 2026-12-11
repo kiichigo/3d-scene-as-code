@@ -516,13 +516,127 @@ def test_geometry_paths():
     print("  geometry paths: pxr GeomSubset family/attr ok")
 
 
+def test_baked_texture_usd():
+    """Baked texture material (v0.91) through real pxr: the
+    panel bake as USDA + PNGs -- mesh st primvar and normals,
+    material binding, and the UsdPreviewSurface network
+    (UsdUVTexture diffuse/roughness/emissive, repeat wrap,
+    sRGB/raw sourceColorSpace, emissive scale) read back,
+    asset paths resolving next to the USDA. The globe bake
+    keeps seam-split st u past 1 under repeat wrap."""
+    from pxr import UsdShade
+
+    def bake(scene, geo_name, size, td, stem):
+        out = os.path.join(td, stem + ".usda")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             scene, "--geometry", geo_name,
+             "--size", str(size), "-o", out],
+            capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        stage = Usd.Stage.Open(out)
+        assert stage, out
+        return stage
+
+    def surface_of(stage, mesh_name):
+        prim = stage.GetPrimAtPath("/World/" + mesh_name)
+        assert prim.IsValid(), mesh_name
+        targets = UsdShade.MaterialBindingAPI(prim) \
+            .GetDirectBindingRel().GetTargets()
+        assert len(targets) == 1, targets
+        material = UsdShade.Material(
+            stage.GetPrimAtPath(targets[0]))
+        src = material.GetSurfaceOutput().GetConnectedSource()
+        shader = UsdShade.Shader(src[0].GetPrim())
+        assert shader.GetShaderId() == "UsdPreviewSurface"
+        return prim, shader
+
+    def texture_of(shader, input_name):
+        src = shader.GetInput(input_name).GetConnectedSource()
+        assert src, input_name
+        tex = UsdShade.Shader(src[0].GetPrim())
+        assert tex.GetShaderId() == "UsdUVTexture", input_name
+        return tex, src[1]
+
+    path = os.path.join(ROOT, "examples", "texture_bake.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = bake(path, "panel", 256, td, "panel")
+        check_stage_metadata(stage)
+        prim, surface = surface_of(stage, "panel")
+        mesh = UsdGeom.Mesh(prim)
+        assert len(mesh.GetFaceVertexCountsAttr().Get()) == 1152
+        assert mesh.GetDoubleSidedAttr().Get() is True
+        pv = UsdGeom.PrimvarsAPI(prim).GetPrimvar("st")
+        assert pv.GetInterpolation() == UsdGeom.Tokens.vertex
+        assert len(pv.Get()) == len(mesh.GetPointsAttr().Get())
+        normals = mesh.GetNormalsAttr().Get()
+        assert normals and len(normals) == \
+            len(mesh.GetPointsAttr().Get())
+        assert mesh.GetNormalsInterpolation() == \
+            UsdGeom.Tokens.vertex
+        diffuse, out_name = texture_of(surface, "diffuseColor")
+        assert out_name == "rgb", out_name
+        asset = diffuse.GetInput("file").Get().path
+        assert asset == "panel.png", asset
+        assert os.path.exists(os.path.join(td, asset)), asset
+        assert diffuse.GetInput("wrapS").Get() == "repeat"
+        assert diffuse.GetInput("wrapT").Get() == "repeat"
+        assert diffuse.GetInput("sourceColorSpace").Get() \
+            == "sRGB"
+        reader_src = diffuse.GetInput("st") \
+            .GetConnectedSource()
+        reader = UsdShade.Shader(reader_src[0].GetPrim())
+        assert reader.GetShaderId() == \
+            "UsdPrimvarReader_float2"
+        assert reader.GetInput("varname").Get() == "st"
+        rough, out_name = texture_of(surface, "roughness")
+        assert out_name == "g", out_name
+        assert rough.GetInput("file").Get().path == \
+            "panel_roughness.png"
+        assert rough.GetInput("sourceColorSpace").Get() == "raw"
+        assert os.path.exists(
+            os.path.join(td, "panel_roughness.png"))
+        emissive, out_name = texture_of(surface, "emissiveColor")
+        assert out_name == "rgb", out_name
+        assert emissive.GetInput("file").Get().path == \
+            "panel_emissive.png"
+        assert emissive.GetInput("sourceColorSpace").Get() \
+            == "sRGB"
+        scale = emissive.GetInput("scale").Get()
+        assert scale and all(
+            close(a, b) for a, b in
+            zip(scale, (2.4, 2.4, 2.4, 1.0))), scale
+        assert close(surface.GetInput("metallic").Get(), 0.0)
+        assert close(surface.GetInput("opacity").Get(), 1.0)
+    path = os.path.join(ROOT, "examples",
+                        "uv_projections.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = bake(path, "globe", 512, td, "globe")
+        prim, surface = surface_of(stage, "globe")
+        pv = UsdGeom.PrimvarsAPI(prim).GetPrimvar("st")
+        us = [c[0] for c in pv.Get()]
+        # seam-split vertices read u past 1 (v0.89); repeat
+        # wrap is what makes that sample correctly
+        assert max(us) > 1.0, max(us)
+        diffuse, _ = texture_of(surface, "diffuseColor")
+        assert diffuse.GetInput("file").Get().path == \
+            "globe.png"
+        assert diffuse.GetInput("wrapS").Get() == "repeat"
+        # no emissive authored on the globe surface
+        assert not surface.GetInput("emissiveColor")
+    print("  baked texture: pxr USDA+PNG network, "
+          "wrap/colorSpace/scale, seam st ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
              test_materials, test_geometry_materials,
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox,
-             test_collision, test_uv_primvar, test_geometry_paths]
+             test_collision, test_uv_primvar, test_geometry_paths,
+             test_baked_texture_usd]
     passed = failed = 0
     for test in tests:
         try:

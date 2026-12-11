@@ -636,6 +636,14 @@ BUILTINS = {
     "field_to_geometry": [(["field", "vec3", "vec3", "f32"], "geometry")],
     #   field, min corner, max corner, cells along the longest axis
     #   (rounded, clamped to [1, 192]); marching-tetrahedra extraction
+    "field_to_geometry_adaptive": [(["field", "vec3", "vec3", "f32",
+                                     "f32"], "geometry")],
+    #   field, min, max, cells (finest divisions along the longest
+    #   axis, rounded, clamped to [1, 1024]), tolerance (v1.08):
+    #   octree refinement toward the surface; tolerance > 0 lets
+    #   flat regions stop coarser (tangent-plane prediction of the
+    #   corner values within tolerance), tolerance <= 0 refines
+    #   the whole surface band to the finest level
     "field_to_splats": [(["field", "vec3", "vec3", "f32", "f32",
                           "f32", "vec3"], "splats")],
     #   field, min, max, cells (as field_to_geometry), size (tangent

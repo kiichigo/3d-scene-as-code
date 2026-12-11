@@ -9200,6 +9200,844 @@ RtGeometry *rt_field_to_geometry(RtField *f,
     return gb_finish(&b);
 }
 
+/* ---- adaptive mesh extraction: octree + conforming tets (v1.08) ----
+ *
+ * field_to_geometry_adaptive(f, min, max, cells, tolerance) is
+ * the octree counterpart of the uniform extraction above. The
+ * box is covered by a forest of octrees whose roots are a
+ * near-cubic base grid (proportional divisions, like the
+ * uniform extractor) and whose leaves subdivide toward the
+ * surface: a cell stops when its corner values prove no
+ * surface can pass through it (min corner > cell diagonal / 2
+ * or max corner < -diagonal / 2, which assumes the value is
+ * distance-like -- an underestimate is safe, it only
+ * subdivides more), when it reaches the finest level, or --
+ * with tolerance > 0 -- when the surface inside it is flat
+ * enough that the tangent plane at the cell center (analytic
+ * gradient, no finite-difference eps) predicts every corner
+ * value within tolerance. `cells` is the finest division count
+ * along the longest axis (rounded, clamped to [1, 1024]; the
+ * other axes divide proportionally so finest cells stay
+ * near-cubic), so the worst case is the uniform extraction at
+ * that resolution and the saving is the volume away from the
+ * surface, which is never sampled, plus -- with a tolerance --
+ * flat regions, which stay coarse. tolerance <= 0 refines the
+ * whole surface band to the finest level. The tolerance is a
+ * refinement criterion, not a guaranteed error bound: the
+ * mesh deviation also depends on the tet interpolation.
+ *
+ * The mesh is marching tetrahedra on a conforming tetrahedral
+ * mesh, so it is watertight for the same reason the uniform
+ * extraction is. Each leaf carries the same 6-tet template as
+ * a uniform cell. Where a finer neighbor subdivides a leaf
+ * face, the tets touching the new edge midpoints are split
+ * through their centroid, with boundary triangles subdivided
+ * by a template that depends only on the triangle and which of
+ * its edges carry midpoints. Two facts make the templates
+ * agree across every shared triangle: the octree is 2:1
+ * balanced across faces, edges and corners (so a face is
+ * subdivided at most once and a tet edge midpoint is the
+ * finest sample on that edge), and midpoint presence is a
+ * global property (the point is a corner of some leaf), not a
+ * per-cell one. Dual contouring was rejected for this: a
+ * saddle face (alternating corner signs) makes its shared
+ * mesh edge belong to four quads, so closedness would depend
+ * on the sign pattern instead of holding by construction.
+ *
+ * Sample points live on a quadrupled integer lattice (corners,
+ * edge midpoints, face centers and tet centroids are all
+ * integral there) and are cached by lattice key, so shared
+ * points are evaluated once. Leaf order, child order and
+ * template choices are fixed: the output is deterministic,
+ * and accelerated/unaccelerated evaluation agree byte for
+ * byte because field_eval / field_eval_grad already do.
+ */
+
+typedef struct {
+    long long *keys;   /* -1 = empty slot */
+    int *vals;
+    int cap;           /* power of two */
+    int count;
+} I64Map;
+
+static void i64map_init(I64Map *m) {
+    m->cap = 1024;
+    m->count = 0;
+    m->keys = malloc(sizeof(long long) * (size_t)m->cap);
+    m->vals = malloc(sizeof(int) * (size_t)m->cap);
+    for (int i = 0; i < m->cap; i++) m->keys[i] = -1;
+}
+
+static void i64map_free(I64Map *m) {
+    free(m->keys);
+    free(m->vals);
+}
+
+static int i64map_get(const I64Map *m, long long key) {
+    unsigned h = (unsigned)((unsigned long long)key
+                            * 2654435761ULL)
+               & (unsigned)(m->cap - 1);
+    while (m->keys[h] >= 0 && m->keys[h] != key)
+        h = (h + 1) & (unsigned)(m->cap - 1);
+    return m->keys[h] == key ? m->vals[h] : -1;
+}
+
+static void i64map_put(I64Map *m, long long key, int val) {
+    if ((m->count + 1) * 2 > m->cap) {
+        int old_cap = m->cap;
+        long long *old_keys = m->keys;
+        int *old_vals = m->vals;
+        m->cap *= 2;
+        m->keys = malloc(sizeof(long long) * (size_t)m->cap);
+        m->vals = malloc(sizeof(int) * (size_t)m->cap);
+        for (int i = 0; i < m->cap; i++) m->keys[i] = -1;
+        m->count = 0;
+        for (int i = 0; i < old_cap; i++)
+            if (old_keys[i] >= 0)
+                i64map_put(m, old_keys[i], old_vals[i]);
+        free(old_keys);
+        free(old_vals);
+    }
+    unsigned h = (unsigned)((unsigned long long)key
+                            * 2654435761ULL)
+               & (unsigned)(m->cap - 1);
+    while (m->keys[h] >= 0 && m->keys[h] != key)
+        h = (h + 1) & (unsigned)(m->cap - 1);
+    if (m->keys[h] < 0) m->count++;
+    m->keys[h] = key;
+    m->vals[h] = val;
+}
+
+typedef struct {
+    int level;
+    int o[3];          /* origin in finest-cell units */
+    int corner_id[8];  /* sample point ids, adapt_corner order */
+} AdaptLeaf;
+
+typedef struct {
+    RtField *f;
+    float mn[3], extent[3];
+    int depth;         /* octree depth below the base grid */
+    int finest[3];     /* finest divisions per axis */
+    float tol;
+    I64Map samples;    /* quadrupled lattice key -> point id */
+    float *pts;        /* world positions, 3 per point */
+    float *pvals;
+    int pcount, pcap;
+    AdaptLeaf *leaves;
+    int lcount, lcap;
+    I64Map leaf_map;   /* packed (level, origin) -> leaf index */
+} AdaptCtx;
+
+/* Quadrupled lattice coordinates fit in 13 bits per axis
+ * (finest divisions <= 1024, so q <= 4096). */
+static long long adapt_qkey(const int q[3]) {
+    return (long long)q[0] | ((long long)q[1] << 13)
+         | ((long long)q[2] << 26);
+}
+
+static long long adapt_leaf_key(int level, const int o[3]) {
+    return (long long)level | ((long long)o[0] << 4)
+         | ((long long)o[1] << 15) | ((long long)o[2] << 26);
+}
+
+static void adapt_world(const AdaptCtx *c, const int q[3],
+                        float p[3]) {
+    for (int axis = 0; axis < 3; axis++)
+        p[axis] = c->mn[axis]
+            + c->extent[axis] * (float)q[axis]
+                  / (float)(4 * c->finest[axis]);
+}
+
+static int adapt_sample(AdaptCtx *c, const int q[3]) {
+    long long key = adapt_qkey(q);
+    int id = i64map_get(&c->samples, key);
+    if (id >= 0) return id;
+    if (c->pcount == c->pcap) {
+        c->pcap = c->pcap ? c->pcap * 2 : 1024;
+        c->pts = realloc(c->pts, sizeof(float) * 3 * (size_t)c->pcap);
+        c->pvals = realloc(c->pvals, sizeof(float) * (size_t)c->pcap);
+    }
+    id = c->pcount++;
+    float p[3];
+    adapt_world(c, q, p);
+    c->pts[3 * id] = p[0];
+    c->pts[3 * id + 1] = p[1];
+    c->pts[3 * id + 2] = p[2];
+    c->pvals[id] = field_eval(c->f, p[0], p[1], p[2]);
+    i64map_put(&c->samples, key, id);
+    return id;
+}
+
+static void adapt_add_leaf(AdaptCtx *c, int level, const int o[3],
+                           const int corner_id[8]) {
+    if (c->lcount == c->lcap) {
+        c->lcap = c->lcap ? c->lcap * 2 : 1024;
+        c->leaves = realloc(c->leaves,
+                            sizeof(AdaptLeaf) * (size_t)c->lcap);
+    }
+    AdaptLeaf *leaf = &c->leaves[c->lcount];
+    leaf->level = level;
+    leaf->o[0] = o[0];
+    leaf->o[1] = o[1];
+    leaf->o[2] = o[2];
+    for (int i = 0; i < 8; i++) leaf->corner_id[i] = corner_id[i];
+    if (c->leaf_map.keys)
+        i64map_put(&c->leaf_map, adapt_leaf_key(level, o),
+                   c->lcount);
+    c->lcount++;
+}
+
+/* Corner offsets in the same order as the uniform extractor's
+ * corner table, so the 6-tet template below matches it. */
+static const int adapt_corner[8][3] = {
+    {0,0,0},{1,0,0},{0,1,0},{0,0,1},
+    {1,1,0},{1,0,1},{0,1,1},{1,1,1}
+};
+
+/* Flatness test for tolerance-stopped refinement: the tangent
+ * plane at the cell center predicts every corner value within
+ * tol, with sign agreement where the plane value is decisive,
+ * and the plane does not cross a cell whose corners are all on
+ * one side (that would be a surface clipping the cell, which
+ * must refine instead of stopping). */
+static int adapt_flat(AdaptCtx *c, int level, const int o[3],
+                      const float corner_val[8]) {
+    int size = 1 << (c->depth - level);
+    int qc[3];
+    for (int axis = 0; axis < 3; axis++)
+        qc[axis] = 4 * o[axis] + 2 * size;
+    float center[3];
+    adapt_world(c, qc, center);
+    FieldGrad gr = field_eval_grad(c->f, center[0], center[1],
+                                   center[2]);
+    float glen2 = gr.g[0] * gr.g[0] + gr.g[1] * gr.g[1]
+                + gr.g[2] * gr.g[2];
+    if (!(glen2 > 1e-12f) || !isfinite(gr.v)) return 0;
+    float plane_min = INFINITY, plane_max = -INFINITY;
+    float val_min = INFINITY, val_max = -INFINITY;
+    for (int i = 0; i < 8; i++) {
+        int q[3];
+        for (int axis = 0; axis < 3; axis++)
+            q[axis] = 4 * (o[axis]
+                           + (adapt_corner[i][axis] ? size : 0));
+        float p[3];
+        adapt_world(c, q, p);
+        float plane = gr.v;
+        for (int axis = 0; axis < 3; axis++)
+            plane += gr.g[axis] * (p[axis] - center[axis]);
+        if (fabsf(corner_val[i] - plane) > c->tol) return 0;
+        if ((corner_val[i] < 0.0f) != (plane < 0.0f)
+            && fabsf(plane) > c->tol)
+            return 0;
+        if (plane < plane_min) plane_min = plane;
+        if (plane > plane_max) plane_max = plane;
+        if (corner_val[i] < val_min) val_min = corner_val[i];
+        if (corner_val[i] > val_max) val_max = corner_val[i];
+    }
+    if (val_min >= 0.0f && plane_min <= -c->tol) return 0;
+    if (val_max < 0.0f && plane_max >= c->tol) return 0;
+    return 1;
+}
+
+/* The 3x3x3 sample grid of a subdivided cell: corners are
+ * already sampled (corner_id), the 19 edge-midpoint /
+ * face-center / center points are sampled here once and shared
+ * by the 8 children, instead of each child looking its corners
+ * up in the sample cache. grid[x][y][z], indices 0..2. */
+static void adapt_grid_ids(AdaptCtx *c, const int o[3], int size,
+                           const int corner_id[8],
+                           int grid[3][3][3]) {
+    for (int x = 0; x < 3; x++)
+    for (int y = 0; y < 3; y++)
+    for (int z = 0; z < 3; z++) {
+        if ((x == 0 || x == 2) && (y == 0 || y == 2)
+            && (z == 0 || z == 2)) {
+            for (int i = 0; i < 8; i++)
+                if (adapt_corner[i][0] == x / 2
+                    && adapt_corner[i][1] == y / 2
+                    && adapt_corner[i][2] == z / 2)
+                    grid[x][y][z] = corner_id[i];
+            continue;
+        }
+        int q[3] = {4 * o[0] + 2 * size * x,
+                    4 * o[1] + 2 * size * y,
+                    4 * o[2] + 2 * size * z};
+        grid[x][y][z] = adapt_sample(c, q);
+    }
+}
+
+static void adapt_child_corners(const int grid[3][3][3], int child,
+                                int corner_id[8]) {
+    int b[3] = {child & 1, (child >> 1) & 1, (child >> 2) & 1};
+    for (int i = 0; i < 8; i++)
+        corner_id[i] = grid[b[0] + adapt_corner[i][0]]
+                           [b[1] + adapt_corner[i][1]]
+                           [b[2] + adapt_corner[i][2]];
+}
+
+static void adapt_refine(AdaptCtx *c, int level, const int o[3],
+                         const int corner_id[8]) {
+    int size = 1 << (c->depth - level);
+    float corner_val[8];
+    float val_min = INFINITY, val_max = -INFINITY;
+    for (int i = 0; i < 8; i++) {
+        corner_val[i] = c->pvals[corner_id[i]];
+        if (corner_val[i] < val_min) val_min = corner_val[i];
+        if (corner_val[i] > val_max) val_max = corner_val[i];
+    }
+    float diag2 = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        float e = c->extent[axis] * (float)size
+                / (float)c->finest[axis];
+        diag2 += e * e;
+    }
+    float diag = sqrtf(diag2);
+    if (val_min > diag * 0.5f || val_max < -diag * 0.5f
+        || level >= c->depth
+        || (c->tol > 0.0f && adapt_flat(c, level, o, corner_val))) {
+        adapt_add_leaf(c, level, o, corner_id);
+        return;
+    }
+    int grid[3][3][3];
+    adapt_grid_ids(c, o, size, corner_id, grid);
+    int half = size / 2;
+    for (int i = 0; i < 8; i++) {
+        int oo[3], child_corner[8];
+        for (int axis = 0; axis < 3; axis++)
+            oo[axis] = o[axis] + (((i >> axis) & 1) ? half : 0);
+        adapt_child_corners(grid, i, child_corner);
+        adapt_refine(c, level + 1, oo, child_corner);
+    }
+}
+
+/* 2:1 balance across faces, edges and corners: subdivide any
+ * leaf that has a neighbor more than one level finer, until
+ * none does. Face-only balance is not enough -- a diagonal
+ * neighbor two levels finer puts quarter points on a tet edge
+ * that the coarser side's template cannot see. The check runs
+ * from the coarse side: a leaf is marked when a leaf exactly
+ * two levels finer touches its boundary (origins on the
+ * level+2 lattice around the leaf, one hash lookup each);
+ * deeper neighbors are caught in later rounds as the leaf
+ * subdivides toward them. Scanning from the fine side instead
+ * would visit every finest leaf, which dominates the count. */
+static void adapt_balance(AdaptCtx *c) {
+    /* Existence of a leaf at a given level/origin is tested
+     * against a per-level bitset of leaf origins when the
+     * finest grid is small enough (the common case): the
+     * shell scan below is then bit tests in a cache-sized
+     * array instead of hash lookups. For very fine grids the
+     * leaf_map hash set is used instead (maintained only in
+     * that case; see rt_field_to_geometry_adaptive). */
+    int use_bits = !c->leaf_map.keys;
+    for (;;) {
+        unsigned char *bits[8] = {0};
+        int dims[8][3] = {{0}};
+        if (use_bits) {
+            for (int level = 2; level <= c->depth; level++) {
+                int size = 1 << (c->depth - level);
+                size_t total = 1;
+                for (int axis = 0; axis < 3; axis++) {
+                    dims[level][axis] = c->finest[axis] / size;
+                    total *= (size_t)dims[level][axis];
+                }
+                bits[level] = calloc((total + 7) / 8, 1);
+            }
+            for (int i = 0; i < c->lcount; i++) {
+                int level = c->leaves[i].level;
+                if (level < 2) continue;
+                int size = 1 << (c->depth - level);
+                size_t idx = ((size_t)(c->leaves[i].o[0] / size)
+                              * dims[level][1]
+                              + c->leaves[i].o[1] / size)
+                             * dims[level][2]
+                             + c->leaves[i].o[2] / size;
+                bits[level][idx >> 3] |= 1 << (idx & 7);
+            }
+        }
+        char *marked = calloc((size_t)c->lcount, 1);
+        int any = 0;
+        for (int i = 0; i < c->lcount; i++) {
+            int level = c->leaves[i].level;
+            if (level > c->depth - 2) continue;
+            int size = 1 << (c->depth - level);
+            int q = size / 4;  /* level+2 cell size */
+            const int *o = c->leaves[i].o;
+            int found = 0;
+            for (int a = -1; a <= 4 && !found; a++)
+            for (int b = -1; b <= 4 && !found; b++)
+            for (int d = -1; d <= 4 && !found; d++) {
+                if (a >= 0 && a <= 3 && b >= 0 && b <= 3
+                    && d >= 0 && d <= 3)
+                    continue;  /* interior of the leaf */
+                if (use_bits) {
+                    int idx3[3] = {o[0] / q + a, o[1] / q + b,
+                                   o[2] / q + d};
+                    int inside = 1;
+                    for (int axis = 0; axis < 3; axis++)
+                        if (idx3[axis] < 0
+                            || idx3[axis] >= dims[level + 2][axis])
+                            inside = 0;
+                    if (!inside) continue;
+                    size_t idx = ((size_t)idx3[0]
+                                  * dims[level + 2][1] + idx3[1])
+                                 * dims[level + 2][2] + idx3[2];
+                    if (bits[level + 2][idx >> 3]
+                        & (1 << (idx & 7)))
+                        found = 1;
+                } else {
+                    int oo[3] = {o[0] + a * q, o[1] + b * q,
+                                 o[2] + d * q};
+                    if (i64map_get(&c->leaf_map,
+                                   adapt_leaf_key(level + 2, oo))
+                        >= 0)
+                        found = 1;
+                }
+            }
+            if (found) {
+                marked[i] = 1;
+                any = 1;
+            }
+        }
+        for (int level = 2; level <= c->depth; level++)
+            free(bits[level]);
+        if (!any) {
+            free(marked);
+            return;
+        }
+        AdaptLeaf *old = c->leaves;
+        int old_count = c->lcount;
+        c->leaves = NULL;
+        c->lcount = 0;
+        c->lcap = 0;
+        if (c->leaf_map.keys) {
+            i64map_free(&c->leaf_map);
+            i64map_init(&c->leaf_map);
+        }
+        for (int i = 0; i < old_count; i++) {
+            if (!marked[i]) {
+                adapt_add_leaf(c, old[i].level, old[i].o,
+                               old[i].corner_id);
+                continue;
+            }
+            int size = 1 << (c->depth - old[i].level);
+            int half = size / 2;
+            int grid[3][3][3];
+            adapt_grid_ids(c, old[i].o, size, old[i].corner_id,
+                           grid);
+            for (int j = 0; j < 8; j++) {
+                int oo[3], child_corner[8];
+                for (int axis = 0; axis < 3; axis++)
+                    oo[axis] = old[i].o[axis]
+                        + (((j >> axis) & 1) ? half : 0);
+                adapt_child_corners(grid, j, child_corner);
+                adapt_add_leaf(c, old[i].level + 1, oo,
+                               child_corner);
+            }
+        }
+        free(old);
+        free(marked);
+    }
+}
+
+/* Subdivide a boundary triangle by the midpoints present on
+ * its edges. Canonical vertex order (by lattice key) makes
+ * the result a function of the triangle and midpoint set
+ * only, so both tets sharing the triangle subdivide it
+ * identically. Writes up to 4 triangles as point ids, returns
+ * the count. mid_id[a][b] is the midpoint point of edge a-b in
+ * the caller's vertex order, or has_mid[a][b] == 0. */
+static int adapt_subdivide_tri(const int p[3][3],
+                               const int p_id[3],
+                               const int mid_id[3][3],
+                               const int has_mid[3][3],
+                               int out_id[4][3]) {
+    int order[3] = {0, 1, 2};
+    for (int i = 0; i < 3; i++)
+        for (int j = i + 1; j < 3; j++)
+            if (adapt_qkey(p[order[j]]) < adapt_qkey(p[order[i]])) {
+                int t = order[i];
+                order[i] = order[j];
+                order[j] = t;
+            }
+    int q_id[3], m_id[3][3], has[3][3] = {{0}};
+    for (int i = 0; i < 3; i++) q_id[i] = p_id[order[i]];
+    for (int a = 0; a < 3; a++)
+        for (int b = a + 1; b < 3; b++) {
+            if (!has_mid[a][b]) continue;
+            int na = 0, nb = 0;
+            for (int i = 0; i < 3; i++) {
+                if (order[i] == a) na = i;
+                if (order[i] == b) nb = i;
+            }
+            if (na > nb) { int t = na; na = nb; nb = t; }
+            has[na][nb] = 1;
+            m_id[na][nb] = mid_id[a][b];
+        }
+    /* Triangle templates by midpoint subset, in canonical
+     * vertex order (m01/m12/m02 = midpoint of that edge). */
+    static const int tmpl[8][4][3] = {
+        /* none */    {{0,1,2},{-1,-1,-1},{-1,-1,-1},{-1,-1,-1}},
+        /* m01 */     {{0,3,2},{3,1,2},{-1,-1,-1},{-1,-1,-1}},
+        /* m12 */     {{0,1,4},{0,4,2},{-1,-1,-1},{-1,-1,-1}},
+        /* m01+m12 */ {{0,3,4},{0,4,2},{3,1,4},{-1,-1,-1}},
+        /* m02 */     {{0,1,5},{5,1,2},{-1,-1,-1},{-1,-1,-1}},
+        /* m01+m02 */ {{0,3,5},{3,1,2},{3,2,5},{-1,-1,-1}},
+        /* m12+m02 */ {{0,1,4},{0,4,5},{5,4,2},{-1,-1,-1}},
+        /* all */     {{0,3,5},{3,1,4},{5,4,2},{3,4,5}},
+    };
+    static const int tmpl_count[8] = {1, 2, 2, 3, 2, 3, 3, 4};
+    int mask = (has[0][1] ? 1 : 0) | (has[1][2] ? 2 : 0)
+             | (has[0][2] ? 4 : 0);
+    int pts[6] = {q_id[0], q_id[1], q_id[2],
+                  m_id[0][1], m_id[1][2], m_id[0][2]};
+    for (int i = 0; i < tmpl_count[mask]; i++)
+        for (int j = 0; j < 3; j++)
+            out_id[i][j] = pts[tmpl[mask][i][j]];
+    return tmpl_count[mask];
+}
+
+typedef struct {
+    AdaptCtx *c;
+    GeomBuilder *b;
+    EdgeCache *cache;
+} AdaptMarch;
+
+static void adapt_march_tet(AdaptMarch *am, const int id[4]) {
+    AdaptCtx *c = am->c;
+    float val[4];
+    int inside[4], n_in = 0;
+    float in_c[3] = {0, 0, 0}, out_c[3] = {0, 0, 0};
+    for (int v = 0; v < 4; v++) {
+        val[v] = c->pvals[id[v]];
+        inside[v] = val[v] < 0.0f;
+        float *cent = inside[v] ? in_c : out_c;
+        for (int axis = 0; axis < 3; axis++)
+            cent[axis] += c->pts[3 * id[v] + axis];
+        n_in += inside[v];
+    }
+    if (n_in == 0 || n_in == 4) return;
+    for (int axis = 0; axis < 3; axis++) {
+        in_c[axis] /= (float)n_in;
+        out_c[axis] /= (float)(4 - n_in);
+    }
+    int ev[4][4];
+    for (int u = 0; u < 4; u++)
+        for (int v = 0; v < 4; v++)
+            ev[u][v] = -1;
+    for (int u = 0; u < 4; u++)
+        for (int v = u + 1; v < 4; v++)
+            if (inside[u] != inside[v])
+                ev[u][v] = ev[v][u] = edge_vertex(
+                    am->cache, am->b,
+                    id[u], &c->pts[3 * id[u]], val[u],
+                    id[v], &c->pts[3 * id[v]], val[v]);
+    if (n_in == 1 || n_in == 3) {
+        int lone = 0;
+        for (int v = 0; v < 4; v++)
+            if (inside[v] == (n_in == 1)) lone = v;
+        int others[3], m = 0;
+        for (int v = 0; v < 4; v++)
+            if (v != lone) others[m++] = v;
+        field_tri(am->b, ev[lone][others[0]], ev[lone][others[1]],
+                  ev[lone][others[2]], in_c, out_c);
+    } else {
+        int in_v[2], out_v[2], mi = 0, mo = 0;
+        for (int v = 0; v < 4; v++)
+            if (inside[v]) in_v[mi++] = v;
+            else out_v[mo++] = v;
+        int eac = ev[in_v[0]][out_v[0]];
+        int ebc = ev[in_v[1]][out_v[0]];
+        int ebd = ev[in_v[1]][out_v[1]];
+        int ead = ev[in_v[0]][out_v[1]];
+        field_tri(am->b, eac, ebc, ebd, in_c, out_c);
+        field_tri(am->b, eac, ebd, ead, in_c, out_c);
+    }
+}
+
+
+/* Midpoint slots of a leaf: 12 cube edges (axis * 4 + the other
+ * two axes' side bits, in increasing axis order) and 6 face
+ * centers (12 + axis * 2 + side). A tet edge between corners
+ * ca and cb maps to the slot of its midpoint, or -1 for the
+ * main diagonal (whose midpoint, the cell center, is never a
+ * leaf corner). */
+static int adapt_mid_index(int ca, int cb) {
+    int diff[3], n_diff = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        diff[axis] = adapt_corner[ca][axis]
+                   != adapt_corner[cb][axis];
+        n_diff += diff[axis];
+    }
+    if (n_diff == 1) {
+        int axis = diff[0] ? 0 : diff[1] ? 1 : 2;
+        int others[2], m = 0;
+        for (int a = 0; a < 3; a++)
+            if (a != axis) others[m++] = a;
+        int rest = (adapt_corner[ca][others[0]] ? 1 : 0)
+                 | (adapt_corner[ca][others[1]] ? 2 : 0);
+        return axis * 4 + rest;
+    }
+    if (n_diff == 2) {
+        int axis = !diff[0] ? 0 : !diff[1] ? 1 : 2;
+        return 12 + axis * 2 + adapt_corner[ca][axis];
+    }
+    return -1;
+}
+
+static void adapt_mid_q(const int o[3], int size, int e, int q[3]) {
+    if (e < 12) {
+        int axis = e / 4, rest = e % 4;
+        int others[2], m = 0;
+        for (int a = 0; a < 3; a++)
+            if (a != axis) others[m++] = a;
+        for (int a = 0; a < 3; a++) q[a] = 4 * o[a];
+        q[axis] += 2 * size;
+        if (rest & 1) q[others[0]] += 4 * size;
+        if (rest & 2) q[others[1]] += 4 * size;
+    } else {
+        int axis = (e - 12) / 2, side = (e - 12) % 2;
+        for (int a = 0; a < 3; a++) q[a] = 4 * o[a] + 2 * size;
+        q[axis] = 4 * o[axis] + (side ? 4 * size : 0);
+    }
+}
+
+RtGeometry *rt_field_to_geometry_adaptive(
+        RtField *f, float mnx, float mny, float mnz,
+        float mxx, float mxy, float mxz, float cells,
+        float tolerance) {
+    float mn[3] = {mnx, mny, mnz};
+    float mx[3] = {mxx, mxy, mxz};
+    float extent[3], max_extent = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        extent[axis] = mx[axis] - mn[axis];
+        if (extent[axis] > max_extent) max_extent = extent[axis];
+    }
+    if (max_extent <= 0.0f) return rt_geometry_empty();
+    for (int axis = 0; axis < 3; axis++)
+        if (extent[axis] <= 0.0f) return rt_geometry_empty();
+    int cells_i;
+    if (!(cells >= 1.0f)) cells_i = 1;
+    else if (cells > 1024.0f) cells_i = 1024;
+    else cells_i = seg_count(cells, 1);
+    /* Base grid of roughly 8 divisions along the longest axis;
+     * the octree depth below it makes up the rest of `cells`. */
+    int depth = 0;
+    while (depth < 7 && (8 << (depth + 1)) <= cells_i) depth++;
+    int base_longest = seg_count(
+        (float)cells_i / (float)(1 << depth), 1);
+
+    AdaptCtx c = {0};
+    c.f = f;
+    c.depth = depth;
+    c.tol = tolerance > 0.0f ? tolerance : 0.0f;
+    int base[3];
+    for (int axis = 0; axis < 3; axis++) {
+        c.mn[axis] = mn[axis];
+        c.extent[axis] = extent[axis];
+        base[axis] = seg_count((float)base_longest
+                               * extent[axis] / max_extent, 1);
+        c.finest[axis] = base[axis] << depth;
+    }
+    i64map_init(&c.samples);
+    /* Balance uses per-level origin bitsets unless the finest
+     * grid is huge; only then maintain the leaf hash set. */
+    {
+        double grid_points = (double)c.finest[0]
+                           * (double)c.finest[1]
+                           * (double)c.finest[2];
+        if (grid_points > 268435456.0)  /* 32 MB of bits */
+            i64map_init(&c.leaf_map);
+    }
+
+    int root_size = 1 << depth;
+    for (int k = 0; k < base[2]; k++)
+        for (int j = 0; j < base[1]; j++)
+            for (int i = 0; i < base[0]; i++) {
+                int o[3] = {i * root_size, j * root_size,
+                            k * root_size};
+                int corner_id[8];
+                for (int m = 0; m < 8; m++) {
+                    int q[3];
+                    for (int axis = 0; axis < 3; axis++)
+                        q[axis] = 4 * (o[axis]
+                            + (adapt_corner[m][axis]
+                               ? root_size : 0));
+                    corner_id[m] = adapt_sample(&c, q);
+                }
+                adapt_refine(&c, 0, o, corner_id);
+            }
+    adapt_balance(&c);
+
+    /* Mark leaf corners so midpoint presence (is this point a
+     * corner of some leaf, hence must be matched) is a cheap
+     * test: a bitset over the half-finest lattice when it
+     * fits, else a mark array over sample point ids (an
+     * unsampled midpoint cannot be a corner, since corners
+     * are sampled when their leaf is created). */
+    int half_dims[3];
+    double half_points = 1.0;
+    for (int axis = 0; axis < 3; axis++) {
+        half_dims[axis] = 2 * c.finest[axis] + 1;
+        half_points *= (double)half_dims[axis];
+    }
+    unsigned char *corner_bits = NULL;
+    char *corner_mark = NULL;
+    if (half_points <= 536870912.0) {  /* 64 MB of bits */
+        corner_bits = calloc((size_t)(half_points / 8.0) + 1, 1);
+        for (int i = 0; i < c.lcount; i++) {
+            int size = 1 << (c.depth - c.leaves[i].level);
+            for (int j = 0; j < 8; j++) {
+                int h[3];
+                for (int axis = 0; axis < 3; axis++)
+                    h[axis] = 2 * (c.leaves[i].o[axis]
+                        + (adapt_corner[j][axis] ? size : 0));
+                size_t idx = ((size_t)h[0] * half_dims[1] + h[1])
+                             * half_dims[2] + h[2];
+                corner_bits[idx >> 3] |= 1 << (idx & 7);
+            }
+        }
+    } else {
+        corner_mark = calloc((size_t)c.pcount, 1);
+        for (int i = 0; i < c.lcount; i++)
+            for (int j = 0; j < 8; j++)
+                corner_mark[c.leaves[i].corner_id[j]] = 1;
+    }
+
+    static const int tets[6][4] = {
+        {0,1,4,7},{0,1,5,7},{0,2,4,7},
+        {0,2,6,7},{0,3,5,7},{0,3,6,7}
+    };
+    GeomBuilder b = {0};
+    EdgeCache cache;
+    edge_cache_init(&cache);
+    AdaptMarch am = {&c, &b, &cache};
+
+    for (int i = 0; i < c.lcount; i++) {
+        int level = c.leaves[i].level;
+        const int *o = c.leaves[i].o;
+        const int *corner_id = c.leaves[i].corner_id;
+        int size = 1 << (c.depth - level);
+        int corner_q[8][3];
+        float val_min = INFINITY, val_max = -INFINITY;
+        for (int j = 0; j < 8; j++) {
+            for (int axis = 0; axis < 3; axis++)
+                corner_q[j][axis] = 4 * (o[axis]
+                    + (adapt_corner[j][axis] ? size : 0));
+            float v = c.pvals[corner_id[j]];
+            if (v < val_min) val_min = v;
+            if (v > val_max) val_max = v;
+        }
+        int any_in = val_min < 0.0f, any_out = val_max >= 0.0f;
+        if ((!any_in || !any_out) && level >= c.depth)
+            continue;
+        /* A uniform-corner leaf coarser than the finest level
+         * still needs its midpoint signs checked below: a
+         * finer neighbor's patch can touch the shared face
+         * through a midpoint whose sign differs from the
+         * corners (thin features, distance overestimates),
+         * and skipping would leave a hole. At the finest
+         * level no neighbor is finer, midpoints are never
+         * leaf corners, and uniform corners settle it. */
+        /* Midpoint presence (is a corner of some leaf) and ids,
+         * looked up once per processed leaf. */
+        int mid_present[18], mid_id[18];
+        for (int e = 0; e < 18; e++) {
+            int q[3];
+            adapt_mid_q(o, size, e, q);
+            if (corner_bits) {
+                size_t idx = ((size_t)(q[0] / 2) * half_dims[1]
+                              + q[1] / 2) * half_dims[2] + q[2] / 2;
+                mid_present[e] = (corner_bits[idx >> 3]
+                                  >> (idx & 7)) & 1;
+                mid_id[e] = mid_present[e]
+                    ? i64map_get(&c.samples, adapt_qkey(q)) : -1;
+            } else {
+                mid_id[e] = i64map_get(&c.samples, adapt_qkey(q));
+                mid_present[e] = mid_id[e] >= 0
+                              && corner_mark[mid_id[e]];
+            }
+            if (mid_present[e] && (!any_in || !any_out)) {
+                if (c.pvals[mid_id[e]] < 0.0f) any_in = 1;
+                else any_out = 1;
+            }
+        }
+        if (!any_in || !any_out) continue;
+
+        for (int t = 0; t < 6; t++) {
+            int tet_id[4];
+            for (int v = 0; v < 4; v++)
+                tet_id[v] = corner_id[tets[t][v]];
+            /* Boundary triangles of the tet, subdivided where
+             * edge midpoints exist. */
+            int boundary[16][3], n_boundary = 0, needs_split = 0;
+            for (int fi = 0; fi < 4; fi++) {
+                int tri_corner[3], tri_q[3][3], tri_id[3], m = 0;
+                for (int v = 0; v < 4; v++) {
+                    if (v == fi) continue;
+                    tri_corner[m] = tets[t][v];
+                    tri_id[m] = tet_id[v];
+                    for (int axis = 0; axis < 3; axis++)
+                        tri_q[m][axis]
+                            = corner_q[tets[t][v]][axis];
+                    m++;
+                }
+                int mid_id_tri[3][3], has_mid[3][3] = {{0}};
+                for (int a = 0; a < 3; a++)
+                    for (int bb = a + 1; bb < 3; bb++) {
+                        int e = adapt_mid_index(tri_corner[a],
+                                                tri_corner[bb]);
+                        if (e >= 0 && mid_present[e]) {
+                            has_mid[a][bb] = 1;
+                            mid_id_tri[a][bb] = mid_id[e];
+                            needs_split = 1;
+                        }
+                    }
+                int sub[4][3];
+                int n_sub = adapt_subdivide_tri(
+                    (const int (*)[3])tri_q, tri_id,
+                    (const int (*)[3])mid_id_tri,
+                    (const int (*)[3])has_mid, sub);
+                for (int s2 = 0; s2 < n_sub; s2++) {
+                    for (int v = 0; v < 3; v++)
+                        boundary[n_boundary][v] = sub[s2][v];
+                    n_boundary++;
+                }
+            }
+            if (!needs_split) {
+                adapt_march_tet(&am, tet_id);
+                continue;
+            }
+            /* Split through the tet centroid (integral on the
+             * quadrupled lattice: corner coordinates are
+             * multiples of 4*origin or 4*(origin+size), so the
+             * average is 4*origin + size * count). */
+            int cen_q[3] = {0, 0, 0};
+            for (int v = 0; v < 4; v++)
+                for (int axis = 0; axis < 3; axis++)
+                    cen_q[axis] += corner_q[tets[t][v]][axis] / 4;
+            int cen_id = adapt_sample(&c, cen_q);
+            for (int s2 = 0; s2 < n_boundary; s2++) {
+                int sub_id[4] = {cen_id, boundary[s2][0],
+                                 boundary[s2][1], boundary[s2][2]};
+                adapt_march_tet(&am, sub_id);
+            }
+        }
+    }
+
+    free(cache.keys);
+    free(cache.verts);
+    free(corner_bits);
+    free(corner_mark);
+    i64map_free(&c.samples);
+    i64map_free(&c.leaf_map);
+    free(c.pts);
+    free(c.pvals);
+    free(c.leaves);
+    return gb_finish(&b);
+}
+
 /* ---- surface sampling: field -> splats (v0.30) ----
  *
  * The field is sampled on the same regular grid as mesh extraction

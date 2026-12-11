@@ -1812,6 +1812,23 @@ assert "still closed" geometry_closed(bent);
   `geometry_closed` で検証すること。細部は cells の解像度に
   縛られる（細い部分は溶ける）。退化した箱（extent <= 0）は
   空メッシュ
+- `field_to_geometry_adaptive(f, min: vec3, max: vec3, cells,
+  tolerance) -> geometry`：適応的抽出（v1.08）。表面近傍だけ
+  八分木で細分化し、整合四面体メッシュをマーチングする。
+  cells は最長軸の**最細**分割数（丸めて [1, 1024] に
+  クランプ。他軸は比例し、最細セルがほぼ立方になるよう
+  基礎グリッドと深さに分解されるため、2の冪でない cells
+  では最細分割数は近似）。tolerance <= 0 では表面帯の中は
+  最細まで細分化し、立方の箱では一様抽出と同じメッシュに
+  なる。tolerance > 0 では、セル中心の接平面が角の値を
+  tolerance 以内で予測できる平坦な領域で細分化を止める。
+  tolerance は細分化の基準であって誤差の保証ではない
+  （メッシュのずれは四面体補間にも依存する）。決定的で、
+  表面が箱を横切らない限り閉性は構成上保たれる
+  （`geometry_closed` で検証する作法は同じ）。細分化は
+  距離帯をたどるため、粗いセルより小さい特徴も拾うが、
+  値が距離を大きく過大評価する場では帯の外の細部を
+  見落としうる。退化した箱は空メッシュ
 
 ```text
 // メタボール：2つの球を滑らかに融合して抽出
@@ -2555,6 +2572,14 @@ field_gradient(f, point: vec3) -> vec3
 field_to_geometry(f, min: vec3, max: vec3, cells) -> geometry
     // marching-tetrahedra extraction; cells = divisions along the
     // longest axis, clamped to [1, 192]
+field_to_geometry_adaptive(f, min: vec3, max: vec3, cells,
+                           tolerance) -> geometry
+    // adaptive extraction (v1.08): octree refinement near the
+    // surface; cells = finest divisions along the longest axis,
+    // clamped to [1, 1024]; tolerance <= 0 refines the whole
+    // surface band to the finest level, tolerance > 0 stops
+    // where the surface is locally flat to that tolerance
+    // (a refinement criterion, not an error bound)
 field_to_splats(f, min: vec3, max: vec3, cells, size, opacity,
                 color: vec3) -> splats
     // surface sampling: one tangent-disc splat per surface cell;

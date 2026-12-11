@@ -370,6 +370,8 @@ class Codegen:
             "float, ptr)",
             "declare ptr @rt_field_to_geometry(ptr, float, float, "
             "float, float, float, float, float)",
+            "declare ptr @rt_field_to_geometry_adaptive(ptr, float, "
+            "float, float, float, float, float, float, float)",
             "declare ptr @rt_field_to_splats(ptr, float, float, "
             "float, float, float, float, float, float, float, "
             "float, float, float)",
@@ -2437,7 +2439,8 @@ class Codegen:
             return self.build_vec3(fb, vals)
         if name in ("field_box", "field_repeat", "field_plane",
                     "field_capsule", "field_eval", "field_mirror",
-                    "field_to_geometry", "field_to_splats"):
+                    "field_to_geometry", "field_to_geometry_adaptive",
+                    "field_to_splats"):
             # vec3 arguments are passed component-wise, like
             # geometry_box / splats_one
             flat = []

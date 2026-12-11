@@ -1,0 +1,5 @@
+scene {
+  let g = field_to_geometry_adaptive(field_sphere(1.0),
+    vec3(-1.3), vec3(1.3), 64.0, vec3(0.005));
+  output geometry_face_count(g);
+}

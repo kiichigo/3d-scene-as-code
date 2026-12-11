@@ -86,7 +86,10 @@ def main():
                 ("examples/field_warp.scene", []),
                 # mandelbulb (v1.07): escape-time iteration in
                 # double with the runtime's own rt_d* libm
-                ("examples/mandelbulb.scene", [])]:
+                ("examples/mandelbulb.scene", []),
+                # adaptive extraction (v1.08): octree refinement
+                # order and hash/bitset decisions must agree
+                ("examples/field_adaptive.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

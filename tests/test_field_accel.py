@@ -100,6 +100,15 @@ scene {
   let wmesh = field_to_geometry(warp_shape,
     vec3(-1.5, -1.3, -1.0), vec3(1.5, 1.3, 1.0), 40.0);
   output geometry_volume(wmesh);
+  // Adaptive extraction (v1.08) samples the same tree through
+  // field_eval / field_eval_grad (tolerance flatness test), so
+  // its mesh must also be byte-identical accelerated or not.
+  let amesh = field_to_geometry_adaptive(shape,
+    vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 64.0, 0.005);
+  assert "adaptive complex closed" geometry_closed(amesh);
+  geometry "complex_adaptive" amesh;
+  output geometry_face_count(amesh);
+  output geometry_volume(amesh);
   for i in range(500) {
     let x = -1.2 + 2.4 * mod(f32(i), 10.0) / 9.0;
     let y = -1.2 + 2.4 * mod(f32(i / 10), 10.0) / 9.0;
@@ -133,6 +142,12 @@ scene {
     vec3(-1.5, -1.2, -0.5), vec3(1.5, 1.2, 0.5), 40.0);
   geometry "bulbs" mesh;
   output geometry_volume(mesh);
+  let amesh = field_to_geometry_adaptive(bulbs,
+    vec3(-1.5, -1.2, -0.5), vec3(1.5, 1.2, 0.5), 48.0, 0.01);
+  assert "adaptive bulbs closed" geometry_closed(amesh);
+  geometry "bulbs_adaptive" amesh;
+  output geometry_face_count(amesh);
+  output geometry_volume(amesh);
   for i in range(200) {
     let x = -1.4 + 2.8 * mod(f32(i), 10.0) / 9.0;
     let y = -1.1 + 2.2 * mod(f32(i / 10), 10.0) / 9.0;

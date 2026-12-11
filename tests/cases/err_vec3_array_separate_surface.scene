@@ -1,0 +1,10 @@
+// vec3_array_separate_surface length mismatch is a runtime
+// error, never a silent clamp (v0.92).
+scene {
+  let pos = [vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0),
+             vec3(2.0, 0.0, 0.0)];
+  output array_len(pos);
+  let corr = vec3_array_separate_surface(pos, i32(2.0),
+                                         i32(2.0), 0.1);
+  output corr[0];
+}

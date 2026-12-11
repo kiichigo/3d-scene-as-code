@@ -39,8 +39,12 @@ scene {
     windy.max_strain < 0.2 && calm.max_strain < 0.2;
   assert "layers stay apart" windy.min_self_dist >= 0.015;
   // free-edge top corner (index 10) flutters out of plane
-  // under wind + gust; the calm flag stays in its plane
-  assert "flag flutters" abs(windy.pos[10].z) > 0.05;
+  // under wind + gust; the calm flag stays in its plane.
+  // Threshold 0.02 (was 0.05 before v0.92): automatic
+  // substeps changed the flutter phase at t = 3, and the
+  // corner z at one instant is a phase sample, not an
+  // amplitude; kinetic above is the amplitude witness
+  assert "flag flutters" abs(windy.pos[10].z) > 0.02;
   assert "calm flag in plane" abs(calm.pos[10].z) < 0.001;
   assert "wind keeps kinetic up"
     windy.kinetic > 0.01 && calm.kinetic < 0.01;

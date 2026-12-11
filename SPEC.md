@@ -2094,6 +2094,19 @@ vec3_array_separate(positions: vec3[], cols: i32, rows: i32,
     // averaged over contact count; spatial-hash near-pair
     // search; min_dist <= 0 gives all-zero corrections; length
     // mismatch is a runtime error
+vec3_array_separate_surface(positions: vec3[], cols: i32,
+                            rows: i32, min_dist) -> vec3[]
+    // point-triangle companion to vec3_array_separate
+    // (v0.92): keep every particle min_dist away from the
+    // non-neighbor grid triangles (same triangulation as
+    // geometry_grid; triangles touching the particle's
+    // |dc| <= 2, |dr| <= 2 neighborhood are excluded), so a
+    // layer cannot sink between the other layer's particles.
+    // Half the overlap to the particle, opposite half to the
+    // triangle vertices by barycentric weights, Jacobi-
+    // averaged over contact count; min_dist <= 0 gives
+    // all-zero corrections; length mismatch is a runtime
+    // error
 vec3_array_min_separation(positions: vec3[], cols: i32,
                           rows: i32, cap) -> f32
     // smallest non-neighbor pair distance searched only up to
@@ -2296,8 +2309,21 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
 // 位相的隣接（|dc|<=1 かつ |dr|<=1）を除く質点対が
 // thickness より近いと、各射影反復で vec3_array_separate
 // の分離補正（重なりの半分ずつ、接触数で平均）を加える。
-// 連続衝突判定は無い（1ステップで thickness 以上動く層は
-// すり抜けうる）。
+// 連続衝突判定の最小形（v0.92）：質点対だけでは、横に
+// thickness 程度ずれた層が相手の質点の隙間から沈む
+// （質点対は満たしたまま面を跨ぐ）ため、
+// vec3_array_separate_surface で質点を非隣接三角形からも
+// thickness 離す（射影反復の最初と最後のみ。毎回だと
+// 費用が約3倍）。あわせて cloth_step は自動サブステップ
+// する：最大ステップ変位から、サブステップ変位が
+// thickness/4 以下になる最小の分割数 k（上限8）を決め、
+// dt/k・damping/k で k 回回す。相対変位は thickness/2
+// 未満に収まり、三角形周りの 2*thickness の捕捉帯を
+// 1サブステップで飛び越えられない。k は状態の純粋関数
+// なので軌跡は t の純粋関数のまま。遅い布（変位
+// thickness/4 以下）と thickness=0 は k=1。上限を超える
+// 速度（変位 2*thickness/ステップ超）ではすり抜けうる。
+// 辺同士の接触は扱わない。
 // self_friction は [0,1] の自己摩擦（v0.81、thickness>0
 // 必須）。接触する層同士（thickness+2mm 以内の非隣接対）の
 // 相対接線ステップ変位をその割合だけ削る速度編集で、
@@ -2360,7 +2386,8 @@ compound cloth_step(pos: vec3[], prev: vec3[],
                     self_friction: f32)
     -> (pos: vec3[], prev: vec3[])
     // 1ステップ（Verlet予測（風の圧力抗力含む）＋Jacobi射影
-    // ＋摩擦・自己摩擦の速度編集）。wind はそのステップの
+    // ＋摩擦・自己摩擦の速度編集）。thickness>0 で速い場合は
+    // 自動サブステップ（上記、v0.92）。wind はそのステップの
     // 瞬時風速。ソルバ設定や風の履歴を変えたい場合は
     // こちらを直接 fold する
 

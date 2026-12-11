@@ -2278,6 +2278,349 @@ RtArray *rt_vec3_array_separate(RtArray *pos, int cols, int rows,
     return out;
 }
 
+/* vec3_array_separate_surface(pos, cols, rows, min_dist) ->
+ * corrections vec3[] (v0.92): point-triangle companion to
+ * vec3_array_separate. Particle-particle separation alone
+ * lets a layer sink between the other layer's particles: once
+ * it has slid sideways by ~min_dist, every particle pair is
+ * satisfied while the sheet surface has been crossed (the
+ * folded-sheet drop reproduced this at drop heights >= 0.5 m
+ * with thickness 0.02). Here every particle is also kept
+ * min_dist away from the grid triangles themselves (the same
+ * triangulation geometry_grid emits), excluding triangles
+ * that touch the particle's topological neighborhood
+ * (|dc| <= 2, |dr| <= 2 for any vertex -- wider than the
+ * particle-pair ring, because a bent sheet's own surface
+ * two cells away is legitimately within min_dist of the
+ * particle; contacts across a fold are topologically far
+ * and still caught). A contact pushes the particle by half the overlap
+ * along (particle - closest point) and the triangle vertices
+ * by the opposite half distributed by barycentric weights,
+ * Jacobi-averaged over each point's contact count like
+ * vec3_array_separate; pairs are processed in (particle,
+ * triangle) index order, so the summation order is
+ * deterministic. A particle exactly on the surface has no
+ * push direction from the closest point and is pushed along
+ * the triangle normal (winding side). min_dist <= 0 gives
+ * all-zero corrections.
+ *
+ * Broadphase: triangles are hashed by the cells their AABB,
+ * expanded by min_dist, overlaps; the cell size is
+ * max(min_dist, largest triangle AABB extent), so each
+ * triangle lands in at most a few dozen cells and a particle
+ * query reads exactly one cell. That keeps the cost ~O(N)
+ * for bounded density even when the grid spacing is much
+ * larger than min_dist (the case that matters: spacing
+ * 0.1 m, thickness 0.02 m). Edge-edge contacts are not
+ * handled; with the substep bound in lib/cloth.scene (per-
+ * substep displacement <= thickness / 4, so a particle cannot
+ * jump over the 2 * thickness capture zone around a triangle
+ * in one substep) point-triangle separation is what stops
+ * the observed tunneling. */
+
+/* Closest point on triangle abc to p; barycentric weights of
+ * the closest point in w[3]. Standard region tests
+ * (Ericson, Real-Time Collision Detection). */
+static void tri_closest(const float *a, const float *b,
+                        const float *c, const float *p,
+                        float *closest, float *w) {
+    float ab[3], ac[3], ap[3];
+    for (int k = 0; k < 3; k++) {
+        ab[k] = b[k] - a[k];
+        ac[k] = c[k] - a[k];
+        ap[k] = p[k] - a[k];
+    }
+    float d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2];
+    float d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+    if (d1 <= 0.0f && d2 <= 0.0f) {
+        for (int k = 0; k < 3; k++) closest[k] = a[k];
+        w[0] = 1.0f; w[1] = 0.0f; w[2] = 0.0f;
+        return;
+    }
+    float bp[3];
+    for (int k = 0; k < 3; k++) bp[k] = p[k] - b[k];
+    float d3 = ab[0] * bp[0] + ab[1] * bp[1] + ab[2] * bp[2];
+    float d4 = ac[0] * bp[0] + ac[1] * bp[1] + ac[2] * bp[2];
+    if (d3 >= 0.0f && d4 <= d3) {
+        for (int k = 0; k < 3; k++) closest[k] = b[k];
+        w[0] = 0.0f; w[1] = 1.0f; w[2] = 0.0f;
+        return;
+    }
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        float v = d1 / (d1 - d3);
+        for (int k = 0; k < 3; k++) closest[k] = a[k] + v * ab[k];
+        w[0] = 1.0f - v; w[1] = v; w[2] = 0.0f;
+        return;
+    }
+    float cp[3];
+    for (int k = 0; k < 3; k++) cp[k] = p[k] - c[k];
+    float d5 = ab[0] * cp[0] + ab[1] * cp[1] + ab[2] * cp[2];
+    float d6 = ac[0] * cp[0] + ac[1] * cp[1] + ac[2] * cp[2];
+    if (d6 >= 0.0f && d5 <= d6) {
+        for (int k = 0; k < 3; k++) closest[k] = c[k];
+        w[0] = 0.0f; w[1] = 0.0f; w[2] = 1.0f;
+        return;
+    }
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        float v = d2 / (d2 - d6);
+        for (int k = 0; k < 3; k++) closest[k] = a[k] + v * ac[k];
+        w[0] = 1.0f - v; w[1] = 0.0f; w[2] = v;
+        return;
+    }
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        float v = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        for (int k = 0; k < 3; k++)
+            closest[k] = b[k] + v * (c[k] - b[k]);
+        w[0] = 0.0f; w[1] = 1.0f - v; w[2] = v;
+        return;
+    }
+    float denom = 1.0f / (va + vb + vc);
+    float v = vb * denom;
+    float u = vc * denom;
+    for (int k = 0; k < 3; k++)
+        closest[k] = a[k] + ab[k] * v + ac[k] * u;
+    w[0] = 1.0f - v - u; w[1] = v; w[2] = u;
+}
+
+typedef struct {
+    int tri;       /* triangle index */
+    int cx, cy, cz;
+    int next;
+} TriEntry;
+
+RtArray *rt_vec3_array_separate_surface(RtArray *pos, int cols,
+                                        int rows,
+                                        float min_dist) {
+    grid_check_shape("vec3_array_separate_surface", pos, cols,
+                     rows);
+    RtArray *out = array_alloc(pos->count, 3);
+    if (pos->count)
+        memset(out->data, 0,
+               sizeof(float) * 3 * (size_t)pos->count);
+    if (min_dist <= 0.0f || pos->count == 0 || cols < 2 ||
+        rows < 2)
+        return out;
+    int ntri = 2 * (cols - 1) * (rows - 1);
+    /* triangle vertex indices, geometry_grid triangulation */
+    int *tris = xmalloc(sizeof(int) * 3 * (size_t)ntri);
+    float max_extent = 0.0f;
+    int t = 0;
+    for (int r = 0; r + 1 < rows; r++)
+        for (int c = 0; c + 1 < cols; c++) {
+            int i = r * cols + c;
+            tris[3 * t] = i;
+            tris[3 * t + 1] = i + cols;
+            tris[3 * t + 2] = i + 1;
+            t++;
+            tris[3 * t] = i + 1;
+            tris[3 * t + 1] = i + cols;
+            tris[3 * t + 2] = i + cols + 1;
+            t++;
+        }
+    float *aabb = xmalloc(sizeof(float) * 6 * (size_t)ntri);
+    for (int k = 0; k < ntri; k++) {
+        for (int a = 0; a < 3; a++) {
+            float lo = pos->data[3 * tris[3 * k] + a];
+            float hi = lo;
+            for (int v = 1; v < 3; v++) {
+                float x = pos->data[3 * tris[3 * k + v] + a];
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+            }
+            aabb[6 * k + a] = lo;
+            aabb[6 * k + 3 + a] = hi;
+            if (hi - lo > max_extent) max_extent = hi - lo;
+        }
+    }
+    float cell = max_extent > min_dist ? max_extent : min_dist;
+    int table_size = 16;
+    while (table_size < 2 * ntri) table_size *= 2;
+    int *head = xmalloc(sizeof(int) * (size_t)table_size);
+    for (int b = 0; b < table_size; b++) head[b] = -1;
+    TriEntry *entries = NULL;
+    int nentries = 0, entries_cap = 0;
+    for (int k = 0; k < ntri; k++) {
+        int clo[3], chi[3];
+        for (int a = 0; a < 3; a++) {
+            clo[a] = (int)floorf(
+                (aabb[6 * k + a] - min_dist) / cell);
+            chi[a] = (int)floorf(
+                (aabb[6 * k + 3 + a] + min_dist) / cell);
+        }
+        for (int cz = clo[2]; cz <= chi[2]; cz++)
+            for (int cy = clo[1]; cy <= chi[1]; cy++)
+                for (int cx = clo[0]; cx <= chi[0]; cx++) {
+                    if (nentries == entries_cap) {
+                        entries_cap = entries_cap
+                                          ? entries_cap * 2
+                                          : 256;
+                        entries = realloc(
+                            entries,
+                            sizeof(TriEntry) *
+                                (size_t)entries_cap);
+                        if (!entries) {
+                            fflush(stdout);
+                            fprintf(stderr,
+                                    "error: out of memory "
+                                    "(surface entries)\n");
+                            exit(1);
+                        }
+                    }
+                    unsigned b = grid_cell_hash(cx, cy, cz) &
+                                 (unsigned)(table_size - 1);
+                    entries[nentries].tri = k;
+                    entries[nentries].cx = cx;
+                    entries[nentries].cy = cy;
+                    entries[nentries].cz = cz;
+                    entries[nentries].next = head[b];
+                    head[b] = nentries;
+                    nentries++;
+                }
+    }
+    int *counts = xmalloc(sizeof(int) * (size_t)pos->count);
+    memset(counts, 0, sizeof(int) * (size_t)pos->count);
+    int *buf = NULL, buf_cap = 0;
+    float limit2 = min_dist * min_dist;
+    for (int i = 0; i < pos->count; i++) {
+        const float *pi = pos->data + 3 * i;
+        int cx = (int)floorf(pi[0] / cell);
+        int cy = (int)floorf(pi[1] / cell);
+        int cz = (int)floorf(pi[2] / cell);
+        unsigned b = grid_cell_hash(cx, cy, cz) &
+                     (unsigned)(table_size - 1);
+        int pc = i % cols, pr = i / cols;
+        int found = 0;
+        for (int e = head[b]; e >= 0; e = entries[e].next) {
+            if (entries[e].cx != cx || entries[e].cy != cy ||
+                entries[e].cz != cz)
+                continue;
+            /* cheap rejects before the sort + closest point:
+             * own patch, and outside the expanded AABB (most
+             * hash candidates in a dense stack) */
+            int tri0 = entries[e].tri;
+            int own0 = 0;
+            for (int v = 0; v < 3; v++) {
+                int vtx0 = tris[3 * tri0 + v];
+                int dc0 = pc - vtx0 % cols;
+                int dr0 = pr - vtx0 / cols;
+                if (dc0 < 0) dc0 = -dc0;
+                if (dr0 < 0) dr0 = -dr0;
+                /* wider than the particle-pair ring: a bent
+                 * sheet's own surface two cells away is
+                 * legitimately within thickness of the
+                 * particle (chord vs arc), and pushing on it
+                 * damps flutter; layer contacts across a fold
+                 * are topologically far and still caught */
+                if (dc0 <= 2 && dr0 <= 2) own0 = 1;
+            }
+            if (own0) continue;
+            if (pi[0] < aabb[6 * tri0] - min_dist ||
+                pi[0] > aabb[6 * tri0 + 3] + min_dist ||
+                pi[1] < aabb[6 * tri0 + 1] - min_dist ||
+                pi[1] > aabb[6 * tri0 + 4] + min_dist ||
+                pi[2] < aabb[6 * tri0 + 2] - min_dist ||
+                pi[2] > aabb[6 * tri0 + 5] + min_dist)
+                continue;
+            if (found == buf_cap) {
+                buf_cap = buf_cap ? buf_cap * 2 : 32;
+                buf = realloc(buf,
+                              sizeof(int) * (size_t)buf_cap);
+                if (!buf) {
+                    fflush(stdout);
+                    fprintf(stderr,
+                            "error: out of memory "
+                            "(surface candidates)\n");
+                    exit(1);
+                }
+            }
+            buf[found++] = entries[e].tri;
+        }
+        for (int a = 1; a < found; a++) {
+            int v = buf[a], bb = a - 1;
+            while (bb >= 0 && buf[bb] > v) {
+                buf[bb + 1] = buf[bb];
+                bb--;
+            }
+            buf[bb + 1] = v;
+        }
+        for (int k = 0; k < found; k++) {
+            int tri = buf[k];
+            int vtx[3] = {tris[3 * tri], tris[3 * tri + 1],
+                          tris[3 * tri + 2]};
+            int own = 0;
+            for (int v = 0; v < 3; v++) {
+                int dc1 = pc - vtx[v] % cols;
+                int dr1 = pr - vtx[v] / cols;
+                if (dc1 < 0) dc1 = -dc1;
+                if (dr1 < 0) dr1 = -dr1;
+                if (dc1 <= 2 && dr1 <= 2) own = 1;
+            }
+            if (own) continue;
+            const float *pa = pos->data + 3 * vtx[0];
+            const float *pb = pos->data + 3 * vtx[1];
+            const float *pcc = pos->data + 3 * vtx[2];
+            float closest[3], w[3];
+            tri_closest(pa, pb, pcc, pi, closest, w);
+            float d[3] = {pi[0] - closest[0],
+                          pi[1] - closest[1],
+                          pi[2] - closest[2]};
+            float dist2 = d[0] * d[0] + d[1] * d[1] +
+                          d[2] * d[2];
+            if (dist2 >= limit2) continue;
+            float push[3];
+            float dist = sqrtf(dist2);
+            if (dist > 1e-9f) {
+                float s = 0.5f * (min_dist - dist) / dist;
+                push[0] = d[0] * s;
+                push[1] = d[1] * s;
+                push[2] = d[2] * s;
+            } else {
+                /* on the surface: push along the winding
+                 * normal; a degenerate triangle gives up */
+                float ab[3], ac[3];
+                for (int a = 0; a < 3; a++) {
+                    ab[a] = pb[a] - pa[a];
+                    ac[a] = pcc[a] - pa[a];
+                }
+                float n[3] = {ab[1] * ac[2] - ab[2] * ac[1],
+                              ab[2] * ac[0] - ab[0] * ac[2],
+                              ab[0] * ac[1] - ab[1] * ac[0]};
+                float nl = sqrtf(n[0] * n[0] + n[1] * n[1] +
+                                 n[2] * n[2]);
+                if (nl <= 1e-12f) continue;
+                float s = 0.5f * min_dist / nl;
+                push[0] = n[0] * s;
+                push[1] = n[1] * s;
+                push[2] = n[2] * s;
+            }
+            for (int a = 0; a < 3; a++)
+                out->data[3 * i + a] += push[a];
+            counts[i]++;
+            for (int v = 0; v < 3; v++) {
+                if (w[v] <= 0.0f) continue;
+                for (int a = 0; a < 3; a++)
+                    out->data[3 * vtx[v] + a] -= push[a] * w[v];
+                counts[vtx[v]]++;
+            }
+        }
+    }
+    for (int i = 0; i < pos->count; i++) {
+        if (counts[i] > 1)
+            for (int a = 0; a < 3; a++)
+                out->data[3 * i + a] /= (float)counts[i];
+    }
+    free(buf);
+    free(counts);
+    free(entries);
+    free(head);
+    free(aabb);
+    free(tris);
+    return out;
+}
+
 float rt_vec3_array_min_separation(RtArray *pos, int cols,
                                    int rows, float cap) {
     grid_check_shape("vec3_array_min_separation", pos, cols, rows);

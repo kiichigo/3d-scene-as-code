@@ -1,0 +1,70 @@
+// Cloth continuous collision, minimal form (v0.92): the same
+// folded sheet dropped from 1.0 m twice (impact ~4.4 m/s,
+// ~18 mm per step). Left: thickness = 0 -- the upper layer
+// sinks through the lower one. Right: thickness = 0.02 --
+// before v0.92 this also tunneled (the upper layer slid
+// sideways by ~thickness and sank between the lower layer's
+// particles, every particle pair satisfied); surface
+// separation (particles kept thickness away from the
+// non-neighbor triangles) plus automatic substeps (per-
+// substep displacement bounded by thickness/4, cap 8) keep
+// it a two-layer stack. See lib/cloth.scene header.
+//
+//   python3 tools/render.py examples/cloth_ccd.scene --time 3.0
+// (build/cloth_ccd.gif is render.py frames at dt = 0.075
+// assembled with PIL.)
+import "../lib/cloth.scene";
+
+scene(t: f32) {
+  note "cloth_ccd"
+    "folded sheet dropped from 1.0 m: left without self-collision interpenetrates, right with thickness 0.02 stays a two-layer stack (surface separation + automatic substeps)";
+  let cols = i32(13.0);
+  let rows = i32(10.0);
+  let width = 1.2;
+  let depth = 0.9;
+
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(2.2, 0.05, 1.6)),
+    vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+
+  let init_l = cloth_initial_folded(cols, rows, width, depth,
+                                    vec3(-0.45, 1.0, 0.0), 0.03);
+  let flat = cloth_at(t, cols, rows, width, depth, init_l.pos,
+                      0, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                      0.6, 0.0, 0.0,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                      vec3(0.55, 0.16, 0.12));
+  geometry "folded_no_self_collision" flat.mesh;
+
+  let init_r = cloth_initial_folded(cols, rows, width, depth,
+                                    vec3(0.45, 1.0, 0.0), 0.03);
+  let stack = cloth_at(t, cols, rows, width, depth, init_r.pos,
+                       0, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.6, 0.0, 0.02,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                       vec3(0.12, 0.30, 0.55));
+  geometry "folded_self_collision" stack.mesh;
+
+  assert "stack layers stay apart" stack.min_self_dist >= 0.018;
+  assert "stack strain bounded" stack.max_strain < 0.05;
+  assert "flat strain bounded" flat.max_strain < 0.05;
+  assert "above floor" flat.min_y >= 0.0 && stack.min_y >= 0.0;
+  // free fall from 1.0 m reaches kinetic ~9.8 before impact
+  assert "kinetic bounded"
+    flat.kinetic < 25.0 && stack.kinetic < 25.0;
+  // settled by t = 3: upper-layer center particle (row 5,
+  // col 9) rests one thickness up on the right, sunk to the
+  // floor on the left
+  assert "stack settled as two layers"
+    t < 3.0 || (stack.kinetic < 0.001
+                && stack.pos[74].y > 0.015
+                && stack.pos[74].y < 0.025);
+  assert "flat settled interpenetrated"
+    t < 3.0 || (flat.kinetic < 0.001 && flat.pos[74].y < 0.005);
+
+  output flat.pos[74].y;
+  output stack.pos[74].y;
+  output stack.min_self_dist;
+  output stack.kinetic;
+}

@@ -1,0 +1,30 @@
+// Cloth continuous collision, minimal form (v0.92): a folded
+// sheet dropped from 1.0 m (impact ~4.4 m/s, ~18 mm per
+// step at dt = 1/240) with thickness 0.02. Before v0.92 the
+// upper layer slid sideways by ~thickness and sank between
+// the lower layer's particles to the floor (particle pairs
+// satisfied, surface crossed); surface separation plus
+// automatic substeps keep it a two-layer stack.
+import "../../lib/cloth.scene";
+
+scene {
+  let cols = i32(9.0);
+  let rows = i32(7.0);
+  let init = cloth_initial_folded(cols, rows, 0.8, 0.6,
+                                  vec3(0.0, 1.0, 0.0), 0.03);
+  let stack = cloth_at(3.0, cols, rows, 0.8, 0.6, init.pos, 0,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.6, 0.0, 0.02,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                       vec3(0.12, 0.30, 0.55));
+  // upper-layer center particle: row 3, col 6 -> index 33
+  assert "layers stay apart" stack.min_self_dist >= 0.018;
+  assert "upper layer rests one thickness up"
+    stack.pos[33].y > 0.015 && stack.pos[33].y < 0.025;
+  assert "settled" stack.kinetic < 0.001;
+  assert "above floor" stack.min_y >= 0.0;
+  assert "strain bounded" stack.max_strain < 0.05;
+  output stack.pos[33].y;
+  output stack.min_self_dist;
+  output stack.kinetic;
+}

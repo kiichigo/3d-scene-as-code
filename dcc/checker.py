@@ -409,6 +409,13 @@ BUILTINS = {
     "vec3_array_separate": [([("array", "vec3"), "i32", "i32",
                               "f32"], ("array", "vec3"))],
     #   positions, cols, rows, min_dist -> corrections vec3[]
+    # Point-triangle companion (v0.92): keep every particle
+    # min_dist away from non-neighbor grid triangles, so a
+    # layer cannot sink between the other layer's particles.
+    "vec3_array_separate_surface": [([("array", "vec3"), "i32",
+                                      "i32", "f32"],
+                                     ("array", "vec3"))],
+    #   positions, cols, rows, min_dist -> corrections vec3[]
     "vec3_array_min_separation": [([("array", "vec3"), "i32",
                                     "i32", "f32"], "f32")],
     #   positions, cols, rows, cap -> capped minimum distance

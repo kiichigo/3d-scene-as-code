@@ -1,5 +1,6 @@
 // Library: cloth simulation (v0.44, friction + bending v0.46,
-// self-collision v0.54, wind + self-friction v0.81).
+// self-collision v0.54, wind + self-friction v0.81,
+// surface separation + automatic substeps v0.92).
 //
 // A grid of particles with distance constraints (structural +
 // shear, plus optional bending), integrated with Verlet and
@@ -60,10 +61,36 @@
 // with the other Jacobi groups order-independently). It is a
 // hard constraint like the sphere/floor projection, not scaled
 // by stiffness. thickness = 0 disables it and reproduces the
-// pre-v0.54 behaviour exactly. There is no continuous collision
-// detection: a layer moving more than `thickness` per step can
-// tunnel through another (at dt = 1/240 that takes ~5 m/s for
-// thickness 0.02). The mesh surface
+// pre-v0.54 behaviour exactly.
+//
+// Continuous collision, minimal form (v0.92): particle pairs
+// alone let a layer sink between the other layer's particles
+// -- once it has slid sideways by ~thickness every pair is
+// satisfied while the sheet surface has been crossed (the
+// folded sheet dropped from 0.5 m with thickness 0.02 ended
+// coincident with the floor, min_self_dist still ~thickness).
+// Two additions close that hole. (1) Surface separation:
+// vec3_array_separate_surface also keeps every particle
+// `thickness` away from the non-neighbor grid triangles, so
+// the gaps between particles are covered. (2) Automatic
+// substeps: cloth_step splits a step into k substeps (dt/k,
+// damping/k, same iteration count each) with k the smallest
+// count that bounds the per-substep displacement by
+// thickness/4, capped at k = 8 -- so relative displacement
+// per substep stays under thickness/2 and a particle cannot
+// jump over the 2*thickness capture zone around a triangle
+// between two discrete checks. k is a pure function of the
+// state (max |pos - prev| over unpinned particles), so the
+// trajectory stays a pure function of t and checkpoint
+// resume is exact; slow cloth (displacement <= thickness/4,
+// e.g. <= 1.2 m/s at thickness 0.02) takes k = 1 and is
+// unchanged apart from the surface term. The cost is
+// readable from the formula: at most 8x the step cost, only
+// while moving fast with thickness > 0. Beyond the cap
+// (displacement > 2*thickness per step, ~9.6 m/s at
+// thickness 0.02 and dt = 1/240) tunneling is possible
+// again, and edge-edge contacts are not handled -- this is
+// a bound, not a swept-volume proof. The mesh surface
 // itself has no thickness beyond this particle spacing
 // (inflate sphere_r by the cloth thickness if the surface
 // chords must clear the ball). cloth_at reports min_self_dist,
@@ -203,11 +230,22 @@ compound cloth_project(cur: vec3[], anchor: vec3[],
                        cols: i32, rows: i32,
                        rest_x: f32, rest_y: f32, stiffness: f32,
                        bend: f32, thickness: f32, pin_mode: i32,
-                       sphere_c: vec3, sphere_r: f32, floor_y: f32)
+                       sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                       surface: bool)
     -> (pos: vec3[]) {
   let rest_d = sqrt(rest_x * rest_x + rest_y * rest_y);
   let sep = if thickness > 0.0 {
     vec3_array_separate(cur, cols, rows, thickness)
+  } else { array_empty_vec3() };
+  // surface separation runs on the first and last projection
+  // iteration of a substep only (v0.92): the predict step's
+  // penetration is what must be caught before the layer can
+  // nestle between particles, and the last pass re-checks
+  // what the structural corrections moved; running the
+  // triangle broadphase on all 20 iterations tripled the
+  // step cost for no measured gain
+  let surf = if thickness > 0.0 && surface {
+    vec3_array_separate_surface(cur, cols, rows, thickness)
   } else { array_empty_vec3() };
   let next = collect i in range(cols * rows) {
     let c = i % cols;
@@ -237,7 +275,8 @@ compound cloth_project(cur: vec3[], anchor: vec3[],
     let moved0 = cur[i] + corr * (stiffness / max(count, 1.0))
               + bcorr * (bend / max(bcount, 1.0));
     let moved = if thickness > 0.0 {
-      moved0 + sep[i]
+      if surface { moved0 + sep[i] + surf[i] }
+      else { moved0 + sep[i] }
     } else { moved0 };
     let hit = cloth_collide(moved, sphere_c, sphere_r, floor_y);
     let pin = cloth_pinned(i, cols, rows, pin_mode);
@@ -363,7 +402,7 @@ compound cloth_self_friction_prev(solved: vec3[],
 // between contacting layers (needs thickness > 0). All zero
 // reproduce v0.44 exactly (the wind and self-friction terms
 // are branched out, not added as zeros).
-compound cloth_step(pos: vec3[], prev: vec3[],
+compound cloth_step_one(pos: vec3[], prev: vec3[],
                     cols: i32, rows: i32,
                     rest_x: f32, rest_y: f32,
                     dt: f32, gravity: f32, damping: f32,
@@ -399,7 +438,7 @@ compound cloth_step(pos: vec3[], prev: vec3[],
   let solved = fold k in range(iterations) from predicted as cur {
     cloth_project(cur, pos, cols, rows, rest_x, rest_y, stiffness,
                   bend, thickness, pin_mode, sphere_c, sphere_r,
-                  floor_y).pos
+                  floor_y, k == 0 || k == iterations - 1).pos
   };
   let cap = friction * gravity * dt * dt;
   let fric_prev = collect i in range(cols * rows) {
@@ -417,6 +456,50 @@ compound cloth_step(pos: vec3[], prev: vec3[],
                              pin_mode).prev
   } else { fric_prev };
   return (solved, next_prev);
+}
+
+// One step with automatic substeps (v0.92, see the header):
+// k substeps of cloth_step_one at dt/k, k from the largest
+// unpinned step displacement so per-substep displacement is
+// bounded by thickness/4, capped at 8. thickness = 0 (no
+// self-collision to tunnel through) and slow cloth take
+// k = 1, exactly one cloth_step_one at the caller's dt.
+// damping is split as damping/k so the per-unit-time decay
+// is roughly the caller's; the friction cap inside
+// cloth_step_one already scales with dt^2, so k substeps
+// remove the same total tangential velocity.
+compound cloth_step(pos: vec3[], prev: vec3[],
+                    cols: i32, rows: i32,
+                    rest_x: f32, rest_y: f32,
+                    dt: f32, gravity: f32, damping: f32,
+                    iterations: i32, stiffness: f32, pin_mode: i32,
+                    sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                    friction: f32, bend: f32, thickness: f32,
+                    wind: vec3, wind_drag: f32,
+                    self_friction: f32)
+    -> (pos: vec3[], prev: vec3[]) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  require "cloth state length matches grid"
+    i32(array_len(pos)) == cols * rows
+      && i32(array_len(prev)) == cols * rows;
+  let max_disp = fold i in range(cols * rows) from 0.0 as acc {
+    let pin = cloth_pinned(i, cols, rows, pin_mode);
+    if pin.pinned { acc }
+    else { max(acc, length(pos[i] - prev[i])) }
+  };
+  let sub = if thickness > 0.0 {
+    min(8, max(1, i32(ceil(max_disp / (0.25 * thickness)))))
+  } else { 1 };
+  let s = fold k in range(sub)
+      from cloth_state(pos, prev) as state {
+    cloth_step_one(state.pos, state.prev, cols, rows,
+                   rest_x, rest_y, dt / f32(sub), gravity,
+                   damping / f32(sub), iterations, stiffness,
+                   pin_mode, sphere_c, sphere_r, floor_y,
+                   friction, bend, thickness, wind, wind_drag,
+                   self_friction)
+  };
+  return (s.pos, s.prev);
 }
 
 // Initial grid hanging in the XY plane: row 0 along the top edge

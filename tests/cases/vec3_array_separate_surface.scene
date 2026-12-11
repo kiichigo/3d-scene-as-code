@@ -1,0 +1,25 @@
+// vec3_array_separate_surface (v0.92): the upper-layer
+// center particle of a folded sheet sits 0.01 above the
+// lower layer but shifted sideways by 0.02, so every
+// particle pair is at least 0.02 apart and
+// vec3_array_separate gives it no correction -- the nestled
+// state that used to sink through. The surface term pushes
+// it back up away from the lower triangles.
+import "../../lib/cloth.scene";
+
+scene {
+  let cols = i32(9.0);
+  let rows = i32(7.0);
+  let init = cloth_initial_folded(cols, rows, 0.8, 0.6,
+                                  vec3(0.0, 0.0, 0.0), 0.01);
+  let pos = collect i in range(cols * rows) {
+    if i == 33 { init.pos[i] + vec3(0.02, 0.0, 0.0) }
+    else { init.pos[i] }
+  };
+  let sep = vec3_array_separate(pos, cols, rows, 0.02);
+  let surf = vec3_array_separate_surface(pos, cols, rows, 0.02);
+  assert "particle separation sees nothing" sep[33].y == 0.0;
+  assert "surface separation pushes up" surf[33].y > 0.001;
+  output sep[33];
+  output surf[33];
+}

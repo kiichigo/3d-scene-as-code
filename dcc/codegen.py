@@ -369,6 +369,7 @@ class Codegen:
             "declare void @rt_array_get_i32(ptr, i32, ptr)",
             # grid self-collision separation (v0.54)
             "declare ptr @rt_vec3_array_separate(ptr, i32, i32, float)",
+            "declare ptr @rt_vec3_array_separate_surface(ptr, i32, i32, float)",
             "declare float @rt_vec3_array_min_separation(ptr, i32, i32, float)",
             # grid self-friction prev corrections (v0.81)
             "declare ptr @rt_vec3_array_self_friction(ptr, ptr, i32, i32, float, float)",
@@ -1971,6 +1972,15 @@ class Codegen:
             # -> corrections vec3[] (v0.54)
             t = fb.fresh("separate")
             fb.emit(f"{t} = call ptr @rt_vec3_array_separate"
+                    f"(ptr {args[0]}, i32 {args[1]}, "
+                    f"i32 {args[2]}, float {args[3]})")
+            return t
+        if name == "vec3_array_separate_surface":
+            # (positions vec3[], cols i32, rows i32, min_dist f32)
+            # -> corrections vec3[] (v0.92)
+            t = fb.fresh("sepsurf")
+            fb.emit(f"{t} = call ptr "
+                    f"@rt_vec3_array_separate_surface"
                     f"(ptr {args[0]}, i32 {args[1]}, "
                     f"i32 {args[2]}, float {args[3]})")
             return t

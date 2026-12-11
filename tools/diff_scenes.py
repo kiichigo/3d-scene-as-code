@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Structural diff between two evaluated scenes (v0.21).
+"""Structural diff between two evaluated scenes (v0.21, rigid-group matching v0.29).
 
 Usage: diff_scenes.py <before.scene> <after.scene>
                       [--eps <eps>] [--time <t>] [--show-unchanged]
@@ -14,6 +14,8 @@ on "(none)"). The report is line-oriented for LLM consumption:
   diff <before> -> <after> eps <eps>
   instances before <n> after <m>
   renamed <old-name> -> <new-name>
+  moved-group <parent> count <n> delta <dx> <dy> <dz> dist <d>
+              [rotation <angle-rad> axis <ax> <ay> <az>]
   moved <name> delta <dx> <dy> <dz> dist <d> maxdiff <x>
   added <name> at <x> <y> <z>
   removed <name> at <x> <y> <z>
@@ -26,13 +28,33 @@ names the author assigned):
   1. Same full name, transforms equal within eps (max abs element
      difference): unchanged. This is matched first, so a part that
      did not move is never paired with a different part.
-  2. Remaining same-name elements are paired greedily by nearest
+  2. Rigid-group matching (v0.29): if a strict majority of the
+     remaining elements under one ancestor path (e.g.
+     "chairs/chair1") are carried onto same-name elements by one
+     common rigid transform (rotation + translation; the
+     candidate is derived from element pairs as
+     after * inverse(before) and must be orthonormal with
+     determinant +1), they are matched as a group and reported
+     as one moved-group line with the centroid displacement and,
+     when present, the rotation angle/axis. This resolves the
+     same-name repetition ambiguity (four chair legs) whenever
+     the compound moved as a rigid unit, which is the common
+     case: the pairing is then forced by the shared transform,
+     not a nearest-neighbour convention. A group needs at least
+     2 elements; parts of the group that changed non-rigidly
+     (taller chair back) stay unmatched here and fall through to
+     rule 3. If two different rigid transforms cover the same
+     maximal number of elements under one path, the group is
+     ambiguous and is not taken. Matching tolerance is
+     max(eps, 1e-6) (f32 print noise floor). Reflection and
+     scale changes are not rigid and never group.
+  3. Remaining same-name elements are paired greedily by nearest
      transform (smallest max-abs element difference, ties broken
      by appearance order) and reported as moved, with the
      translation delta. If two candidates are equally near
      (within eps), the line is marked "ambiguous-match": the
      pairing is a convention, not a recovered identity.
-  3. Leftovers whose name exists on only one side are added /
+  4. Leftovers whose name exists on only one side are added /
      removed -- except that a removed and an added element with
      the same parent path and equal transform (within eps) are
      reported as renamed (material override via instances_rename
@@ -46,6 +68,7 @@ whose asserts fail is often exactly what you want. Geometry and
 splat output lines are not diffed (counted in a note line when
 present); the numeric output remains the source of truth.
 """
+import math
 import os
 import subprocess
 import sys
@@ -95,11 +118,176 @@ def maxdiff(a, b):
     return max(abs(x - y) for x, y in zip(a, b))
 
 
+# --- 4x4 matrix helpers (column-major, m[col*4+row]) ---
+
+IDENTITY = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def mat_mult(a, b):
+    """a * b (b applied first), column-major."""
+    out = [0.0] * 16
+    for col in range(4):
+        for row in range(4):
+            out[col * 4 + row] = sum(
+                a[k * 4 + row] * b[col * 4 + k] for k in range(4))
+    return tuple(out)
+
+
+def mat_inverse(m):
+    """General 4x4 inverse (Gauss-Jordan); None if singular."""
+    rows = [[m[col * 4 + row] for col in range(4)]
+            + [1.0 if i == row else 0.0 for i in range(4)]
+            for row in range(4)]
+    for col in range(4):
+        piv = max(range(col, 4), key=lambda r: abs(rows[r][col]))
+        if abs(rows[piv][col]) < 1e-12:
+            return None
+        rows[col], rows[piv] = rows[piv], rows[col]
+        d = rows[col][col]
+        rows[col] = [x / d for x in rows[col]]
+        for r in range(4):
+            if r != col and rows[r][col] != 0.0:
+                f = rows[r][col]
+                rows[r] = [x - f * y
+                           for x, y in zip(rows[r], rows[col])]
+    return tuple(rows[row][4 + col]
+                 for col in range(4) for row in range(4))
+
+
+def is_rigid(m, tol):
+    """Rotation + translation: orthonormal columns, det +1."""
+    if abs(m[3]) > tol or abs(m[7]) > tol or abs(m[11]) > tol \
+            or abs(m[15] - 1.0) > tol:
+        return False
+    cols = [[m[c * 4 + r] for r in range(3)] for c in range(3)]
+    for i in range(3):
+        for j in range(3):
+            dot = sum(cols[i][r] * cols[j][r] for r in range(3))
+            if abs(dot - (1.0 if i == j else 0.0)) > tol:
+                return False
+    det = sum(cols[0][r] * (cols[1][(r + 1) % 3] * cols[2][(r + 2) % 3]
+                            - cols[1][(r + 2) % 3]
+                            * cols[2][(r + 1) % 3])
+              for r in range(3))
+    return abs(det - 1.0) <= tol
+
+
+def rotation_angle_axis(m):
+    """(angle rad in [0, pi], unit axis) of the rotation part."""
+    tr = m[0] + m[5] + m[10]
+    angle = math.acos(max(-1.0, min(1.0, (tr - 1.0) / 2.0)))
+    if angle < 1e-6:
+        return 0.0, (0.0, 1.0, 0.0)
+    if math.pi - angle < 1e-4:
+        # near pi: axis from the diagonal of R + I
+        diag = [max(0.0, (m[i * 4 + i] + 1.0) / 2.0) for i in range(3)]
+        axis = [math.sqrt(d) for d in diag]
+        # signs from off-diagonal sums
+        if m[1] + m[4] < 0:
+            axis[1] = -axis[1]
+        if m[2] + m[8] < 0:
+            axis[2] = -axis[2]
+        if m[6] + m[9] < 0 and axis[1] * axis[2] > 0:
+            axis[2] = -axis[2]
+    else:
+        s = 2.0 * math.sin(angle)
+        axis = [(m[6] - m[9]) / s, (m[8] - m[2]) / s,
+                (m[1] - m[4]) / s]
+    n = math.sqrt(sum(x * x for x in axis)) or 1.0
+    return angle, tuple(x / n for x in axis)
+
+
+def _prefixes(name):
+    parts = name.split("/")
+    return ["/".join(parts[:i]) for i in range(len(parts))]
+
+
+def _under(name, prefix):
+    return prefix == "" or name.startswith(prefix + "/")
+
+
+def _group_candidates(rem_b, rem_a, tol):
+    """All maximal rigid-group candidates over ancestor paths.
+
+    Returns list of (coverage, depth, prefix, transform, pairs)
+    where pairs are (before_index, after_index) into rem_b/rem_a.
+    A candidate must cover >= 2 elements and a strict majority
+    of the remaining before-elements under its prefix. If two
+    different transforms tie for best coverage under one prefix,
+    that prefix yields no candidate (ambiguous group)."""
+    prefixes = []
+    for name, _ in rem_b:
+        for p in _prefixes(name):
+            if p not in prefixes:
+                prefixes.append(p)
+    inv_cache = {}
+    out = []
+    for prefix in prefixes:
+        lb = [i for i, (n, _) in enumerate(rem_b) if _under(n, prefix)]
+        la = [i for i, (n, _) in enumerate(rem_a) if _under(n, prefix)]
+        if len(lb) < 2 or not la:
+            continue
+        by_name_a = {}
+        for ai in la:
+            by_name_a.setdefault(rem_a[ai][0], []).append(ai)
+        seen = set()
+        cands = []
+        for bi in lb:
+            name_b, mat_b = rem_b[bi]
+            if name_b not in by_name_a:
+                continue
+            if bi not in inv_cache:
+                inv_cache[bi] = mat_inverse(mat_b)
+            inv_b = inv_cache[bi]
+            if inv_b is None:
+                continue
+            for ai in by_name_a[name_b]:
+                g = mat_mult(rem_a[ai][1], inv_b)
+                key = tuple(round(x, 5) for x in g)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if maxdiff(g, IDENTITY) <= tol:
+                    continue
+                if not is_rigid(g, max(tol, 1e-4)):
+                    continue
+                # coverage: greedy same-name multiset matching
+                pool = {n: list(v) for n, v in by_name_a.items()}
+                pairs = []
+                for bj in lb:
+                    name_j, mat_j = rem_b[bj]
+                    moved = mat_mult(g, mat_j)
+                    hit = None
+                    for k, aj in enumerate(pool.get(name_j, [])):
+                        if maxdiff(moved, rem_a[aj][1]) <= tol:
+                            hit = k
+                            break
+                    if hit is not None:
+                        pairs.append((bj, pool[name_j].pop(hit)))
+                if len(pairs) >= 2 and len(pairs) * 2 > len(lb):
+                    cands.append((len(pairs), g, pairs))
+        if not cands:
+            continue
+        best_cov = max(c[0] for c in cands)
+        best = [c for c in cands if c[0] == best_cov]
+        if any(maxdiff(best[0][1], c[1]) > tol for c in best[1:]):
+            continue  # ambiguous group under this prefix
+        depth = 0 if prefix == "" else prefix.count("/") + 1
+        out.append((best_cov, depth, prefix, best[0][1],
+                    best[0][2]))
+    return out
+
+
 def diff_instances(before, after, eps):
     """Classify elements. Returns dict of lists:
     unchanged [(name, mat)], renamed [(old, new, mat)],
+    groups [{parent, pairs [(name, before_mat, after_mat)],
+             transform, delta, angle, axis}],
     moved [(name, before_mat, after_mat, ambiguous)],
-    added [(name, mat)], removed [(name, mat)]."""
+    added [(name, mat)], removed [(name, mat)].
+    Grouped elements are not in moved; summary counts include
+    them in the moved total (see report())."""
     def group(items):
         g = {}
         for name, mat in items:
@@ -108,7 +296,8 @@ def diff_instances(before, after, eps):
 
     gb, ga = group(before), group(after)
     names = list(gb) + [n for n in ga if n not in gb]
-    unchanged, moved, added, removed = [], [], [], []
+    unchanged = []
+    rem_b, rem_a = [], []  # (name, mat) not exact-matched
     for name in names:
         lb = list(gb.get(name, []))
         la = list(ga.get(name, []))
@@ -124,7 +313,41 @@ def diff_instances(before, after, eps):
                 rest_b.append(mb)
             else:
                 unchanged.append((name, la.pop(hit)))
-        # 2. greedy nearest pairing of the remainder -> moved
+        rem_b += [(name, m) for m in rest_b]
+        rem_a += [(name, m) for m in la]
+
+    # 2. rigid-group matching: repeatedly take the candidate
+    # covering the most elements (ties: deeper path first, then
+    # path name, for determinism)
+    groups = []
+    tol = max(eps, 1e-6)
+    while True:
+        cands = _group_candidates(rem_b, rem_a, tol)
+        if not cands:
+            break
+        cands.sort(key=lambda c: (-c[0], -c[1], c[2]))
+        _, _, prefix, g, pairs = cands[0]
+        pair_list = [(rem_b[bi][0], rem_b[bi][1], rem_a[ai][1])
+                     for bi, ai in pairs]
+        delta = tuple(
+            sum(ma[12 + k] - mb[12 + k] for _, mb, ma in pair_list)
+            / len(pair_list) for k in range(3))
+        angle, axis = rotation_angle_axis(g)
+        groups.append({"parent": prefix, "pairs": pair_list,
+                       "transform": g, "delta": delta,
+                       "angle": angle, "axis": axis})
+        used_b = {bi for bi, _ in pairs}
+        used_a = {ai for _, ai in pairs}
+        rem_b = [e for i, e in enumerate(rem_b) if i not in used_b]
+        rem_a = [e for i, e in enumerate(rem_a) if i not in used_a]
+
+    # 3. greedy nearest pairing of the remainder, per name
+    moved, added, removed = [], [], []
+    gb, ga = group(rem_b), group(rem_a)
+    names = list(gb) + [n for n in ga if n not in gb]
+    for name in names:
+        rest_b = list(gb.get(name, []))
+        la = list(ga.get(name, []))
         while rest_b and la:
             best = None  # (cost, bi, ai)
             for bi, mb in enumerate(rest_b):
@@ -133,7 +356,7 @@ def diff_instances(before, after, eps):
                     if best is None or cost < best[0]:
                         best = (cost, bi, ai)
             cost, bi, ai = best
-            # ambiguity: another candidate equally near for either side
+            # ambiguity: another candidate equally near either side
             ambiguous = False
             for aj, ma in enumerate(la):
                 if aj != ai and abs(maxdiff(rest_b[bi], ma) - cost) <= eps:
@@ -145,7 +368,7 @@ def diff_instances(before, after, eps):
         removed += [(name, m) for m in rest_b]
         added += [(name, m) for m in la]
 
-    # 3. rename detection: same parent path, equal transform
+    # 4. rename detection: same parent path, equal transform
     def parent(name):
         return name.rsplit("/", 1)[0] if "/" in name else ""
 
@@ -163,9 +386,9 @@ def diff_instances(before, after, eps):
             rest_added.append((name_a, mat_a))
         else:
             renamed.append((removed_pool.pop(hit)[0], name_a, mat_a))
-    return {"unchanged": unchanged, "renamed": renamed, "moved": moved,
+    return {"unchanged": unchanged, "renamed": renamed,
+            "groups": groups, "moved": moved,
             "added": rest_added, "removed": removed_pool}
-
 
 def fmt(v):
     return f"{v:.9g}"
@@ -189,6 +412,20 @@ def report(before_name, after_name, before, after, other_b, other_a,
                          f"{fmt(mat[13])} {fmt(mat[14])}")
     for old, new, _ in sorted(d["renamed"]):
         lines.append(f"renamed {old} -> {new}")
+    n_grouped = 0
+    for grp in sorted(d["groups"], key=lambda g: g["parent"]):
+        n_grouped += len(grp["pairs"])
+        delta = grp["delta"]
+        dist = sum(x * x for x in delta) ** 0.5
+        line = (f"moved-group {grp['parent'] or '(root)'} "
+                f"count {len(grp['pairs'])} "
+                f"delta {fmt(delta[0])} {fmt(delta[1])} "
+                f"{fmt(delta[2])} dist {fmt(dist)}")
+        if grp["angle"] > 1e-4:
+            ax = grp["axis"]
+            line += (f" rotation {fmt(grp['angle'])} "
+                     f"axis {fmt(ax[0])} {fmt(ax[1])} {fmt(ax[2])}")
+        lines.append(line)
     if by_name:
         agg = {}
         for name, mb, ma, amb in d["moved"]:
@@ -231,11 +468,12 @@ def report(before_name, after_name, before, after, other_b, other_a,
                  f"{fmt(mat[14])}")
                 for name, mat in d[kind])
             lines += [entry[4] for entry in entries]
-    n_diff = len(d["moved"]) + len(d["renamed"]) + len(d["added"]) \
+    n_moved = len(d["moved"]) + n_grouped
+    n_diff = n_moved + len(d["renamed"]) + len(d["added"]) \
         + len(d["removed"])
     lines.append(
         f"summary unchanged {len(d['unchanged'])} "
-        f"moved {len(d['moved'])} renamed {len(d['renamed'])} "
+        f"moved {n_moved} renamed {len(d['renamed'])} "
         f"added {len(d['added'])} removed {len(d['removed'])}")
     lines.append("result " + ("identical" if n_diff == 0 else "different"))
     return lines, n_diff

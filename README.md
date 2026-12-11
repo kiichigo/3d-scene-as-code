@@ -58,7 +58,9 @@ python3 tools/render.py examples/override.scene --azimuth 35 --elevation 28
 python3 dcc.py run examples/chair_circle2.scene --summary
 python3 tools/render.py examples/chair_circle2.scene
 
-# 構造的差分（v0.21）: 由来パス＋形状名をキーに変更前後を比較。
+# 構造的差分（v0.21、剛体グループ対応付け v0.29）: 由来パス＋形状名を
+# キーに変更前後を比較。同じ祖先パス配下の過半数が共通の剛体変換
+# （回転＋平行移動）で写る場合は moved-group 1行にまとまる。
 # 意図した変更だけが出て他が不変か機械的に検証できる（差分あり=終了1）
 python3 tools/diff_scenes.py examples/override_base.scene \
   examples/override.scene
@@ -68,6 +70,11 @@ python3 tools/diff_scenes.py examples/override_base.scene \
 # 成果物との差分。変更が意図した2箇所に限定されることを確認できる
 python3 tools/diff_scenes.py examples/room.scene \
   experiments/exp_c_room_edit.scene --by-name
+# -> moved-group chairs/chair1 count 13 delta 0 0 1 dist 1 ...
+# 回転移動の例（椅子をその場で90度回す）
+python3 tools/diff_scenes.py examples/room.scene \
+  examples/room_chair_rotated.scene
+# -> moved-group chairs/chair1 count 13 ... rotation 1.57079637 axis 0 1 0
 
 # 配置フレームと元パラメータの公開（v0.24）: room() が家具ごとの
 # 配置フレーム（*_frame）と構築パラメータをポート公開するので、

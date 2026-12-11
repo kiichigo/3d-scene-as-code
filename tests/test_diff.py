@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the structural diff tool (v0.21).
+"""Tests for the structural diff tool (v0.21, rigid-group
+matching v0.29).
 
 Unit checks drive diff_instances directly (unchanged / moved /
 renamed / added / removed / ambiguous pairing / exact-match-first
@@ -92,6 +93,68 @@ def unit_checks():
     assert len(d(before, after, 1e-9)["moved"]) == 1
     checks += 1
 
+
+    # rigid-group matching (v0.29): a chair-like set with
+    # duplicate legs moved as one unit groups instead of
+    # ambiguous nearest pairing
+    def chair_parts(dx=0.0, dz=0.0, back_sy=1.0):
+        parts = [("p/chair/leg", mat(x=-0.2 + dx, z=-0.2 + dz)),
+                 ("p/chair/leg", mat(x=0.2 + dx, z=-0.2 + dz)),
+                 ("p/chair/leg", mat(x=-0.2 + dx, z=0.2 + dz)),
+                 ("p/chair/leg", mat(x=0.2 + dx, z=0.2 + dz)),
+                 ("p/chair/seat", mat(x=dx, y=0.45, z=dz)),
+                 ("p/chair/back", mat(x=dx, y=0.7, z=-0.2 + dz))]
+        if back_sy != 1.0:
+            name, m = parts[-1]
+            m = list(m)
+            m[5] = back_sy
+            m[13] = 0.45 + 0.25 * back_sy
+            parts[-1] = (name, tuple(m))
+        return parts
+
+    r = d(chair_parts(), chair_parts(dz=1.0), 1e-6)
+    assert len(r["groups"]) == 1 and not r["moved"], r
+    g = r["groups"][0]
+    assert g["parent"] == "p/chair" and len(g["pairs"]) == 6, g
+    assert abs(g["delta"][2] - 1.0) < 1e-9 and g["angle"] == 0.0, g
+    checks += 1
+
+    # rotation group: quarter turn about Y through the origin
+    rot = (0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+           1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    before = chair_parts()
+    after = [(n, diff_scenes.mat_mult(rot, m)) for n, m in before]
+    r = d(before, after, 1e-6)
+    assert len(r["groups"]) == 1 and not r["moved"], r
+    g = r["groups"][0]
+    assert abs(g["angle"] - 1.5707963267948966) < 1e-9, g
+    assert abs(abs(g["axis"][1]) - 1.0) < 1e-9, g
+    checks += 1
+
+    # partial change inside a moved group: the rigid majority
+    # groups, the resized back falls through to moved
+    r = d(chair_parts(), chair_parts(dz=1.0, back_sy=2.0), 1e-6)
+    assert len(r["groups"]) == 1, r
+    assert len(r["groups"][0]["pairs"]) == 5, r
+    assert [n for n, _, _, _ in r["moved"]] == ["p/chair/back"], r
+    checks += 1
+
+    # ambiguous group is not taken: two posts symmetric about
+    # the origin can reach the after set by +90 or -90 degrees
+    before = [("g/post", mat(x=1)), ("g/post", mat(x=-1))]
+    after = [("g/post", mat(z=1)), ("g/post", mat(z=-1))]
+    r = d(before, after, 1e-6)
+    assert not r["groups"] and len(r["moved"]) == 2, r
+    checks += 1
+
+    # scale change is not rigid: no group, plain moved pairing
+    before = [("g/a", mat(x=0)), ("g/b", mat(x=1)), ("g/c", mat(x=2))]
+    after = [("g/a", mat(x=0, sx=2.0)), ("g/b", mat(x=2, sx=2.0)),
+             ("g/c", mat(x=4, sx=2.0))]
+    r = d(before, after, 1e-6)
+    assert not r["groups"] and len(r["moved"]) == 3, r
+    checks += 1
+
     # unnamed elements key on "(none)" and still diff
     r = d([("(none)", mat())], [("(none)", mat(x=3))], 1e-6)
     assert len(r["moved"]) == 1, r
@@ -139,6 +202,28 @@ def cli_checks():
     assert r.returncode == 1, r.stdout + r.stderr
     assert "moved room/chairs/chair1/back_post count 2" in r.stdout
     assert "unchanged room/floor at" in r.stdout
+    checks += 1
+
+
+    # experiment 2 (v0.29): the chair move is one rigid group
+    # with the true 1.0 m delta; summary counts are unchanged
+    r = cli("examples/room.scene",
+            "experiments/exp_c_room_edit.scene", "--by-name")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "moved-group chairs/chair1 count 13 delta 0 0 " \
+        "0.999999998 dist 0.999999998" in r.stdout, r.stdout
+    assert "chairs/chair1/leg" not in r.stdout, r.stdout
+    assert "summary unchanged 28 moved 40 renamed 0 added 7 " \
+        "removed 0" in r.stdout, r.stdout
+    checks += 1
+
+    # rotation example: quarter turn reported as a group
+    r = cli("examples/room.scene", "examples/room_chair_rotated.scene")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "moved-group chairs/chair1 count 13" in r.stdout, r.stdout
+    assert "rotation 1.57079637 axis 0 1 0" in r.stdout, r.stdout
+    assert "summary unchanged 55 moved 13 renamed 0 added 0 " \
+        "removed 0" in r.stdout, r.stdout
     checks += 1
 
     # eps through the CLI: 1e-7 shift

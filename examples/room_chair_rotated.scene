@@ -1,0 +1,31 @@
+// Room with chair1 rotated 90 degrees in place (v0.29 example
+// for rigid-group diffing). Same override pattern as
+// experiments/exp_c_room_edit.scene: remove chair1 by provenance
+// path, rebuild it from the published parameters, put it back
+// with the published placement frame plus a quarter turn about
+// its own centre.
+//
+//   python3 tools/diff_scenes.py examples/room.scene \
+//     examples/room_chair_rotated.scene
+//   -> moved-group chairs/chair1 count 13, rotation 1.57079637
+//      axis 0 1 0 (delta is the part-origin centroid shift,
+//      small but nonzero: the back parts are not symmetric
+//      about the chair centre). Summary: moved 13.
+import "../lib/room.scene";
+
+scene {
+  let r = room(0.0);
+
+  let chair_c = chair(r.chair_seat_w, r.chair_seat_d,
+                      r.chair_seat_h, r.chair_back_h);
+  let chair1_parts = instances_prefix(
+    r.chair1_frame * mat4_rotation_y(pi / 2.0) * chair_c.parts,
+    "chairs/chair1");
+
+  let parts = instances_without_path(r.parts, "chairs/chair1")
+    + chair1_parts;
+  instance parts;
+
+  assert "part count preserved"
+    instances_count(parts) == instances_count(r.parts);
+}

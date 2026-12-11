@@ -1084,12 +1084,20 @@ python3 dcc.py run examples/room_clash.scene --check-overlap \
 python3 dcc.py run examples/pendulum.scene --time 1.0
 python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 
-# 構造的差分（v0.21）：2シーンを実行し、instance行を完全名
-# （由来パス＋形状名。パス無しは形状名のみ、名前なしは (none)）を
-# キーに比較する。分類は unchanged / moved（平行移動の差分付き）/
+# 構造的差分（v0.21、剛体グループ対応付け v0.29）：2シーンを実行し、
+# instance行を完全名（由来パス＋形状名。パス無しは形状名のみ、
+# 名前なしは (none)）をキーに比較する。分類は unchanged /
+# moved-group（剛体グループ移動）/ moved（平行移動の差分付き）/
 # renamed（同一親パス＋同一トランスフォームの名前違い）/ added /
 # removed。対応付け規則：まず eps 内で一致する同名同士を不変として
+# 対応付け、次に剛体グループ（同じ祖先パス配下の残り要素の過半数が
+# 共通の剛体変換＝回転＋平行移動で同名要素に写る場合。2要素以上、
+# 同点の別変換がある場合は曖昧として取らない）を moved-group として
 # 対応付け、残りは最近傍で対応付けて moved、余りは added/removed。
+# moved-group 行は部品原点の重心移動 delta と、回転があれば
+# rotation（ラジアン）/ axis を出す。グループ内の一部だけが
+# 非剛体に変わった部品はグループに入らず個別に moved になる。
+# summary の moved 件数はグループ内要素を含み、従来形式のまま。
 # 等距離の候補が複数ある対応付けには ambiguous-match と付く
 # （識別子の回復ではなく規約であることの明示）。--by-name で
 # 名前ごとに集計、--show-unchanged で不変要素も列挙、--eps で

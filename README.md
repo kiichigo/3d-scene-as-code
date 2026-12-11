@@ -274,7 +274,8 @@ scene {
   landing_stairs / chair / desk / pendulum / splats /
   double_pendulum / geometry / field / ik / skinning）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
-- `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
+- `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加、
+  他人のシーンの部分修正、カフェ店内の新規制作）
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
 - `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）

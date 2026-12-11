@@ -487,7 +487,21 @@ assert "furniture vs floor: contact only"
 - 「どの椅子が当たっているか」は由来パスで集合を切り分けて
   表現する（`instances_filter_path`、v0.20）。全体を走査して
   候補を挙げるのはCLIの `--check-overlap`（実行・プレビュー節。
-  グループ化は形状名単位）。
+  グループ化は形状名単位で由来パスを見ないため、同一部品内の
+  接合貫入と別部品との衝突を区別できない）。
+- lib 部品の接合部は内部で小さく貫入していることがある
+  （chair の脚・桟の接合で約0.02、bookshelf で約0.01）。
+  シーン全体の `--check-overlap` で干渉0件を主張するには
+  `--overlap-eps 0.03` 程度の許容が要る（実験3で確認）。
+  グループ同士の厳密な無干渉は、由来パスで切り分けた集合同士の
+  `instances_penetration(...) <= 0.0` assert で別に検証すること。
+- 空き空間の検証（入口前・通路・開口が塞がれていないこと）は、
+  出力しないプローブ箱を `instances_one` で作って家具集合との
+  `instances_penetration(probe, furniture) <= 0.0` を assert する
+  定型で書ける（実験3で制作担当が自作した手口）。開口寸法その
+  ものは「穴」を直接測る手段が無いため、開口を作るコンパウンド
+  が寸法をポートで申告し、プローブで塞がれていないことを
+  裏付ける組み合わせになる。
 
 ### splats の作り方（手続き的ガウシアンスプラッティング）
 
@@ -1281,6 +1295,11 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 # レイトレーシング・レンダ（v0.15。透視投影、影付き方向光＋半球環境光＋
 # Blinn-Phong、地面プレーン、適応的2x2スーパーサンプリング。照明・
 # カメラ既定値・サンプリングが固定で決定的（同一シーンは同一バイト）。
+# 既定カメラは azimuth 35度・elevation 24度・fov 40度で、+X/+Z側の
+# 象限からシーン中心を見る（距離は全体が収まるよう自動決定）。
+# 室内シーンでは +X/+Z 側の壁を省くか、--azimuth で視点を回すこと
+# （実験3で確認）。色は形状名パレット＋未知の名前はハッシュ色で、
+# 材質・色を著者が制御する手段は無い（ガラス等の透明材質も無い）。
 # 既定出力 build/<シーン名>_render.png、800x600。
 # --azimuth/--elevation/--distance/--fov/--width/--height/--ss/--time/
 # --no-ground/--no-shadow で調整。instances（箱）とgeometry（メッシュ、

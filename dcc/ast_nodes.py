@@ -151,6 +151,12 @@ class Let(Node):
     names: list = field(default_factory=list)  # 1 name, or destructured ports
     expr: object = None
     destructure: bool = False  # True when written as let (a, b) = ...
+    # Optional type annotation `let cols: i32 = 9;` (v1.33):
+    # a type name or ("array", elem), single-name lets only.
+    # The annotation is the expected type for the right-hand
+    # side, so integer literals type as i32 in a let the same
+    # way they do at an i32 port.
+    annotation: object = None
 
 
 @dataclass

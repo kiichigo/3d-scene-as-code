@@ -42,7 +42,12 @@ Grammar (v0.6):
                    (f32/i32 only) is host metadata and a validation
                    bound for supplied values. Static scenes omit the
                    parameter list entirely
-  stmt       := 'let' IDENT '=' expr ';'
+  stmt       := 'let' IDENT (':' type)? '=' expr ';'
+                -- optional type annotation (v1.33): the expected
+                   type for the right-hand side, so
+                   `let cols: i32 = 9;` binds i32 (an unannotated
+                   let has no expected type and `9` is f32).
+                   Single-name lets only, not destructuring
               | 'require' STRING? expr ';'
                 -- compound precondition (v0.43): silent when it
                    holds; on failure prints one require FAIL line
@@ -55,7 +60,7 @@ Grammar (v0.6):
                    port of that name; positional values come first
                    and fill ports in declaration order (mirror of
                    named arguments)
-  scene_stmt := 'let' IDENT '=' expr ';'
+  scene_stmt := 'let' IDENT (':' type)? '=' expr ';'
               | 'instance' STRING? expr ';'
               | 'instanced' expr 'with' expr ';'
                 (emit an instances value with a prototypes table
@@ -203,6 +208,29 @@ class Parser:
         self.expect_sym(";")
         return A.Import(t.text, kw.line, kw.col)
 
+    def parse_type(self):
+        tt = self.next()
+        if tt.kind != "ident" or tt.text not in TYPES:
+            self.error(
+                f"expected a type (f32, i32, bool, vec3, mat4, frame, "
+                "quat, instances, splats, geometry, field, shape, path, "
+                "prototypes, "
+                "or f32[] / i32[] / "
+                "vec3[] / mat4[] / quat[]), "
+                f"got '{tt.text}'", tt)
+        ty = tt.text
+        if self.peek().kind == "sym" and self.peek().text == "[":
+            self.next()
+            self.expect_sym("]")
+            if ty not in ARRAY_ELEM_TYPES:
+                self.error(
+                    f"array element type must be f32, i32, vec3, "
+                    f"mat4 or quat, "
+                    f"got '{ty}[]' (arrays of {ty} are not "
+                    "supported yet)", tt)
+            ty = ("array", ty)
+        return ty
+
     def parse_ports(self):
         ports = []
         if self.peek().kind == "sym" and self.peek().text == ")":
@@ -210,26 +238,7 @@ class Parser:
         while True:
             name = self.expect_ident("port name")
             self.expect_sym(":")
-            tt = self.next()
-            if tt.kind != "ident" or tt.text not in TYPES:
-                self.error(
-                    f"expected a type (f32, i32, bool, vec3, mat4, frame, "
-                    "instances, splats, geometry, field, shape, path, "
-                    "prototypes, "
-                    "or f32[] / i32[] / "
-                    "vec3[] / mat4[] / quat[]), "
-                    f"got '{tt.text}'", tt)
-            ty = tt.text
-            if self.peek().kind == "sym" and self.peek().text == "[":
-                self.next()
-                self.expect_sym("]")
-                if ty not in ARRAY_ELEM_TYPES:
-                    self.error(
-                        f"array element type must be f32, i32, vec3, "
-                        f"mat4 or quat, "
-                        f"got '{ty}[]' (arrays of {ty} are not "
-                        "supported yet)", tt)
-                ty = ("array", ty)
+            ty = self.parse_type()
             ports.append(A.Port(name.text, ty, name.line, name.col))
             if not self.accept_sym(","):
                 break
@@ -283,14 +292,19 @@ class Parser:
         kw = self.expect_keyword("let")
         destructure = self.accept_sym("(")
         names = [self.expect_ident("variable name").text]
+        annotation = None
         if destructure:
             while self.accept_sym(","):
                 names.append(self.expect_ident("variable name").text)
             self.expect_sym(")")
+        elif self.accept_sym(":"):
+            # Type annotation (v1.33): `let cols: i32 = 9;`
+            annotation = self.parse_type()
         self.expect_sym("=")
         expr = self.parse_expr()
         self.expect_sym(";")
-        return A.Let(kw.line, kw.col, None, names, expr, destructure)
+        return A.Let(kw.line, kw.col, None, names, expr, destructure,
+                     annotation)
 
     def parse_return(self):
         kw = self.expect_keyword("return")

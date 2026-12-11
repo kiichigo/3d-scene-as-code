@@ -1,0 +1,41 @@
+// Typed let (v1.33) + lib/outdoor interval boxes.
+// `let cols: i32 = 9;` binds i32 (unannotated would be f32),
+// so the count can drive range and the % cycle by name.
+import "../../lib/outdoor.scene";
+
+scene {
+  let cols: i32 = 9;
+  let rows: i32 = 3;
+  let total: i32 = cols * rows;
+  output total;
+  output cols % 4;
+  let xs: f32[] = [1, 2.5];
+  output xs[0] + xs[1];
+  // Rebinding with a matching annotation keeps the type.
+  let n: i32 = 2;
+  let n: i32 = n + 3;
+  output n;
+
+  // Interval box: x 6..13, y 0..2, z -12.5..-6.
+  let b = box_interval("block", 6.0, 13.0, 0.0, 2.0,
+                       -12.5, -6.0, vec3(0.5, 0.4, 0.3), 0.9).parts;
+  output instances_bounds_min(b);
+  output instances_bounds_max(b);
+  output instances_count(b);
+  output instances_unmaterialed_count(b);
+
+  let e = box_interval_emissive("sign", 0.0, 1.0, 0.0, 0.5,
+                                0.0, 0.1, vec3(0.2, 0.2, 0.2),
+                                vec3(1.5, 1.0, 0.5)).parts;
+  output instances_emissive_count(e);
+
+  // Outdoor furniture smoke: bench grounded dimensions,
+  // flower bed seating assert data.
+  let bench_parts = bench().parts;
+  output instances_bounds_min(bench_parts).y;
+  output instances_bounds_max(bench_parts).y;
+  let bed = flower_bed(5.0, 2.4, 1.0);
+  assert "flowers seated" bed.seated;
+  output instances_count(bed.parts);
+  output geometry_face_count(bed.mesh) > 0.0;
+}

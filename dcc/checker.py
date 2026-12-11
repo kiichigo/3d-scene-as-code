@@ -1093,7 +1093,33 @@ class Checker:
             # against the type the name already stands for, so
             # `let i = 2;` after an i32 binding stays i32.
             expected = env[stmt.names[0]]
+        if stmt.annotation is not None:
+            # Type annotation (v1.33): `let cols: i32 = 9;`
+            # Experiment 13's friction was that an unannotated
+            # let has no expected type, so `let cols = 9;`
+            # bound f32 and the count could not be named for
+            # later i32 use (% cycles, range). The annotation
+            # supplies the expected type exactly as a port
+            # does; it must agree with a rebinding's existing
+            # type, and the right-hand side must actually have
+            # the annotated type (no implicit conversion --
+            # `let n: i32 = 1.5;` is an error, write i32(1.5)).
+            if expected is not None and expected != stmt.annotation:
+                raise CompileError(
+                    f"annotation on rebinding '{stmt.names[0]}' says "
+                    f"{type_name(stmt.annotation)} but the name already "
+                    f"stands for {type_name(expected)}; a sequential "
+                    "rebinding must keep the same type",
+                    stmt.line, stmt.col)
+            expected = stmt.annotation
         ty = self._check_expr(stmt.expr, env, expected=expected)
+        if stmt.annotation is not None and ty != stmt.annotation:
+            hint = _mix_hint(ty, stmt.annotation)
+            raise CompileError(
+                f"let '{stmt.names[0]}' is annotated "
+                f"{type_name(stmt.annotation)} but the value is "
+                f"{type_name(ty)}{hint}",
+                stmt.expr.line, stmt.expr.col)
         if not stmt.destructure:
             name = stmt.names[0]
             self._bind_name(stmt, env, locals_, name, ty)

@@ -23,7 +23,9 @@
   i32 で書ける。整数形式リテラル（`4`）は文脈で型が決まる：
   i32 が期待される位置（i32 ポートの引数・return、i32 との演算、
   配列の添字、range の回数、if の枝、配列要素）では i32、
-  それ以外（let 束縛など）では従来通り f32。`4.0` は常に f32。
+  それ以外（注釈なし let 束縛など）では従来通り f32。
+  個数に名前を付けたいときは型注釈付き let（v1.33）
+  `let cols: i32 = 9;` で期待型を与える。`4.0` は常に f32。
   i32 と f32 の暗黙変換は無く、`i32(x)` / `f32(x)` で明示変換する。
 
 ## 構文
@@ -47,7 +49,8 @@ scene_param  := IDENT ':' 'f32'
               // 型付きホスト入力（v0.64、下記「シーン引数」）。
               // リテラル既定値は必須、範囲は f32/i32 のみ任意。
               // 静的シーンはパラメータ列ごと省略
-stmt       := 'let' IDENT '=' expr ';'
+stmt       := 'let' IDENT (':' type)? '=' expr ';'
+                // 型注釈付き let（v1.33、下記）。単名のみ
               | 'let' '(' IDENT (',' IDENT)* ')' '=' expr ';'   // 分解束縛
               | 'require' STRING? expr ';'   // 前提条件（v0.43、下記）
               | 'return' expr ';'
@@ -118,6 +121,16 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   指す。別の値には別名を付けること）。右辺のリテラルは名前が
   既に指す型で型付けされる（i32 の名前への `let i = 4;` は
   i32 のまま）。分割束縛 `let (a, b) = ...;` の名前も同じ規則。
+- **型注釈付き let（v1.33）**：`let cols: i32 = 9;` のように
+  名前に型を注釈できる。注釈は右辺の期待型になり、ポートと
+  同じ文脈型付けが働く（整数リテラルは i32、配列要素も同様）。
+  注釈なし let には期待型が無いので `let cols = 9;` は f32 に
+  なり、個数を名前で range や `%` に渡せなかった（実験13の
+  摩擦）。暗黙変換はしない：`let n: i32 = 1.5;` はエラー
+  （`i32(1.5)` と明示する）。再束縛への注釈は既存の型と
+  一致必須。分割束縛には注釈を付けられない（ポート型が
+  既に決めている）。注釈は必須ではない——型が右辺から
+  読める通常の let は従来通り注釈なしで書く。
 - **if の枝は式のみ**：`if c { expr } else { expr }` の枝の中に
   `let` は書けない（block_body を持つのは collect / fold と
   裸ブロック `{ let x = ...; expr }` だけ）。枝で中間値が要る
@@ -3786,6 +3799,55 @@ compound camera_project_bounds(azimuth: f32, elevation: f32,
     // AABB 8頂点の投影範囲（対象グループの
     // instances_bounds_min/max 等を渡す）。シルエットでなく
     // 箱の画面フットプリントなので margin は保守的
+
+// lib/outdoor.scene — 屋外制作の定型（v1.33）。
+// 実験13（街角）の作者が自作した約450行を抽出したもの。
+// 区間記述の箱：街区配置は「x 6..13, z -12.5..-6」という
+// 区間が自然で、中心＋寸法の手計算が配置ミスの温床だった。
+// 区間の順序は require で守る（逆順は鏡像でなくエラー）
+compound box_interval(name: shape, x0: f32, x1: f32,
+                      y0: f32, y1: f32, z0: f32, z1: f32,
+                      color: vec3, rough: f32)
+    -> (parts: instances)
+compound box_interval_opacity(name: shape, x0: f32, x1: f32,
+                              y0: f32, y1: f32, z0: f32, z1: f32,
+                              color: vec3, opacity: f32,
+                              rough: f32) -> (parts: instances)
+compound box_interval_emissive(name: shape, x0: f32, x1: f32,
+                               y0: f32, y1: f32, z0: f32, z1: f32,
+                               color: vec3, emissive: vec3)
+    -> (parts: instances)
+compound box_center(name: shape, c: vec3, s: vec3,
+                    color: vec3, rough: f32) -> (parts: instances)
+    // 中心＋寸法で述べる部品用（縁石・板材等）
+compound ellipsoid_painted(c: vec3, r: vec3, color: vec3,
+                           rough: f32) -> (parts: geometry)
+compound cylinder_y_painted(c: vec3, radius: f32, h: f32,
+                            color: vec3, rough: f32)
+    -> (parts: geometry)
+compound rounded_box_painted(c: vec3, s: vec3, radius: f32,
+                             color: vec3, rough: f32)
+    -> (parts: geometry)
+// 街路の家具・植栽。原点は底面中心・底 y=0（特記除く）、
+// 全要素明示材質。混在部品は (parts, mesh) の対で返り、
+// 配置側で両方に translate＋prefix を書く（混在を束ねる
+// 型は無い。DESIGN v1.33 の判断）。色は実験13の固定
+// パレットで、塗り替えは形状名が取っ手
+compound street_tree(seed: f32) -> (parts: instances, mesh: geometry)
+compound hedge(w: f32, d: f32) -> (parts: instances, mesh: geometry)
+compound flower_bed(w: f32, d: f32, seed: f32)
+    -> (parts: instances, mesh: geometry, seated: bool)
+    // 花はレイキャストで表面に着座（v1.24）。seated を
+    // assert すれば浮きが捕まる
+compound street_lamp(dx: f32, dz: f32) -> (mesh: geometry)
+    // 発光バルブ付き。腕は (dx, dz) 方向へ伸びる
+compound bench() -> (parts: instances)          // -Z 向き
+compound vending_machine() -> (parts: instances) // 正面 +Z、発光表示
+compound bicycle() -> (mesh: geometry)  // X 沿い、車輪接地 y=0
+compound stop_sign() -> (mesh: geometry)       // +Z 向き
+compound hydrant() -> (mesh: geometry)
+compound trash_bin() -> (mesh: geometry)
+compound manhole(cx: f32, cz: f32, top_y: f32) -> (mesh: geometry)
 
 ## 最小の実例
 

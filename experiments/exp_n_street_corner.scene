@@ -1,10 +1,12 @@
 // Experiment 13 (exp_n): a street corner, written from SPEC.md
-// and lib/*.scene only.
+// and lib/*.scene only. Rewritten in v1.33 onto lib/outdoor
+// (interval boxes + street furniture extracted from this
+// scene); numeric output is unchanged.
 //
 // Layout (metres, Y-up, intersection centre at the origin):
 //   - EW road along X and NS road along Z, each 6 m wide,
 //     asphalt top y = 0.02. The NS road is two slabs so the
-//     crossing itself is one slab, not two overlapping ones.
+//     crossing itself is one box_interval, not two overlapping ones.
 //   - Four sidewalk quadrants, top y = 0.17, with an L-shaped
 //     curb strip (top y = 0.20) along both road edges: the
 //     0.15 m step from asphalt to sidewalk reads at a glance.
@@ -22,82 +24,16 @@
 
 import "../lib/ground.scene";
 import "../lib/parts.scene";
+import "../lib/outdoor.scene";
 import "../lib/raycast.scene";
 import "../lib/camera.scene";
-
-// ---------- small authoring helpers ----------
-
-// Axis-aligned box specified by its min/max corners. Most of a
-// street layout is naturally stated as intervals ("x from 6 to
-// 13, z from -12.5 to -6"), and centre/size arithmetic by hand
-// is where placement errors breed, so the conversion lives here.
-compound slab_o(name: shape,
-                x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32,
-                color: vec3, opacity: f32, rough: f32)
-    -> (parts: instances) {
-  require "x0 < x1" x0 < x1;
-  require "y0 < y1" y0 < y1;
-  require "z0 < z1" z0 < z1;
-  return instances_one_material(name,
-    mat4_translation(vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5,
-                          (z0 + z1) * 0.5))
-      * mat4_scale(vec3(x1 - x0, y1 - y0, z1 - z0)),
-    color, opacity, rough);
-}
-
-compound slab(name: shape,
-              x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32,
-              color: vec3, rough: f32) -> (parts: instances) {
-  return slab_o(name, x0, x1, y0, y1, z0, z1, color, 1.0, rough).parts;
-}
-
-// Emissive box (sign letters, lit interior, skyline windows).
-compound slab_e(name: shape,
-                x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32,
-                color: vec3, emissive: vec3) -> (parts: instances) {
-  return instances_one_material(name,
-    mat4_translation(vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5,
-                          (z0 + z1) * 0.5))
-      * mat4_scale(vec3(x1 - x0, y1 - y0, z1 - z0)),
-    color, 1.0, 0.6, emissive);
-}
-
-// Centre/size box, for parts stated that way (curbs, slats).
-compound boxc(name: shape, c: vec3, s: vec3,
-              color: vec3, rough: f32) -> (parts: instances) {
-  return instances_one_material(name,
-    mat4_translation(c) * mat4_scale(s), color, 1.0, rough);
-}
-
-// Geometry helpers: ellipsoid, vertical cylinder, rounded box.
-compound gsphere(c: vec3, r: vec3, color: vec3, rough: f32)
-    -> (parts: geometry) {
-  return geometry_material(
-    mat4_translation(c) * mat4_scale(r)
-      * geometry_sphere(1.0, 12.0, 9.0),
-    color, 1.0, rough);
-}
-
-compound gcyl(c: vec3, radius: f32, h: f32,
-              color: vec3, rough: f32) -> (parts: geometry) {
-  return geometry_material(
-    mat4_translation(c) * geometry_cylinder(radius, h, 14.0),
-    color, 1.0, rough);
-}
-
-compound ground_box(c: vec3, s: vec3, radius: f32,
-                    color: vec3, rough: f32) -> (parts: geometry) {
-  return geometry_material(
-    mat4_translation(c) * geometry_rounded_box(s, radius, 2.0),
-    color, 1.0, rough);
-}
 
 // ---------- roads, sidewalks, markings ----------
 
 compound roads() -> (parts: instances) {
   let asphalt = vec3(0.028, 0.028, 0.032);
   // ground_patch is specified by its top surface (lib/ground):
-  // asphalt top y = 0.02, slab extends 0.10 below.
+  // asphalt top y = 0.02, box_interval extends 0.10 below.
   let ew = ground_patch("asphalt_ew", 0.0, 0.0, 28.0, 6.0, 0.10, 0.02);
   let ns_n = ground_patch("asphalt_ns", 0.0, -8.5, 6.0, 11.0, 0.10, 0.02);
   let ns_s = ground_patch("asphalt_ns", 0.0, 8.5, 6.0, 11.0, 0.10, 0.02);
@@ -106,16 +42,16 @@ compound roads() -> (parts: instances) {
 }
 
 // One sidewalk quadrant. sx/sz are the quadrant signs; the main
-// slab is inset by the 0.30 m curb strip on both road edges, so
-// curb and slab touch but never overlap.
+// box_interval is inset by the 0.30 m curb strip on both road edges, so
+// curb and box_interval touch but never overlap.
 compound sidewalk_quadrant(sx: f32, sz: f32) -> (parts: instances) {
   let pave = vec3(0.30, 0.29, 0.27);
   let curb_c = vec3(0.42, 0.41, 0.39);
   let main = ground_patch("sidewalk_slab", sx * 8.65, sz * 8.65,
                           10.7, 10.7, 0.17, 0.17);
-  let curb_x = boxc("curb", vec3(sx * 3.15, 0.10, sz * 8.5),
+  let curb_x = box_center("curb", vec3(sx * 3.15, 0.10, sz * 8.5),
                     vec3(0.30, 0.20, 11.0), curb_c, 0.9).parts;
-  let curb_z = boxc("curb", vec3(sx * 8.65, 0.10, sz * 3.15),
+  let curb_z = box_center("curb", vec3(sx * 8.65, 0.10, sz * 3.15),
                     vec3(10.7, 0.20, 0.30), curb_c, 0.9).parts;
   return instances_material(main.parts, pave, 1.0, 0.95)
     + curb_x + curb_z;
@@ -134,7 +70,7 @@ compound markings() -> (parts: instances) {
     let sx = if s == 0 { 1.0 } else { -1.0 };
     collect i in range(6) {
       let z0 = -2.7 + f32(i) * 0.92;
-      slab("crosswalk_stripe",
+      box_interval("crosswalk_stripe",
            min(sx * 3.9, sx * 6.3), max(sx * 3.9, sx * 6.3),
            0.02, 0.04, z0, z0 + 0.46, white, 0.85).parts
     }
@@ -143,23 +79,23 @@ compound markings() -> (parts: instances) {
     let sz = if s == 0 { 1.0 } else { -1.0 };
     collect i in range(6) {
       let x0 = -2.7 + f32(i) * 0.92;
-      slab("crosswalk_stripe", x0, x0 + 0.46, 0.02, 0.04,
+      box_interval("crosswalk_stripe", x0, x0 + 0.46, 0.02, 0.04,
            min(sz * 3.9, sz * 6.3), max(sz * 3.9, sz * 6.3),
            white, 0.85).parts
     }
   };
   // Stop lines just before each zebra, on the approach lane.
   let stops =
-    slab("stop_line", 6.7, 7.1, 0.02, 0.04, 0.25, 2.72, white, 0.85).parts
-    + slab("stop_line", -7.1, -6.7, 0.02, 0.04, -2.72, -0.25, white, 0.85).parts
-    + slab("stop_line", -2.72, -0.25, 0.02, 0.04, -7.1, -6.7, white, 0.85).parts
-    + slab("stop_line", 0.25, 2.72, 0.02, 0.04, 6.7, 7.1, white, 0.85).parts;
+    box_interval("stop_line", 6.7, 7.1, 0.02, 0.04, 0.25, 2.72, white, 0.85).parts
+    + box_interval("stop_line", -7.1, -6.7, 0.02, 0.04, -2.72, -0.25, white, 0.85).parts
+    + box_interval("stop_line", -2.72, -0.25, 0.02, 0.04, -7.1, -6.7, white, 0.85).parts
+    + box_interval("stop_line", 0.25, 2.72, 0.02, 0.04, 6.7, 7.1, white, 0.85).parts;
   // Centre dashes beyond the zebras.
   let dashes_ew = collect s in range(2) {
     let sx = if s == 0 { 1.0 } else { -1.0 };
     collect i in range(3) {
       let c = sx * (8.6 + f32(i) * 2.2);
-      slab("lane_dash", c - 0.75, c + 0.75, 0.02, 0.04,
+      box_interval("lane_dash", c - 0.75, c + 0.75, 0.02, 0.04,
            -0.09, 0.09, white, 0.85).parts
     }
   };
@@ -167,7 +103,7 @@ compound markings() -> (parts: instances) {
     let sz = if s == 0 { 1.0 } else { -1.0 };
     collect i in range(3) {
       let c = sz * (8.6 + f32(i) * 2.2);
-      slab("lane_dash", -0.09, 0.09, 0.02, 0.04,
+      box_interval("lane_dash", -0.09, 0.09, 0.02, 0.04,
            c - 0.75, c + 0.75, white, 0.85).parts
     }
   };
@@ -176,12 +112,12 @@ compound markings() -> (parts: instances) {
     let sx = if s == 0 { 1.0 } else { -1.0 };
     collect t in range(2) {
       let sz = if t == 0 { 1.0 } else { -1.0 };
-      slab("edge_line",
+      box_interval("edge_line",
            min(sx * 6.6, sx * 13.9), max(sx * 6.6, sx * 13.9),
            0.02, 0.04,
            min(sz * 2.72, sz * 2.88), max(sz * 2.72, sz * 2.88),
            white, 0.85).parts
-      + slab("edge_line",
+      + box_interval("edge_line",
              min(sx * 2.72, sx * 2.88), max(sx * 2.72, sx * 2.88),
              0.02, 0.04,
              min(sz * 6.6, sz * 13.9), max(sz * 6.6, sz * 13.9),
@@ -194,22 +130,22 @@ compound markings() -> (parts: instances) {
 // ---------- buildings ----------
 
 // Window unit on a +Z-facing wall whose face plane is z = zf:
-// frame slab proud of the wall, glass in front of the frame,
+// frame box_interval proud of the wall, glass in front of the frame,
 // mullion cross in front of the glass. Layers only touch.
 compound window_z(cx: f32, cy: f32, zf: f32, w: f32, h: f32)
     -> (parts: instances) {
   let frame_c = vec3(0.10, 0.10, 0.11);
   let glass_c = vec3(0.30, 0.48, 0.58);
-  return slab("window_frame", cx - w * 0.5, cx + w * 0.5,
+  return box_interval("window_frame", cx - w * 0.5, cx + w * 0.5,
               cy - h * 0.5, cy + h * 0.5, zf, zf + 0.06,
               frame_c, 0.6).parts
-    + slab_o("window_pane", cx - w * 0.5 + 0.07, cx + w * 0.5 - 0.07,
+    + box_interval_opacity("window_pane", cx - w * 0.5 + 0.07, cx + w * 0.5 - 0.07,
              cy - h * 0.5 + 0.07, cy + h * 0.5 - 0.07,
              zf + 0.06, zf + 0.09, glass_c, 0.55, 0.08).parts
-    + slab("window_mullion", cx - 0.025, cx + 0.025,
+    + box_interval("window_mullion", cx - 0.025, cx + 0.025,
            cy - h * 0.5 + 0.07, cy + h * 0.5 - 0.07,
            zf + 0.09, zf + 0.11, frame_c, 0.6).parts
-    + slab("window_mullion", cx - w * 0.5 + 0.07, cx + w * 0.5 - 0.07,
+    + box_interval("window_mullion", cx - w * 0.5 + 0.07, cx + w * 0.5 - 0.07,
            cy - 0.025, cy + 0.025, zf + 0.09, zf + 0.11,
            frame_c, 0.6).parts;
 }
@@ -219,14 +155,14 @@ compound window_x(cz: f32, cy: f32, xf: f32, w: f32, h: f32)
     -> (parts: instances) {
   let frame_c = vec3(0.10, 0.10, 0.11);
   let glass_c = vec3(0.30, 0.48, 0.58);
-  return slab("window_frame", xf, xf + 0.06,
+  return box_interval("window_frame", xf, xf + 0.06,
               cy - h * 0.5, cy + h * 0.5, cz - w * 0.5, cz + w * 0.5,
               frame_c, 0.6).parts
-    + slab_o("window_pane", xf + 0.06, xf + 0.09,
+    + box_interval_opacity("window_pane", xf + 0.06, xf + 0.09,
              cy - h * 0.5 + 0.07, cy + h * 0.5 - 0.07,
              cz - w * 0.5 + 0.07, cz + w * 0.5 - 0.07,
              glass_c, 0.55, 0.08).parts
-    + slab("window_mullion", xf + 0.09, xf + 0.11,
+    + box_interval("window_mullion", xf + 0.09, xf + 0.11,
            cy - h * 0.5 + 0.07, cy + h * 0.5 - 0.07,
            cz - 0.025, cz + 0.025, frame_c, 0.6).parts;
 }
@@ -239,44 +175,44 @@ compound window_x(cz: f32, cy: f32, xf: f32, w: f32, h: f32)
 compound cafe() -> (parts: instances) {
   let wall = vec3(0.62, 0.50, 0.35);
   let trim = vec3(0.16, 0.12, 0.09);
-  let body = slab("cafe_wall", 6.0, 13.0, 0.17, 6.37, -12.5, -6.0,
+  let body = box_interval("cafe_wall", 6.0, 13.0, 0.17, 6.37, -12.5, -6.0,
                   wall, 0.9).parts;
   // Floor band and roof parapet + rooftop unit.
-  let band = slab("cafe_band", 5.96, 13.04, 3.30, 3.52, -6.04, -5.96,
+  let band = box_interval("cafe_band", 5.96, 13.04, 3.30, 3.52, -6.04, -5.96,
                   trim, 0.8).parts;
   let parapet =
-    slab("cafe_parapet", 6.0, 13.0, 6.37, 6.77, -6.25, -6.0, wall, 0.9).parts
-    + slab("cafe_parapet", 6.0, 13.0, 6.37, 6.77, -12.5, -12.25, wall, 0.9).parts
-    + slab("cafe_parapet", 6.0, 6.25, 6.37, 6.77, -12.25, -6.25, wall, 0.9).parts
-    + slab("cafe_parapet", 12.75, 13.0, 6.37, 6.77, -12.25, -6.25, wall, 0.9).parts
-    + slab("roof_unit", 8.0, 9.6, 6.37, 7.17, -11.0, -9.8,
+    box_interval("cafe_parapet", 6.0, 13.0, 6.37, 6.77, -6.25, -6.0, wall, 0.9).parts
+    + box_interval("cafe_parapet", 6.0, 13.0, 6.37, 6.77, -12.5, -12.25, wall, 0.9).parts
+    + box_interval("cafe_parapet", 6.0, 6.25, 6.37, 6.77, -12.25, -6.25, wall, 0.9).parts
+    + box_interval("cafe_parapet", 12.75, 13.0, 6.37, 6.77, -12.25, -6.25, wall, 0.9).parts
+    + box_interval("roof_unit", 8.0, 9.6, 6.37, 7.17, -11.0, -9.8,
            vec3(0.35, 0.36, 0.38), 0.7).parts;
   // Storefront: lit interior panel, glass, mullions, door.
-  let interior = slab_e("cafe_interior", 6.5, 12.5, 0.37, 2.97,
+  let interior = box_interval_emissive("cafe_interior", 6.5, 12.5, 0.37, 2.97,
                         -6.0, -5.97, vec3(0.16, 0.09, 0.04),
                         vec3(0.55, 0.28, 0.10)).parts;
   // Counter and table silhouettes between interior and glass,
   // so the storefront reads as a room, not a shutter.
   let silhouettes =
-    slab("cafe_counter", 9.2, 12.2, 0.37, 1.42, -5.97, -5.94,
+    box_interval("cafe_counter", 9.2, 12.2, 0.37, 1.42, -5.97, -5.94,
          vec3(0.10, 0.06, 0.04), 0.8).parts
-    + slab("cafe_table", 6.9, 7.7, 0.37, 1.12, -5.97, -5.94,
+    + box_interval("cafe_table", 6.9, 7.7, 0.37, 1.12, -5.97, -5.94,
            vec3(0.10, 0.06, 0.04), 0.8).parts
-    + slab("cafe_table", 8.2, 8.9, 0.37, 1.12, -5.97, -5.94,
+    + box_interval("cafe_table", 8.2, 8.9, 0.37, 1.12, -5.97, -5.94,
            vec3(0.10, 0.06, 0.04), 0.8).parts;
-  let store_glass = slab_o("storefront_glass", 6.5, 12.5, 0.37, 2.97,
+  let store_glass = box_interval_opacity("storefront_glass", 6.5, 12.5, 0.37, 2.97,
                            -5.94, -5.91, vec3(0.40, 0.55, 0.62),
                            0.25, 0.06).parts;
   let mullions = collect i in range(7) {
     let x = 6.5 + f32(i) * 1.0;
-    slab("storefront_mullion", x - 0.04, x + 0.04, 0.37, 2.97,
+    box_interval("storefront_mullion", x - 0.04, x + 0.04, 0.37, 2.97,
          -5.91, -5.87, trim, 0.6).parts
   };
-  let door = slab("door", 7.1, 8.1, 0.17, 2.57, -5.88, -5.84,
+  let door = box_interval("door", 7.1, 8.1, 0.17, 2.57, -5.88, -5.84,
                   vec3(0.13, 0.09, 0.06), 0.5).parts
-    + slab("door_handle", 7.92, 7.98, 1.05, 1.45, -5.84, -5.80,
+    + box_interval("door_handle", 7.92, 7.98, 1.05, 1.45, -5.84, -5.80,
            vec3(0.55, 0.42, 0.18), 0.3).parts
-    + slab("door_step", 6.9, 8.3, 0.17, 0.24, -5.84, -5.44,
+    + box_interval("door_step", 6.9, 8.3, 0.17, 0.24, -5.84, -5.44,
            vec3(0.42, 0.41, 0.39), 0.9).parts;
   // Striped awning: sloped boxes, alternating colours, tilted
   // down toward the street. Rotation about X by +0.42 rad tips
@@ -292,11 +228,11 @@ compound cafe() -> (parts: instances) {
       c, 1.0, 0.85)
   };
   // Sign board above the awning with emissive letter bars.
-  let sign = slab("sign_board", 7.0, 12.0, 3.62, 4.22, -6.0, -5.86,
+  let sign = box_interval("sign_board", 7.0, 12.0, 3.62, 4.22, -6.0, -5.86,
                   vec3(0.08, 0.07, 0.07), 0.6).parts
     + collect i in range(5) {
         let x = 7.6 + f32(i) * 0.85;
-        slab_e("sign_letter", x, x + 0.45, 3.78, 4.06, -5.86, -5.82,
+        box_interval_emissive("sign_letter", x, x + 0.45, 3.78, 4.06, -5.86, -5.82,
                vec3(0.30, 0.20, 0.08), vec3(1.6, 0.95, 0.35)).parts
       };
   let windows = collect i in range(4) {
@@ -306,9 +242,9 @@ compound cafe() -> (parts: instances) {
   // stated as flat panes on x = 6, facing -X.
   let side_windows = collect i in range(2) {
     let z = -8.0 - f32(i) * 2.6;
-    slab("window_frame", 5.94, 6.0, 4.62, 6.08, z - 0.58, z + 0.58,
+    box_interval("window_frame", 5.94, 6.0, 4.62, 6.08, z - 0.58, z + 0.58,
          vec3(0.10, 0.10, 0.11), 0.6).parts
-    + slab_o("window_pane", 5.91, 5.94, 4.69, 6.01,
+    + box_interval_opacity("window_pane", 5.91, 5.94, 4.69, 6.01,
              z - 0.51, z + 0.51, vec3(0.30, 0.48, 0.58),
              0.55, 0.08).parts
   };
@@ -324,21 +260,21 @@ compound cafe() -> (parts: instances) {
 compound office() -> (parts: instances) {
   let wall = vec3(0.30, 0.13, 0.085);
   let trim = vec3(0.48, 0.44, 0.40);
-  let body = slab("office_wall", -13.0, -6.0, 0.17, 12.77, -13.0, -6.5,
+  let body = box_interval("office_wall", -13.0, -6.0, 0.17, 12.77, -13.0, -6.5,
                   wall, 0.92).parts;
   let bands = collect i in range(3) {
     let y = 3.32 + f32(i) * 3.15;
-    slab("office_band", -13.04, -5.96, y, y + 0.18, -6.54, -6.46,
+    box_interval("office_band", -13.04, -5.96, y, y + 0.18, -6.54, -6.46,
          trim, 0.85).parts
-    + slab("office_band", -6.04, -5.96, y, y + 0.18, -13.0, -6.5,
+    + box_interval("office_band", -6.04, -5.96, y, y + 0.18, -13.0, -6.5,
            trim, 0.85).parts
   };
   let parapet =
-    slab("office_parapet", -13.0, -6.0, 12.77, 13.17, -6.75, -6.5, wall, 0.92).parts
-    + slab("office_parapet", -13.0, -6.0, 12.77, 13.17, -13.0, -12.75, wall, 0.92).parts
-    + slab("office_parapet", -13.0, -12.75, 12.77, 13.17, -12.75, -6.75, wall, 0.92).parts
-    + slab("office_parapet", -6.25, -6.0, 12.77, 13.17, -12.75, -6.75, wall, 0.92).parts
-    + slab("roof_unit", -11.5, -9.5, 12.77, 13.77, -11.5, -10.0,
+    box_interval("office_parapet", -13.0, -6.0, 12.77, 13.17, -6.75, -6.5, wall, 0.92).parts
+    + box_interval("office_parapet", -13.0, -6.0, 12.77, 13.17, -13.0, -12.75, wall, 0.92).parts
+    + box_interval("office_parapet", -13.0, -12.75, 12.77, 13.17, -12.75, -6.75, wall, 0.92).parts
+    + box_interval("office_parapet", -6.25, -6.0, 12.77, 13.17, -12.75, -6.75, wall, 0.92).parts
+    + box_interval("roof_unit", -11.5, -9.5, 12.77, 13.77, -11.5, -10.0,
            vec3(0.35, 0.36, 0.38), 0.7).parts;
   let front_windows = collect r in range(4) {
     collect c in range(4) {
@@ -357,22 +293,22 @@ compound office() -> (parts: instances) {
     }
   };
   let entrance =
-    slab("door", -10.3, -8.7, 0.17, 2.77, -6.5, -6.42,
+    box_interval("door", -10.3, -8.7, 0.17, 2.77, -6.5, -6.42,
          vec3(0.10, 0.16, 0.20), 0.25).parts
-    + slab("door_mullion", -9.54, -9.46, 0.17, 2.77, -6.42, -6.38,
+    + box_interval("door_mullion", -9.54, -9.46, 0.17, 2.77, -6.42, -6.38,
            trim, 0.5).parts
-    + slab("entrance_canopy", -10.9, -8.1, 3.02, 3.16, -6.5, -5.3,
+    + box_interval("entrance_canopy", -10.9, -8.1, 3.02, 3.16, -6.5, -5.3,
            vec3(0.12, 0.12, 0.13), 0.6).parts
-    + slab("canopy_column", -10.75, -10.59, 0.17, 3.02, -5.55, -5.39,
+    + box_interval("canopy_column", -10.75, -10.59, 0.17, 3.02, -5.55, -5.39,
            vec3(0.12, 0.12, 0.13), 0.6).parts
-    + slab("canopy_column", -8.41, -8.25, 0.17, 3.02, -5.55, -5.39,
+    + box_interval("canopy_column", -8.41, -8.25, 0.17, 3.02, -5.55, -5.39,
            vec3(0.12, 0.12, 0.13), 0.6).parts;
   // Vertical sign at the south-east corner, emissive bars.
-  let vsign = slab("sign_board", -6.48, -6.08, 4.2, 8.6, -6.5, -6.30,
+  let vsign = box_interval("sign_board", -6.48, -6.08, 4.2, 8.6, -6.5, -6.30,
                    vec3(0.07, 0.10, 0.16), 0.6).parts
     + collect i in range(4) {
         let y = 7.7 - f32(i) * 0.95;
-        slab_e("sign_letter", -6.40, -6.16, y, y + 0.55, -6.30, -6.26,
+        box_interval_emissive("sign_letter", -6.40, -6.16, y, y + 0.55, -6.30, -6.26,
                vec3(0.10, 0.16, 0.24), vec3(0.35, 0.75, 1.7)).parts
       };
   return body + bands + parapet + front_windows + side_windows
@@ -397,12 +333,12 @@ compound skyline() -> (parts: instances) {
       else { if i == 3 { vec3(0.21, 0.26, 0.34) }
       else { if i == 4 { vec3(0.25, 0.30, 0.37) }
       else { vec3(0.19, 0.24, 0.32) } } } } };
-    slab("skyline_block", xs[i] - ws[i] * 0.5, xs[i] + ws[i] * 0.5,
+    box_interval("skyline_block", xs[i] - ws[i] * 0.5, xs[i] + ws[i] * 0.5,
          0.0, hs[i], -19.5, -16.5, tone, 0.95).parts
     + collect r in range(5) {
         collect c in range(3) {
           if (r * 3 + c + i) % 3 == 0 {
-            slab_e("skyline_window",
+            box_interval_emissive("skyline_window",
                    xs[i] - ws[i] * 0.32 + f32(c) * ws[i] * 0.32,
                    xs[i] - ws[i] * 0.32 + f32(c) * ws[i] * 0.32 + 0.55,
                    2.2 + f32(r) * (hs[i] - 3.5) / 5.0,
@@ -414,314 +350,6 @@ compound skyline() -> (parts: instances) {
       }
   };
   return blocks;
-}
-
-// ---------- planting ----------
-
-// Street tree, local origin at the planter base centre, base
-// y = 0. Planter ring + soil are instances; trunk and foliage
-// (five overlapping ellipsoids) are geometry.
-compound street_tree(seed: f32)
-    -> (parts: instances, mesh: geometry) {
-  let edge_c = vec3(0.36, 0.34, 0.32);
-  let soil_c = vec3(0.10, 0.07, 0.045);
-  let planter =
-    slab("planter_edge", -0.65, 0.65, 0.0, 0.32, -0.65, -0.52, edge_c, 0.9).parts
-    + slab("planter_edge", -0.65, 0.65, 0.0, 0.32, 0.52, 0.65, edge_c, 0.9).parts
-    + slab("planter_edge", -0.65, -0.52, 0.0, 0.32, -0.52, 0.52, edge_c, 0.9).parts
-    + slab("planter_edge", 0.52, 0.65, 0.0, 0.32, -0.52, 0.52, edge_c, 0.9).parts
-    + slab("soil", -0.52, 0.52, 0.0, 0.27, -0.52, 0.52, soil_c, 1.0).parts;
-  let trunk_c = vec3(0.16, 0.10, 0.06);
-  let trunk = cylinder_between_painted(vec3(0.0, 0.20, 0.0),
-                                       vec3(0.06, 2.35, 0.03),
-                                       0.11, 10.0, trunk_c, 0.95).parts
-    + cylinder_between_painted(vec3(0.05, 1.85, 0.02),
-                               vec3(0.75, 2.85, 0.30),
-                               0.055, 8.0, trunk_c, 0.95).parts
-    + cylinder_between_painted(vec3(0.04, 2.05, 0.02),
-                               vec3(-0.70, 2.95, -0.25),
-                               0.055, 8.0, trunk_c, 0.95).parts;
-  // Foliage blobs; hash01 jitter keeps the three trees from
-  // being clones while staying deterministic.
-  let leaf = vec3(0.040, 0.20, 0.060);
-  let leaf2 = vec3(0.070, 0.27, 0.080);
-  let blobs = collect i in range(5) {
-    let a = f32(i) * 1.2566 + seed;
-    let jx = (hash01(vec3(f32(i), seed, 0.0), 3.0) - 0.5) * 0.35;
-    let jz = (hash01(vec3(seed, f32(i), 0.0), 5.0) - 0.5) * 0.35;
-    let c = if i == 0 { vec3(jx, 3.55, jz) }
-      else { vec3(cos(a) * 0.72 + jx, 3.05 + 0.22 * sin(a * 2.0),
-                  sin(a) * 0.72 + jz) };
-    let r = if i == 0 { vec3(1.15, 0.95, 1.15) }
-      else { vec3(0.74, 0.66, 0.74) };
-    gsphere(c, r, if i % 2 == 0 { leaf } else { leaf2 }, 0.95).parts
-  };
-  return (parts: planter, mesh: trunk + blobs);
-}
-
-// Clipped hedge in a low planter, local origin base centre.
-compound hedge(w: f32, d: f32) -> (parts: instances, mesh: geometry) {
-  let planter = slab("planter_edge", -w * 0.5, w * 0.5, 0.0, 0.28,
-                     -d * 0.5, d * 0.5, vec3(0.36, 0.34, 0.32), 0.9).parts;
-  let body = ground_box(vec3(0.0, 0.62, 0.0),
-                        vec3(w - 0.16, 0.72, d - 0.16), 0.20,
-                        vec3(0.04, 0.17, 0.05), 0.95).parts;
-  return (parts: planter, mesh: body);
-}
-
-// Flower bed: soil slab, leaf mounds, and a jittered grid of
-// small flower spheres in three colours. Local origin base.
-// Flowers are seated by raycast (v1.24): the experiment
-// placed them at one fixed height (y = 0.72) over mounds
-// whose surface height varies with x/z, so they floated
-// wherever the surface dipped. Now each flower casts
-// straight down and sits on the measured surface (mound or
-// soil, whichever answers first), sunk 0.02 into it, and
-// `seated` reports the worst seating deviation so the scene
-// can assert no flower floats.
-compound flower_bed(w: f32, d: f32, seed: f32)
-    -> (parts: instances, mesh: geometry, seated: bool) {
-  let bed = slab("planter_edge", -w * 0.5, w * 0.5, 0.0, 0.30,
-                 -d * 0.5, d * 0.5, vec3(0.40, 0.30, 0.20), 0.9).parts
-    + slab("soil", -w * 0.5 + 0.12, w * 0.5 - 0.12, 0.30, 0.36,
-           -d * 0.5 + 0.12, d * 0.5 - 0.12,
-           vec3(0.10, 0.07, 0.045), 1.0).parts;
-  let mounds = geometry_prefix(collect i in range(4) {
-    let x = -w * 0.36 + f32(i) * w * 0.24;
-    gsphere(vec3(x, 0.48, 0.0), vec3(0.55, 0.30, d * 0.34),
-            vec3(0.05, 0.22, 0.07), 0.95).parts
-  }, "mounds");
-  // Note: `let cols = 9;` would bind f32 (let has no expected
-  // type), so the counts are written as range literals to keep
-  // i/j i32 for the % colour cycle below.
-  let flowers = collect j in range(3) {
-    collect i in range(9) {
-      let jx = (hash01(vec3(f32(i), f32(j), seed), 7.0) - 0.5) * 0.22;
-      let jz = (hash01(vec3(f32(j), seed, f32(i)), 11.0) - 0.5) * 0.22;
-      let x = -w * 0.42 + f32(i) * (w * 0.84 / 8.0) + jx;
-      let z = -d * 0.32 + f32(j) * (d * 0.32) + jz;
-      let c = if (i + j) % 3 == 0 { vec3(0.55, 0.08, 0.10) }
-        else { if (i + j) % 3 == 1 { vec3(0.65, 0.45, 0.06) }
-        else { vec3(0.62, 0.55, 0.62) } };
-      let flower = geometry_material(
-        mat4_translation(vec3(x, 0.0, z))
-          * mat4_scale(vec3(0.085, 0.075, 0.085))
-          * geometry_sphere(1.0, 8.0, 6.0),
-        c, 1.0, 0.8);
-      grounded_on_mesh(flower, bed, mounds,
-                       x, z, 2.0, 0.02).mesh
-    }
-  };
-  // Seating check: re-place every flower and measure the
-  // deviation between its bounds bottom and the surface it
-  // was seated on (surface - sink). A miss counts as a
-  // metre of deviation, so `seated` fails loudly.
-  let deviations = collect k in range(27) {
-    let i = k % 9;
-    let j = k / 9;
-    let jx = (hash01(vec3(f32(i), f32(j), seed), 7.0) - 0.5) * 0.22;
-    let jz = (hash01(vec3(f32(j), seed, f32(i)), 11.0) - 0.5) * 0.22;
-    let x = -w * 0.42 + f32(i) * (w * 0.84 / 8.0) + jx;
-    let z = -d * 0.32 + f32(j) * (d * 0.32) + jz;
-    let flower = mat4_translation(vec3(x, 0.0, z))
-      * mat4_scale(vec3(0.085, 0.075, 0.085))
-      * geometry_sphere(1.0, 8.0, 6.0);
-    let placed = grounded_on_mesh(flower, bed, mounds,
-                                  x, z, 2.0, 0.02);
-    if placed.hit {
-      abs((placed.point.y - 0.02)
-          - geometry_bounds_min(placed.mesh).y)
-    } else { 1.0 }
-  };
-  let worst = fold k in range(array_len(deviations))
-      from 0.0 as acc { max(acc, deviations[k]) };
-  return (parts: bed, mesh: mounds + flowers,
-          seated: worst < 0.001);
-}
-
-// ---------- street lamp ----------
-
-// Lamp, local origin at the base centre, arm reaching toward
-// (dx, dz) (unit-ish direction signs toward the intersection).
-// The bulb is emissive geometry; the head is a rounded box.
-compound street_lamp(dx: f32, dz: f32) -> (mesh: geometry) {
-  let pole_c = vec3(0.09, 0.10, 0.11);
-  let base = gcyl(vec3(0.0, 0.16, 0.0), 0.19, 0.32, pole_c, 0.6).parts;
-  let pole = gcyl(vec3(0.0, 2.30, 0.0), 0.065, 4.30, pole_c, 0.5).parts;
-  let tip = vec3(dx * 1.45, 4.62, dz * 1.45);
-  let arm = cylinder_between_painted(vec3(0.0, 4.42, 0.0), tip,
-                                     0.045, 8.0, pole_c, 0.5).parts;
-  let head = ground_box(tip + vec3(dx * 0.18, 0.02, dz * 0.18),
-                        vec3(0.62, 0.14, 0.62), 0.06,
-                        pole_c, 0.5).parts;
-  let bulb = geometry_material(
-    mat4_translation(tip + vec3(dx * 0.18, -0.10, dz * 0.18))
-      * mat4_scale(vec3(0.20, 0.09, 0.20))
-      * geometry_sphere(1.0, 12.0, 8.0),
-    vec3(0.55, 0.42, 0.22), 1.0, 0.4, vec3(3.6, 2.6, 1.4));
-  return (mesh: base + pole + arm + head + bulb);
-}
-
-// ---------- props ----------
-
-// Bench facing -Z (backrest on the +Z side), local base y = 0.
-compound bench() -> (parts: instances) {
-  let wood = vec3(0.30, 0.17, 0.08);
-  let iron = vec3(0.08, 0.08, 0.09);
-  let seat = collect i in range(3) {
-    let z = -0.17 + f32(i) * 0.17;
-    slab("bench_slat", -0.90, 0.90, 0.42, 0.47, z - 0.065, z + 0.065,
-         wood, 0.8).parts
-  };
-  let back = collect i in range(2) {
-    let y = 0.66 + f32(i) * 0.24;
-    slab("bench_slat", -0.90, 0.90, y, y + 0.15, 0.24, 0.29,
-         wood, 0.8).parts
-  };
-  let frames = collect s in range(2) {
-    let x = if s == 0 { -0.78 } else { 0.78 };
-    slab("bench_frame", x - 0.04, x + 0.04, 0.0, 0.42, -0.24, -0.16,
-         iron, 0.6).parts
-    + slab("bench_frame", x - 0.04, x + 0.04, 0.0, 0.42, 0.16, 0.24,
-           iron, 0.6).parts
-    + slab("bench_frame", x - 0.04, x + 0.04, 0.42, 0.98, 0.21, 0.29,
-           iron, 0.6).parts
-    + slab("bench_frame", x - 0.04, x + 0.04, 0.0, 0.06, -0.28, 0.28,
-           iron, 0.6).parts
-  };
-  return seat + back + frames;
-}
-
-// Vending machine, front facing +Z, local base y = 0: lit
-// display window with drink rows, side panel, pickup slot.
-compound vending_machine() -> (parts: instances) {
-  let body_c = vec3(0.45, 0.05, 0.05);
-  let body = slab("vending_body", -0.55, 0.55, 0.0, 1.85, -0.35, 0.35,
-                  body_c, 0.45).parts;
-  let display = slab_e("vending_display", -0.45, 0.18, 0.85, 1.70,
-                       0.35, 0.38, vec3(0.35, 0.40, 0.42),
-                       vec3(0.55, 0.62, 0.65)).parts;
-  let drinks = collect r in range(3) {
-    collect c in range(4) {
-      let x = -0.38 + f32(c) * 0.15;
-      let y = 0.98 + f32(r) * 0.27;
-      let col = if (r + c) % 3 == 0 { vec3(0.55, 0.10, 0.08) }
-        else { if (r + c) % 3 == 1 { vec3(0.08, 0.30, 0.55) }
-        else { vec3(0.10, 0.45, 0.18) } };
-      slab("drink_can", x, x + 0.09, y, y + 0.18, 0.38, 0.41,
-           col, 0.35).parts
-    }
-  };
-  let panel = slab("vending_panel", 0.26, 0.47, 0.95, 1.70, 0.35, 0.38,
-                   vec3(0.10, 0.10, 0.11), 0.5).parts
-    + slab_e("vending_lamp", 0.31, 0.42, 1.50, 1.62, 0.38, 0.40,
-             vec3(0.20, 0.45, 0.20), vec3(0.4, 1.6, 0.5)).parts;
-  let slot = slab("vending_slot", -0.45, 0.18, 0.22, 0.58, 0.35, 0.38,
-                  vec3(0.06, 0.06, 0.07), 0.7).parts
-    + slab("vending_sign", -0.55, 0.55, 1.85, 2.02, -0.30, 0.38,
-           vec3(0.65, 0.62, 0.55), 0.6).parts;
-  return body + display + drinks + panel + slot;
-}
-
-// Bicycle along X, local origin under the midpoint, wheels
-// touching y = 0. Torus wheels, tube frame, saddle, bars,
-// front basket.
-compound bicycle() -> (mesh: geometry) {
-  let tire = vec3(0.05, 0.05, 0.055);
-  let frame_c = vec3(0.04, 0.32, 0.34);
-  let metal = vec3(0.45, 0.47, 0.50);
-  let rear = vec3(-0.55, 0.335, 0.0);
-  let front = vec3(0.55, 0.335, 0.0);
-  let wheels = collect s in range(2) {
-    let c = if s == 0 { rear } else { front };
-    geometry_material(
-      mat4_translation(c) * mat4_rotation_x(pi * 0.5)
-        * geometry_torus(0.30, 0.035, 22.0, 8.0),
-      tire, 1.0, 0.9)
-    + collect k in range(3) {
-        let a = f32(k) * 1.0472;
-        cylinder_between_painted(
-          c + vec3(cos(a) * 0.29, sin(a) * 0.29, 0.0),
-          c - vec3(cos(a) * 0.29, sin(a) * 0.29, 0.0),
-          0.006, 5.0, metal, 0.4).parts
-      }
-  };
-  let seat_top = vec3(-0.28, 0.92, 0.0);
-  let head_top = vec3(0.42, 0.95, 0.0);
-  let crank = vec3(-0.05, 0.34, 0.0);
-  let frame =
-    cylinder_between_painted(rear, seat_top, 0.022, 8.0, frame_c, 0.4).parts
-    + cylinder_between_painted(seat_top, head_top, 0.022, 8.0, frame_c, 0.4).parts
-    + cylinder_between_painted(head_top, front, 0.020, 8.0, frame_c, 0.4).parts
-    + cylinder_between_painted(crank, head_top, 0.024, 8.0, frame_c, 0.4).parts
-    + cylinder_between_painted(crank, seat_top, 0.022, 8.0, frame_c, 0.4).parts
-    + cylinder_between_painted(rear, crank, 0.016, 8.0, frame_c, 0.4).parts;
-  let saddle = ground_box(seat_top + vec3(-0.03, 0.05, 0.0),
-                          vec3(0.27, 0.07, 0.16), 0.03,
-                          vec3(0.12, 0.07, 0.04), 0.7).parts;
-  let bars = cylinder_between_painted(head_top + vec3(0.0, 0.10, -0.24),
-                                      head_top + vec3(0.0, 0.10, 0.24),
-                                      0.016, 8.0, metal, 0.4).parts
-    + cylinder_between_painted(head_top, head_top + vec3(0.0, 0.10, 0.0),
-                               0.018, 8.0, metal, 0.4).parts;
-  let basket = ground_box(vec3(0.68, 0.78, 0.0),
-                          vec3(0.30, 0.26, 0.36), 0.03,
-                          vec3(0.28, 0.20, 0.11), 0.9).parts;
-  return (mesh: wheels + frame + saddle + bars + basket);
-}
-
-// Stop sign facing +Z, local base y = 0.
-compound stop_sign() -> (mesh: geometry) {
-  let pole = gcyl(vec3(0.0, 1.35, 0.0), 0.04, 2.70,
-                  vec3(0.40, 0.42, 0.45), 0.5).parts;
-  let plate = geometry_material(
-    mat4_translation(vec3(0.0, 2.55, 0.0)) * mat4_rotation_x(pi * 0.5)
-      * geometry_extrude_polygon(8.0, 0.42, 0.04),
-    vec3(0.50, 0.05, 0.04), 1.0, 0.5);
-  let inner = geometry_material(
-    mat4_translation(vec3(0.0, 2.55, 0.03)) * mat4_rotation_x(pi * 0.5)
-      * geometry_extrude_polygon(8.0, 0.34, 0.02),
-    vec3(0.68, 0.66, 0.62), 1.0, 0.5);
-  let bar = ground_box(vec3(0.0, 2.55, 0.055), vec3(0.44, 0.11, 0.02),
-                       0.01, vec3(0.50, 0.05, 0.04), 0.5).parts;
-  return (mesh: pole + plate + inner + bar);
-}
-
-// Fire hydrant, local base y = 0.
-compound hydrant() -> (mesh: geometry) {
-  let red = vec3(0.48, 0.06, 0.04);
-  let body = gcyl(vec3(0.0, 0.30, 0.0), 0.15, 0.60, red, 0.55).parts
-    + gcyl(vec3(0.0, 0.04, 0.0), 0.21, 0.08, red, 0.55).parts
-    + gsphere(vec3(0.0, 0.62, 0.0), vec3(0.15, 0.12, 0.15), red, 0.55).parts
-    + gcyl(vec3(0.0, 0.76, 0.0), 0.055, 0.09,
-           vec3(0.55, 0.42, 0.18), 0.4).parts;
-  let caps = collect s in range(2) {
-    let sx = if s == 0 { -1.0 } else { 1.0 };
-    cylinder_between_painted(vec3(sx * 0.10, 0.42, 0.0),
-                             vec3(sx * 0.24, 0.42, 0.0),
-                             0.065, 10.0, red, 0.55).parts
-  };
-  return (mesh: body + caps);
-}
-
-// Litter bin, local base y = 0.
-compound trash_bin() -> (mesh: geometry) {
-  let green = vec3(0.06, 0.20, 0.10);
-  return (mesh:
-    gcyl(vec3(0.0, 0.33, 0.0), 0.27, 0.66, green, 0.7).parts
-    + gcyl(vec3(0.0, 0.68, 0.0), 0.29, 0.05, green, 0.7).parts
-    + gcyl(vec3(0.0, 0.705, 0.0), 0.21, 0.02,
-           vec3(0.04, 0.04, 0.04), 0.9).parts);
-}
-
-// Manhole cover in the crossing, flat on the asphalt.
-compound manhole() -> (mesh: geometry) {
-  return (mesh: gcyl(vec3(1.45, 0.03, 1.45), 0.42, 0.02,
-                     vec3(0.10, 0.10, 0.11), 0.8).parts
-    + geometry_material(
-        mat4_translation(vec3(1.45, 0.045, 1.45))
-          * geometry_torus(0.30, 0.018, 20.0, 6.0),
-        vec3(0.16, 0.16, 0.17), 1.0, 0.8));
 }
 
 // ---------- scene ----------
@@ -852,7 +480,7 @@ scene(cam_azimuth: f32 = 34.410679 in [10.0, 50.0],
   let trash_g = geometry_prefix(
     mat4_translation(vec3(8.55, walk_y, 4.85)) * trash_bin().mesh,
     "props/trashbin");
-  let manhole_g = geometry_prefix(manhole().mesh, "street/manhole");
+  let manhole_g = geometry_prefix(manhole(1.45, 1.45, 0.04).mesh, "street/manhole");
 
   let all_inst = road_parts + marking_parts
     + walk_en + walk_wn + walk_es + walk_ws

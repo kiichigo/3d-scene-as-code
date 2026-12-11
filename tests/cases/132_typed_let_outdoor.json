@@ -1,0 +1,1 @@
+{"outputs":[{"kind":"i32","v":27},{"kind":"i32","v":1},{"kind":"f32","v":3.5},{"kind":"i32","v":5},{"kind":"vec3","v":[6,0,-12.5]},{"kind":"vec3","v":[13,2,-6]},{"kind":"f32","v":1},{"kind":"f32","v":0},{"kind":"f32","v":1},{"kind":"f32","v":0},{"kind":"f32","v":1.05},{"kind":"f32","v":2},{"kind":"bool","v":1}],"stdout_count":{"assert FAIL":0,"assert ok":1}}

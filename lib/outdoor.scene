@@ -1,0 +1,424 @@
+// Library: outdoor authoring idioms (v1.33).
+//
+// Extracted from experiment 13 (street corner), whose author
+// had to hand-write all of this (~450 lines) because the lib
+// was indoor-shaped. Two layers:
+//
+// 1. Interval boxes. A street layout is naturally stated as
+//    intervals ("x from 6 to 13, z from -12.5 to -6"), while
+//    the builtins take centre + scale; the centre/size
+//    arithmetic by hand is where placement errors breed.
+//      box_interval(name, x0, x1, y0, y1, z0, z1, color, rough)
+//      box_interval_opacity(..., color, opacity, rough)
+//      box_interval_emissive(..., color, emissive)
+//      box_center(name, c, s, color, rough)
+//    All return (parts: instances) with an explicit material;
+//    interval order is require-checked (x0 < x1 etc.), so a
+//    swapped interval is a loud error, not a mirrored box.
+//    Painted geometry helpers in the same spirit:
+//      ellipsoid_painted(c, r, color, rough)   -> (parts: geometry)
+//      cylinder_y_painted(c, radius, h, color, rough)
+//      rounded_box_painted(c, s, radius, color, rough)
+//
+// 2. Street furniture / planting, local origin at the base
+//    centre with base y = 0 unless noted, every element
+//    materialed, mixed parts returned as (parts, mesh) pairs
+//    (instances + geometry; there is no bundled mixed type --
+//    the caller translates/prefixes both, see DESIGN v1.33):
+//      street_tree(seed)        -> (parts, mesh)
+//      hedge(w, d)              -> (parts, mesh)
+//      flower_bed(w, d, seed)   -> (parts, mesh, seated)
+//        flowers seated by raycast on the measured mound/soil
+//        surface (v1.24); `seated` asserts none float
+//      street_lamp(dx, dz)      -> (mesh)  emissive bulb, arm
+//        reaching toward (dx, dz) direction signs
+//      bench()                  -> (parts) facing -Z
+//      vending_machine()        -> (parts) front +Z, lit display
+//      bicycle()                -> (mesh)  along X, wheels y=0
+//      stop_sign()              -> (mesh)  facing +Z
+//      hydrant() / trash_bin()  -> (mesh)
+//      manhole(cx, cz, top_y)   -> (mesh)
+//
+// Colours are the experiment's fixed palette; parameterising
+// them is left until a second outdoor scene wants different
+// ones (the shape names are the repaint handle meanwhile).
+
+import "parts.scene";
+import "raycast.scene";
+
+// Axis-aligned box specified by its min/max corners. Most of a
+// street layout is naturally stated as intervals ("x from 6 to
+// 13, z from -12.5 to -6"), and centre/size arithmetic by hand
+// is where placement errors breed, so the conversion lives here.
+compound box_interval_opacity(name: shape,
+                x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32,
+                color: vec3, opacity: f32, rough: f32)
+    -> (parts: instances) {
+  require "x0 < x1" x0 < x1;
+  require "y0 < y1" y0 < y1;
+  require "z0 < z1" z0 < z1;
+  return instances_one_material(name,
+    mat4_translation(vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5,
+                          (z0 + z1) * 0.5))
+      * mat4_scale(vec3(x1 - x0, y1 - y0, z1 - z0)),
+    color, opacity, rough);
+}
+
+compound box_interval(name: shape,
+              x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32,
+              color: vec3, rough: f32) -> (parts: instances) {
+  return box_interval_opacity(name, x0, x1, y0, y1, z0, z1, color, 1.0, rough).parts;
+}
+
+// Emissive box (sign letters, lit interior, skyline windows).
+compound box_interval_emissive(name: shape,
+                x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32,
+                color: vec3, emissive: vec3) -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5,
+                          (z0 + z1) * 0.5))
+      * mat4_scale(vec3(x1 - x0, y1 - y0, z1 - z0)),
+    color, 1.0, 0.6, emissive);
+}
+
+// Centre/size box, for parts stated that way (curbs, slats).
+compound box_center(name: shape, c: vec3, s: vec3,
+              color: vec3, rough: f32) -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(c) * mat4_scale(s), color, 1.0, rough);
+}
+
+// Geometry helpers: ellipsoid, vertical cylinder, rounded box.
+compound ellipsoid_painted(c: vec3, r: vec3, color: vec3, rough: f32)
+    -> (parts: geometry) {
+  return geometry_material(
+    mat4_translation(c) * mat4_scale(r)
+      * geometry_sphere(1.0, 12.0, 9.0),
+    color, 1.0, rough);
+}
+
+compound cylinder_y_painted(c: vec3, radius: f32, h: f32,
+              color: vec3, rough: f32) -> (parts: geometry) {
+  return geometry_material(
+    mat4_translation(c) * geometry_cylinder(radius, h, 14.0),
+    color, 1.0, rough);
+}
+
+compound rounded_box_painted(c: vec3, s: vec3, radius: f32,
+                    color: vec3, rough: f32) -> (parts: geometry) {
+  return geometry_material(
+    mat4_translation(c) * geometry_rounded_box(s, radius, 2.0),
+    color, 1.0, rough);
+}
+
+// ---------- planting ----------
+
+// Street tree, local origin at the planter base centre, base
+// y = 0. Planter ring + soil are instances; trunk and foliage
+// (five overlapping ellipsoids) are geometry.
+compound street_tree(seed: f32)
+    -> (parts: instances, mesh: geometry) {
+  let edge_c = vec3(0.36, 0.34, 0.32);
+  let soil_c = vec3(0.10, 0.07, 0.045);
+  let planter =
+    box_interval("planter_edge", -0.65, 0.65, 0.0, 0.32, -0.65, -0.52, edge_c, 0.9).parts
+    + box_interval("planter_edge", -0.65, 0.65, 0.0, 0.32, 0.52, 0.65, edge_c, 0.9).parts
+    + box_interval("planter_edge", -0.65, -0.52, 0.0, 0.32, -0.52, 0.52, edge_c, 0.9).parts
+    + box_interval("planter_edge", 0.52, 0.65, 0.0, 0.32, -0.52, 0.52, edge_c, 0.9).parts
+    + box_interval("soil", -0.52, 0.52, 0.0, 0.27, -0.52, 0.52, soil_c, 1.0).parts;
+  let trunk_c = vec3(0.16, 0.10, 0.06);
+  let trunk = cylinder_between_painted(vec3(0.0, 0.20, 0.0),
+                                       vec3(0.06, 2.35, 0.03),
+                                       0.11, 10.0, trunk_c, 0.95).parts
+    + cylinder_between_painted(vec3(0.05, 1.85, 0.02),
+                               vec3(0.75, 2.85, 0.30),
+                               0.055, 8.0, trunk_c, 0.95).parts
+    + cylinder_between_painted(vec3(0.04, 2.05, 0.02),
+                               vec3(-0.70, 2.95, -0.25),
+                               0.055, 8.0, trunk_c, 0.95).parts;
+  // Foliage blobs; hash01 jitter keeps the three trees from
+  // being clones while staying deterministic.
+  let leaf = vec3(0.040, 0.20, 0.060);
+  let leaf2 = vec3(0.070, 0.27, 0.080);
+  let blobs = collect i in range(5) {
+    let a = f32(i) * 1.2566 + seed;
+    let jx = (hash01(vec3(f32(i), seed, 0.0), 3.0) - 0.5) * 0.35;
+    let jz = (hash01(vec3(seed, f32(i), 0.0), 5.0) - 0.5) * 0.35;
+    let c = if i == 0 { vec3(jx, 3.55, jz) }
+      else { vec3(cos(a) * 0.72 + jx, 3.05 + 0.22 * sin(a * 2.0),
+                  sin(a) * 0.72 + jz) };
+    let r = if i == 0 { vec3(1.15, 0.95, 1.15) }
+      else { vec3(0.74, 0.66, 0.74) };
+    ellipsoid_painted(c, r, if i % 2 == 0 { leaf } else { leaf2 }, 0.95).parts
+  };
+  return (parts: planter, mesh: trunk + blobs);
+}
+
+// Clipped hedge in a low planter, local origin base centre.
+compound hedge(w: f32, d: f32) -> (parts: instances, mesh: geometry) {
+  let planter = box_interval("planter_edge", -w * 0.5, w * 0.5, 0.0, 0.28,
+                     -d * 0.5, d * 0.5, vec3(0.36, 0.34, 0.32), 0.9).parts;
+  let body = rounded_box_painted(vec3(0.0, 0.62, 0.0),
+                        vec3(w - 0.16, 0.72, d - 0.16), 0.20,
+                        vec3(0.04, 0.17, 0.05), 0.95).parts;
+  return (parts: planter, mesh: body);
+}
+
+// Flower bed: soil box_interval, leaf mounds, and a jittered grid of
+// small flower spheres in three colours. Local origin base.
+// Flowers are seated by raycast (v1.24): the experiment
+// placed them at one fixed height (y = 0.72) over mounds
+// whose surface height varies with x/z, so they floated
+// wherever the surface dipped. Now each flower casts
+// straight down and sits on the measured surface (mound or
+// soil, whichever answers first), sunk 0.02 into it, and
+// `seated` reports the worst seating deviation so the scene
+// can assert no flower floats.
+compound flower_bed(w: f32, d: f32, seed: f32)
+    -> (parts: instances, mesh: geometry, seated: bool) {
+  let bed = box_interval("planter_edge", -w * 0.5, w * 0.5, 0.0, 0.30,
+                 -d * 0.5, d * 0.5, vec3(0.40, 0.30, 0.20), 0.9).parts
+    + box_interval("soil", -w * 0.5 + 0.12, w * 0.5 - 0.12, 0.30, 0.36,
+           -d * 0.5 + 0.12, d * 0.5 - 0.12,
+           vec3(0.10, 0.07, 0.045), 1.0).parts;
+  let mounds = geometry_prefix(collect i in range(4) {
+    let x = -w * 0.36 + f32(i) * w * 0.24;
+    ellipsoid_painted(vec3(x, 0.48, 0.0), vec3(0.55, 0.30, d * 0.34),
+            vec3(0.05, 0.22, 0.07), 0.95).parts
+  }, "mounds");
+  // Counts are named with a type annotation (v1.33): an
+  // unannotated `let cols = 9;` would bind f32 and could not
+  // drive range / the % colour cycle as i32.
+  let cols: i32 = 9;
+  let rows: i32 = 3;
+  let flowers = collect j in range(rows) {
+    collect i in range(cols) {
+      let jx = (hash01(vec3(f32(i), f32(j), seed), 7.0) - 0.5) * 0.22;
+      let jz = (hash01(vec3(f32(j), seed, f32(i)), 11.0) - 0.5) * 0.22;
+      let x = -w * 0.42 + f32(i) * (w * 0.84 / f32(cols - 1)) + jx;
+      let z = -d * 0.32 + f32(j) * (d * 0.32) + jz;
+      let c = if (i + j) % 3 == 0 { vec3(0.55, 0.08, 0.10) }
+        else { if (i + j) % 3 == 1 { vec3(0.65, 0.45, 0.06) }
+        else { vec3(0.62, 0.55, 0.62) } };
+      let flower = geometry_material(
+        mat4_translation(vec3(x, 0.0, z))
+          * mat4_scale(vec3(0.085, 0.075, 0.085))
+          * geometry_sphere(1.0, 8.0, 6.0),
+        c, 1.0, 0.8);
+      grounded_on_mesh(flower, bed, mounds,
+                       x, z, 2.0, 0.02).mesh
+    }
+  };
+  // Seating check: re-place every flower and measure the
+  // deviation between its bounds bottom and the surface it
+  // was seated on (surface - sink). A miss counts as a
+  // metre of deviation, so `seated` fails loudly.
+  let deviations = collect k in range(cols * rows) {
+    let i = k % cols;
+    let j = k / cols;
+    let jx = (hash01(vec3(f32(i), f32(j), seed), 7.0) - 0.5) * 0.22;
+    let jz = (hash01(vec3(f32(j), seed, f32(i)), 11.0) - 0.5) * 0.22;
+    let x = -w * 0.42 + f32(i) * (w * 0.84 / f32(cols - 1)) + jx;
+    let z = -d * 0.32 + f32(j) * (d * 0.32) + jz;
+    let flower = mat4_translation(vec3(x, 0.0, z))
+      * mat4_scale(vec3(0.085, 0.075, 0.085))
+      * geometry_sphere(1.0, 8.0, 6.0);
+    let placed = grounded_on_mesh(flower, bed, mounds,
+                                  x, z, 2.0, 0.02);
+    if placed.hit {
+      abs((placed.point.y - 0.02)
+          - geometry_bounds_min(placed.mesh).y)
+    } else { 1.0 }
+  };
+  let worst = fold k in range(array_len(deviations))
+      from 0.0 as acc { max(acc, deviations[k]) };
+  return (parts: bed, mesh: mounds + flowers,
+          seated: worst < 0.001);
+}
+
+// ---------- street lamp ----------
+
+// Lamp, local origin at the base centre, arm reaching toward
+// (dx, dz) (unit-ish direction signs toward the intersection).
+// The bulb is emissive geometry; the head is a rounded box.
+compound street_lamp(dx: f32, dz: f32) -> (mesh: geometry) {
+  let pole_c = vec3(0.09, 0.10, 0.11);
+  let base = cylinder_y_painted(vec3(0.0, 0.16, 0.0), 0.19, 0.32, pole_c, 0.6).parts;
+  let pole = cylinder_y_painted(vec3(0.0, 2.30, 0.0), 0.065, 4.30, pole_c, 0.5).parts;
+  let tip = vec3(dx * 1.45, 4.62, dz * 1.45);
+  let arm = cylinder_between_painted(vec3(0.0, 4.42, 0.0), tip,
+                                     0.045, 8.0, pole_c, 0.5).parts;
+  let head = rounded_box_painted(tip + vec3(dx * 0.18, 0.02, dz * 0.18),
+                        vec3(0.62, 0.14, 0.62), 0.06,
+                        pole_c, 0.5).parts;
+  let bulb = geometry_material(
+    mat4_translation(tip + vec3(dx * 0.18, -0.10, dz * 0.18))
+      * mat4_scale(vec3(0.20, 0.09, 0.20))
+      * geometry_sphere(1.0, 12.0, 8.0),
+    vec3(0.55, 0.42, 0.22), 1.0, 0.4, vec3(3.6, 2.6, 1.4));
+  return (mesh: base + pole + arm + head + bulb);
+}
+
+// ---------- props ----------
+
+// Bench facing -Z (backrest on the +Z side), local base y = 0.
+compound bench() -> (parts: instances) {
+  let wood = vec3(0.30, 0.17, 0.08);
+  let iron = vec3(0.08, 0.08, 0.09);
+  let seat = collect i in range(3) {
+    let z = -0.17 + f32(i) * 0.17;
+    box_interval("bench_slat", -0.90, 0.90, 0.42, 0.47, z - 0.065, z + 0.065,
+         wood, 0.8).parts
+  };
+  let back = collect i in range(2) {
+    let y = 0.66 + f32(i) * 0.24;
+    box_interval("bench_slat", -0.90, 0.90, y, y + 0.15, 0.24, 0.29,
+         wood, 0.8).parts
+  };
+  let frames = collect s in range(2) {
+    let x = if s == 0 { -0.78 } else { 0.78 };
+    box_interval("bench_frame", x - 0.04, x + 0.04, 0.0, 0.42, -0.24, -0.16,
+         iron, 0.6).parts
+    + box_interval("bench_frame", x - 0.04, x + 0.04, 0.0, 0.42, 0.16, 0.24,
+           iron, 0.6).parts
+    + box_interval("bench_frame", x - 0.04, x + 0.04, 0.42, 0.98, 0.21, 0.29,
+           iron, 0.6).parts
+    + box_interval("bench_frame", x - 0.04, x + 0.04, 0.0, 0.06, -0.28, 0.28,
+           iron, 0.6).parts
+  };
+  return seat + back + frames;
+}
+
+// Vending machine, front facing +Z, local base y = 0: lit
+// display window with drink rows, side panel, pickup slot.
+compound vending_machine() -> (parts: instances) {
+  let body_c = vec3(0.45, 0.05, 0.05);
+  let body = box_interval("vending_body", -0.55, 0.55, 0.0, 1.85, -0.35, 0.35,
+                  body_c, 0.45).parts;
+  let display = box_interval_emissive("vending_display", -0.45, 0.18, 0.85, 1.70,
+                       0.35, 0.38, vec3(0.35, 0.40, 0.42),
+                       vec3(0.55, 0.62, 0.65)).parts;
+  let drinks = collect r in range(3) {
+    collect c in range(4) {
+      let x = -0.38 + f32(c) * 0.15;
+      let y = 0.98 + f32(r) * 0.27;
+      let col = if (r + c) % 3 == 0 { vec3(0.55, 0.10, 0.08) }
+        else { if (r + c) % 3 == 1 { vec3(0.08, 0.30, 0.55) }
+        else { vec3(0.10, 0.45, 0.18) } };
+      box_interval("drink_can", x, x + 0.09, y, y + 0.18, 0.38, 0.41,
+           col, 0.35).parts
+    }
+  };
+  let panel = box_interval("vending_panel", 0.26, 0.47, 0.95, 1.70, 0.35, 0.38,
+                   vec3(0.10, 0.10, 0.11), 0.5).parts
+    + box_interval_emissive("vending_lamp", 0.31, 0.42, 1.50, 1.62, 0.38, 0.40,
+             vec3(0.20, 0.45, 0.20), vec3(0.4, 1.6, 0.5)).parts;
+  let slot = box_interval("vending_slot", -0.45, 0.18, 0.22, 0.58, 0.35, 0.38,
+                  vec3(0.06, 0.06, 0.07), 0.7).parts
+    + box_interval("vending_sign", -0.55, 0.55, 1.85, 2.02, -0.30, 0.38,
+           vec3(0.65, 0.62, 0.55), 0.6).parts;
+  return body + display + drinks + panel + slot;
+}
+
+// Bicycle along X, local origin under the midpoint, wheels
+// touching y = 0. Torus wheels, tube frame, saddle, bars,
+// front basket.
+compound bicycle() -> (mesh: geometry) {
+  let tire = vec3(0.05, 0.05, 0.055);
+  let frame_c = vec3(0.04, 0.32, 0.34);
+  let metal = vec3(0.45, 0.47, 0.50);
+  let rear = vec3(-0.55, 0.335, 0.0);
+  let front = vec3(0.55, 0.335, 0.0);
+  let wheels = collect s in range(2) {
+    let c = if s == 0 { rear } else { front };
+    geometry_material(
+      mat4_translation(c) * mat4_rotation_x(pi * 0.5)
+        * geometry_torus(0.30, 0.035, 22.0, 8.0),
+      tire, 1.0, 0.9)
+    + collect k in range(3) {
+        let a = f32(k) * 1.0472;
+        cylinder_between_painted(
+          c + vec3(cos(a) * 0.29, sin(a) * 0.29, 0.0),
+          c - vec3(cos(a) * 0.29, sin(a) * 0.29, 0.0),
+          0.006, 5.0, metal, 0.4).parts
+      }
+  };
+  let seat_top = vec3(-0.28, 0.92, 0.0);
+  let head_top = vec3(0.42, 0.95, 0.0);
+  let crank = vec3(-0.05, 0.34, 0.0);
+  let frame =
+    cylinder_between_painted(rear, seat_top, 0.022, 8.0, frame_c, 0.4).parts
+    + cylinder_between_painted(seat_top, head_top, 0.022, 8.0, frame_c, 0.4).parts
+    + cylinder_between_painted(head_top, front, 0.020, 8.0, frame_c, 0.4).parts
+    + cylinder_between_painted(crank, head_top, 0.024, 8.0, frame_c, 0.4).parts
+    + cylinder_between_painted(crank, seat_top, 0.022, 8.0, frame_c, 0.4).parts
+    + cylinder_between_painted(rear, crank, 0.016, 8.0, frame_c, 0.4).parts;
+  let saddle = rounded_box_painted(seat_top + vec3(-0.03, 0.05, 0.0),
+                          vec3(0.27, 0.07, 0.16), 0.03,
+                          vec3(0.12, 0.07, 0.04), 0.7).parts;
+  let bars = cylinder_between_painted(head_top + vec3(0.0, 0.10, -0.24),
+                                      head_top + vec3(0.0, 0.10, 0.24),
+                                      0.016, 8.0, metal, 0.4).parts
+    + cylinder_between_painted(head_top, head_top + vec3(0.0, 0.10, 0.0),
+                               0.018, 8.0, metal, 0.4).parts;
+  let basket = rounded_box_painted(vec3(0.68, 0.78, 0.0),
+                          vec3(0.30, 0.26, 0.36), 0.03,
+                          vec3(0.28, 0.20, 0.11), 0.9).parts;
+  return (mesh: wheels + frame + saddle + bars + basket);
+}
+
+// Stop sign facing +Z, local base y = 0.
+compound stop_sign() -> (mesh: geometry) {
+  let pole = cylinder_y_painted(vec3(0.0, 1.35, 0.0), 0.04, 2.70,
+                  vec3(0.40, 0.42, 0.45), 0.5).parts;
+  let plate = geometry_material(
+    mat4_translation(vec3(0.0, 2.55, 0.0)) * mat4_rotation_x(pi * 0.5)
+      * geometry_extrude_polygon(8.0, 0.42, 0.04),
+    vec3(0.50, 0.05, 0.04), 1.0, 0.5);
+  let inner = geometry_material(
+    mat4_translation(vec3(0.0, 2.55, 0.03)) * mat4_rotation_x(pi * 0.5)
+      * geometry_extrude_polygon(8.0, 0.34, 0.02),
+    vec3(0.68, 0.66, 0.62), 1.0, 0.5);
+  let bar = rounded_box_painted(vec3(0.0, 2.55, 0.055), vec3(0.44, 0.11, 0.02),
+                       0.01, vec3(0.50, 0.05, 0.04), 0.5).parts;
+  return (mesh: pole + plate + inner + bar);
+}
+
+// Fire hydrant, local base y = 0.
+compound hydrant() -> (mesh: geometry) {
+  let red = vec3(0.48, 0.06, 0.04);
+  let body = cylinder_y_painted(vec3(0.0, 0.30, 0.0), 0.15, 0.60, red, 0.55).parts
+    + cylinder_y_painted(vec3(0.0, 0.04, 0.0), 0.21, 0.08, red, 0.55).parts
+    + ellipsoid_painted(vec3(0.0, 0.62, 0.0), vec3(0.15, 0.12, 0.15), red, 0.55).parts
+    + cylinder_y_painted(vec3(0.0, 0.76, 0.0), 0.055, 0.09,
+           vec3(0.55, 0.42, 0.18), 0.4).parts;
+  let caps = collect s in range(2) {
+    let sx = if s == 0 { -1.0 } else { 1.0 };
+    cylinder_between_painted(vec3(sx * 0.10, 0.42, 0.0),
+                             vec3(sx * 0.24, 0.42, 0.0),
+                             0.065, 10.0, red, 0.55).parts
+  };
+  return (mesh: body + caps);
+}
+
+// Litter bin, local base y = 0.
+compound trash_bin() -> (mesh: geometry) {
+  let green = vec3(0.06, 0.20, 0.10);
+  return (mesh:
+    cylinder_y_painted(vec3(0.0, 0.33, 0.0), 0.27, 0.66, green, 0.7).parts
+    + cylinder_y_painted(vec3(0.0, 0.68, 0.0), 0.29, 0.05, green, 0.7).parts
+    + cylinder_y_painted(vec3(0.0, 0.705, 0.0), 0.21, 0.02,
+           vec3(0.04, 0.04, 0.04), 0.9).parts);
+}
+
+// Manhole cover flat on a surface: centre (cx, cz), cover
+// top at top_y (the disc is 0.02 thick, ring proud of it).
+compound manhole(cx: f32, cz: f32, top_y: f32) -> (mesh: geometry) {
+  return (mesh: cylinder_y_painted(vec3(cx, top_y - 0.01, cz), 0.42, 0.02,
+                     vec3(0.10, 0.10, 0.11), 0.8).parts
+    + geometry_material(
+        mat4_translation(vec3(cx, top_y + 0.005, cz))
+          * geometry_torus(0.30, 0.018, 20.0, 6.0),
+        vec3(0.16, 0.16, 0.17), 1.0, 0.8));
+}
+

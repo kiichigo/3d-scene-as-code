@@ -4,7 +4,8 @@
  * line-oriented and machine-readable so tests (and an LLM) can verify
  * numeric results:
  *   instance [name] <16 floats, column-major>
- *   output f32 <v> | output bool <0|1> | output vec3 <x y z>
+ *   output f32 <v> | output i32 <v> | output bool <0|1>
+ *   output vec3 <x y z>
  *   output mat4 <16 floats>
  *   assert ok ["label" | line=<n>]
  *   assert FAIL ["label" | line=<n>] [: <lhs> <op> <rhs> is false]
@@ -91,6 +92,7 @@
  *   summary bounds_min <x y z>
  *   summary bounds_max <x y z>
  */
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,6 +155,44 @@ void rt_instance(const char *name, const float *m) {
 }
 
 void rt_output_f32(float v) { printf("output f32 %.9g\n", (double)v); }
+void rt_output_i32(int v) { printf("output i32 %d\n", v); }
+
+/* i32 arithmetic helpers (v0.34). Division truncates toward zero,
+ * remainder takes the dividend's sign (C semantics, matching the
+ * float mod/frem convention). A zero divisor is a runtime error,
+ * never LLVM poison -- same policy as array indexing. Overflow of
+ * + - * wraps (two's complement, deterministic); INT_MIN / -1
+ * wraps to INT_MIN and INT_MIN % -1 is 0, consistent with that.
+ * i32(f32) conversion truncates toward zero and errors on
+ * NaN/inf/out-of-range instead of clamping silently. */
+static void i32_error(const char *msg) {
+    fflush(stdout);
+    fprintf(stderr, "error: %s\n", msg);
+    exit(1);
+}
+
+int rt_i32_div(int a, int b) {
+    if (b == 0) i32_error("i32 division by zero");
+    if (a == INT_MIN && b == -1) return INT_MIN;
+    return a / b;
+}
+
+int rt_i32_rem(int a, int b) {
+    if (b == 0) i32_error("i32 remainder by zero");
+    if (a == INT_MIN && b == -1) return 0;
+    return a % b;
+}
+
+int rt_f32_to_i32(float v) {
+    if (!(v >= -2147483648.0f && v < 2147483648.0f)) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: i32 conversion of %.9g is out of i32 range\n",
+                (double)v);
+        exit(1);
+    }
+    return (int)v; /* truncates toward zero */
+}
 void rt_output_bool(int v) { printf("output bool %d\n", v ? 1 : 0); }
 void rt_output_vec3(float x, float y, float z) {
     printf("output vec3 %.9g %.9g %.9g\n", (double)x, (double)y, (double)z);
@@ -187,6 +227,16 @@ void rt_assert_cmp(int ok, int line, const char *label, const char *op,
     print_assert_head(ok, line, label);
     if (!ok) {
         printf(": %.9g %s %.9g is false", (double)lhs, op, (double)rhs);
+        assert_failures++;
+    }
+    printf("\n");
+}
+
+void rt_assert_cmp_i32(int ok, int line, const char *label,
+                       const char *op, int lhs, int rhs) {
+    print_assert_head(ok, line, label);
+    if (!ok) {
+        printf(": %d %s %d is false", lhs, op, rhs);
         assert_failures++;
     }
     printf("\n");
@@ -804,6 +854,19 @@ RtArray *rt_array_collect_append(RtArray *acc, const float *elem) {
 }
 
 float rt_array_len(RtArray *a) { return (float)a->count; }
+
+void rt_array_get_i32(RtArray *a, int index, float *out) {
+    if (index < 0 || index >= a->count) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: array index %d out of range "
+                "for array of length %d\n",
+                index, a->count);
+        exit(1);
+    }
+    memcpy(out, a->data + (size_t)index * (size_t)a->elem_floats,
+           sizeof(float) * (size_t)a->elem_floats);
+}
 
 void rt_array_get(RtArray *a, float index, float *out) {
     long i = lroundf(index);

@@ -1,0 +1,13 @@
+// Overflow wraps deterministically (two's complement) (v0.34).
+compound id_i32(v: i32) -> (v: i32) { return v; }
+
+scene {
+  let max_i32 = id_i32(2147483647).v;
+  output max_i32 + 1;
+  let min_i32 = id_i32(-2147483648).v;
+  output min_i32;
+  output min_i32 / -1;
+  output min_i32 % -1;
+  output abs(min_i32);
+  assert "wrap" max_i32 + 1 == min_i32;
+}

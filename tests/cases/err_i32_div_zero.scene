@@ -1,0 +1,4 @@
+scene {
+  let n = i32(7);
+  output n / i32(0);
+}

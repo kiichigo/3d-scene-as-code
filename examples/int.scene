@@ -1,0 +1,72 @@
+// Integer type i32 (v0.34): counts, step numbers and indices as
+// integers instead of f32 with round() bridging.
+//
+//   * compound ports can be i32; integer literals adapt to them
+//     (grid_chairs(6, 4), not grid_chairs(6.0, 4.0))
+//   * range(i32) binds an i32 loop variable; range(f32) still
+//     binds f32 for angle arithmetic (existing code unchanged)
+//   * a count product is exact integer arithmetic -- no round()
+//   * array indexing with i32 is exact (f32 index still rounds)
+//   * i32 <-> f32 conversion is explicit: f32(i), i32(x)
+import "../lib/chair.scene";
+
+// A rows x cols grid of chairs; the part count is an exact i32
+// product, verified against the generated set.
+compound chair_grid(cols: i32, rows: i32, pitch: f32)
+    -> (parts: instances, chairs: i32) {
+  let one = chair(0.45, 0.45, 0.45, 0.45);
+  let parts = collect r in range(rows) {
+    collect c in range(cols) {
+      mat4_translation(vec3(f32(c) * pitch, 0.0, f32(r) * pitch))
+        * one.parts
+    }
+  };
+  return (parts, cols * rows);
+}
+
+// Stairs whose step count is i32; heights still f32 geometry.
+compound stairs_i32(steps: i32, total_h: f32, width: f32)
+    -> (parts: instances, riser: f32) {
+  let riser = total_h / f32(steps);
+  let parts = collect i in range(steps) {
+    instances_one("tread",
+      mat4_translation(vec3(0.0, f32(i + 1) * riser - 0.02,
+                            f32(i) * 0.25))
+        * mat4_scale(vec3(width, 0.04, 0.25)))
+  };
+  return (parts, riser);
+}
+
+scene {
+  let grid = chair_grid(6, 4, 0.9);
+  instance mat4_translation(vec3(-4.5, 0.0, -1.5)) * grid.parts;
+  assert "grid chair count" grid.chairs == 24;
+  assert "grid part count"
+    instances_count(grid.parts) == f32(grid.chairs * 13);
+
+  let stairs = stairs_i32(12, 2.16, 0.9);
+  instance mat4_translation(vec3(1.5, 0.0, -1.5)) * stairs.parts;
+  assert "riser" abs(stairs.riser - 0.18) < 0.0001;
+  assert "tread count"
+    instances_count_shape(stairs.parts, "tread") == 12.0;
+
+  // Exact i32 indexing into a profile array, parity via %.
+  let heights = [0.2, 0.5, 0.35, 0.8, 0.45];
+  let posts = collect i in range(i32(array_len(heights))) {
+    let h = heights[i] * if i % 2 == 0 { 1.0 } else { 0.6 };
+    instances_one("post",
+      mat4_translation(vec3(f32(i) * 0.4 - 0.8, h * 0.5, 2.2))
+        * mat4_scale(vec3(0.08, h, 0.08)))
+  };
+  instance posts;
+  assert "post count" instances_count(posts) == 5.0;
+
+  // The old f32 form still works: range(8.0) binds f32 for angles.
+  let ring = collect i in range(8.0) {
+    mat4_translation(vec3(1.2 * cos(tau * i / 8.0), 0.0,
+                          1.2 * sin(tau * i / 8.0) + 3.6))
+      * chair(0.45, 0.45, 0.45, 0.45).parts
+  };
+  instance ring;
+  assert "ring chairs" instances_count(ring) == 104.0;
+}

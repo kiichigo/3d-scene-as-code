@@ -1,1 +1,1 @@
-{"error_contains": "array elements must be f32, vec3 or mat4"}
+{"error_contains": "array elements must be f32, i32, vec3 or mat4"}

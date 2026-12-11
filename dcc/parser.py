@@ -6,11 +6,11 @@ Grammar (v0.6):
   import     := 'import' STRING ';'   (path relative to this file)
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
-  type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-              | 'geometry' | 'field'
-              | ('f32' | 'vec3' | 'mat4') '[]'
-                -- array of scalars/vectors/matrices (v0.27); the
-                   element types are the numeric value types only
+  type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+              | 'splats' | 'geometry' | 'field'
+              | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'
+                -- array of scalars/vectors/matrices (v0.27, i32
+                   element v0.34); element types are numeric only
   scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
                 -- the optional parameter is the evaluation time, an
                    explicit input (static scenes omit it)
@@ -35,7 +35,7 @@ Grammar (v0.6):
   eq_expr    := cmp_expr (('=='|'!=') cmp_expr)*
   cmp_expr   := add_expr (('<'|'<='|'>'|'>=') add_expr)*
   add_expr   := mul_expr (('+'|'-') mul_expr)*
-  mul_expr   := unary (('*'|'/') unary)*
+  mul_expr   := unary (('*'|'/'|'%') unary)*  -- % is i32 remainder
   unary      := ('-'|'!') unary | postfix
   postfix    := primary ('.' IDENT)*
   primary    := NUMBER | 'true' | 'false'
@@ -66,9 +66,9 @@ Grammar (v0.6):
 from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
-TYPES = {"f32", "bool", "vec3", "mat4", "instances", "splats",
+TYPES = {"f32", "i32", "bool", "vec3", "mat4", "instances", "splats",
          "geometry", "field"}
-ARRAY_ELEM_TYPES = {"f32", "vec3", "mat4"}
+ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4"}
 
 
 class Parser:
@@ -166,8 +166,9 @@ class Parser:
             tt = self.next()
             if tt.kind != "ident" or tt.text not in TYPES:
                 self.error(
-                    f"expected a type (f32, bool, vec3, mat4, instances, splats, "
-                    "geometry, field, or f32[] / vec3[] / mat4[]), "
+                    f"expected a type (f32, i32, bool, vec3, mat4, instances, "
+                    "splats, geometry, field, or f32[] / i32[] / vec3[] / "
+                    "mat4[]), "
                     f"got '{tt.text}'", tt)
             ty = tt.text
             if self.peek().kind == "sym" and self.peek().text == "[":
@@ -175,7 +176,7 @@ class Parser:
                 self.expect_sym("]")
                 if ty not in ARRAY_ELEM_TYPES:
                     self.error(
-                        f"array element type must be f32, vec3 or mat4, "
+                        f"array element type must be f32, i32, vec3 or mat4, "
                         f"got '{ty}[]' (arrays of {ty} are not "
                         "supported yet)", tt)
                 ty = ("array", ty)
@@ -410,7 +411,7 @@ class Parser:
         return self._binary_level(self.parse_mul, {"+", "-"})
 
     def parse_mul(self):
-        return self._binary_level(self.parse_unary, {"*", "/"})
+        return self._binary_level(self.parse_unary, {"*", "/", "%"})
 
     def parse_unary(self):
         t = self.peek()
@@ -439,7 +440,10 @@ class Parser:
     def parse_primary(self):
         t = self.next()
         if t.kind == "number":
-            return A.Num(t.line, t.col, None, float(t.text))
+            # Integer-form literal (no '.'/exponent): contextually
+            # typed i32/f32 by the checker (v0.34).
+            int_value = int(t.text) if t.text.isdigit() else None
+            return A.Num(t.line, t.col, None, float(t.text), int_value)
         if t.kind == "string":
             return A.Str(t.line, t.col, None, t.text)
         if t.kind == "ident":

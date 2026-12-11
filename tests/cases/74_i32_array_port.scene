@@ -1,0 +1,18 @@
+// i32[] ports: integer literals adapt to the element type (v0.34).
+compound sum_i32(xs: i32[]) -> (total: i32, n: i32) {
+  let total = fold i in range(i32(array_len(xs))) from i32(0) as acc {
+    acc + xs[i]
+  };
+  return (total, i32(array_len(xs)));
+}
+
+scene {
+  let s = sum_i32([1, 2, 3, 4]);
+  output s.total;
+  output s.n;
+  let empty = array_empty_i32();
+  output array_len(empty);
+  let tail = collect i in range(2) { i + 5 };
+  let both = tail + tail;
+  output both[3];
+}

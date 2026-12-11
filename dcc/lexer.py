@@ -31,7 +31,7 @@ KEYWORDS = {
 }
 
 MULTI_SYMS = ["->", "<=", ">=", "==", "!=", "&&", "||"]
-SINGLE_SYMS = set("(){}[],:;.=<>+-*/!")
+SINGLE_SYMS = set("(){}[],:;.=<>+-*/!%")
 
 
 def tokenize(src: str):

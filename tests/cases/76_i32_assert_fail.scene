@@ -1,0 +1,5 @@
+// i32 comparison assert shows both values on failure (v0.34).
+scene {
+  let n = i32(12);
+  assert "chair count" n == 13;
+}

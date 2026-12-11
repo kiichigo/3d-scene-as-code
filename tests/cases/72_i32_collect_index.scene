@@ -1,0 +1,16 @@
+// range(i32) binds an i32 variable: exact array indexing, collect
+// over an i32 body builds i32[], fold with i32 state (v0.34).
+scene {
+  let xs = [10.0, 20.0, 30.0, 40.0];
+  let picked = collect i in range(4) { xs[i] };
+  output picked[2];
+  let squares = collect i in range(5) { i * i };
+  output squares[3];
+  output array_len(squares);
+  let total = fold i in range(5) from i32(0) as acc { acc + squares[i] };
+  output total;
+  for k in range(3) {
+    output xs[k];
+  }
+  assert "i32 index exact" xs[i32(1)] == 20.0;
+}

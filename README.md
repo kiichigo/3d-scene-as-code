@@ -161,6 +161,12 @@ python3 tools/render.py examples/skinning.scene --time 2
 # 導出（平行移動フレーム、ねじれ制御なし）し触手チューブを追従させる
 python3 dcc.py run examples/tentacle.scene --frames 25 --dt 0.25
 python3 tools/render.py examples/tentacle.scene --time 1.5 --distance 5.4
+
+# 整数型 i32（v0.34）: 個数・段数・添字を整数で。整数リテラルは
+# 文脈で型が決まり（i32位置ではi32、それ以外は従来通りf32）、
+# range(i32)はi32変数、range(f32)は従来通りf32変数
+python3 dcc.py run examples/int.scene --summary
+python3 tools/render.py examples/int.scene
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。

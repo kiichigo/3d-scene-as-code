@@ -1,1 +1,1 @@
-{"error_contains": "expects an f32 index"}
+{"error_contains": "expects an f32 or i32 index"}

@@ -1,0 +1,4 @@
+compound takes_i32(n: i32) -> (n: i32) { return n; }
+scene {
+  output takes_i32(3000000000).n;
+}

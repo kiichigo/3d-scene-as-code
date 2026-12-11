@@ -14,6 +14,13 @@ class Node:
 @dataclass
 class Num(Node):
     value: float = 0.0
+    # Integer-form literal (`4`, no '.'/exponent) (v0.34): its type
+    # is contextual -- i32 where an i32 is expected (i32 port,
+    # i32 operand, index, range count), f32 elsewhere, so existing
+    # code that writes `4` for an f32 keeps working. int_value is
+    # the exact integer (Python int, range-checked by the checker
+    # when the literal is typed i32); None for float-form literals.
+    int_value: object = None
 
 
 @dataclass
@@ -79,6 +86,7 @@ class Collect(Node):
     var: str = ""
     count: object = None
     body: object = None  # expression; instances or splats
+    var_ty: str = "f32"  # loop variable type, set by checker (v0.34)
 
 
 @dataclass
@@ -95,6 +103,7 @@ class Fold(Node):
     state_var: str = ""
     checkpoint: object = None  # int step interval, or None
     body: object = None
+    var_ty: str = "f32"  # step variable type, set by checker (v0.34)
     captured: list = field(default_factory=list)  # [(name, ty)] for cache key
 
 
@@ -117,10 +126,10 @@ class ArrayLit(Node):
 
 @dataclass
 class Index(Node):
-    # a[i] -- array indexing (v0.27). The index is f32 like every
-    # count; it is rounded to the nearest integer and must lie in
-    # [0, array_len(a)) -- out of range is a runtime error, never a
-    # silent clamp.
+    # a[i] -- array indexing (v0.27). An f32 index is rounded to
+    # the nearest integer; an i32 index (v0.34) is exact. Either
+    # way it must lie in [0, array_len(a)) -- out of range is a
+    # runtime error, never a silent clamp.
     obj: object = None
     index: object = None
 
@@ -170,16 +179,17 @@ class Assert(Node):
 @dataclass
 class For(Node):
     var: str = ""
-    count: object = None  # expression; must be f32 with integral value >= 0
+    count: object = None  # expression; f32 (var f32) or i32 (var i32, v0.34)
     body: list = field(default_factory=list)
+    var_ty: str = "f32"  # loop variable type, set by checker (v0.34)
 
 
 # ---- declarations ----
 @dataclass
 class Port:
     name: str
-    ty: object  # 'f32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|
-    # 'geometry'|'field'|('array', elem) with elem f32/vec3/mat4 (v0.27)
+    ty: object  # 'f32'|'i32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|
+    # 'geometry'|'field'|('array', elem) with elem f32/i32/vec3/mat4
     line: int = 0
     col: int = 0
 

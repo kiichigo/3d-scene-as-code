@@ -1,0 +1,19 @@
+// i32 ports, arithmetic, division/remainder signs, i32 builtins (v0.34).
+compound divmod(a: i32, b: i32) -> (q: i32, r: i32) {
+  return (a / b, a % b);
+}
+
+scene {
+  let dm = divmod(-7, 2);
+  output dm.q;
+  output dm.r;
+  output i32(7) / 2;
+  output mod(i32(-7), 2);
+  output min(i32(3), 5);
+  output max(i32(3), 5);
+  output abs(i32(-4));
+  output clamp(i32(9), 0, 6);
+  output i32(2) * 3 + 1;
+  assert "i32 comparison" dm.q == -3;
+  assert "i32 ordering" dm.r < 0;
+}

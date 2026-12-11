@@ -1,8 +1,17 @@
 """Type checker. Annotates every expression node with .ty.
 
-Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-| 'geometry' | 'field' | ('struct', compound_name)
-| ('array', elem) with elem in 'f32' | 'vec3' | 'mat4' (v0.27).
+Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
+| 'splats' | 'geometry' | 'field' | ('struct', compound_name)
+| ('array', elem) with elem in 'f32' | 'i32' | 'vec3' | 'mat4'.
+'i32' (v0.34) is the integer type for counts, step numbers and
+indices -- the values that used to be f32 with round() bridging.
+Integer-form literals (`4`) are contextually typed: i32 where an
+i32 is expected (i32 port argument/return, i32 operand, array
+index, range count, if branch, array element), f32 everywhere
+else, so existing code writing `4` for an f32 is unchanged;
+`4.0` is always f32. There is no implicit i32<->f32 conversion:
+i32(x) / f32(x) convert explicitly. range(i32) binds an i32 loop
+variable, range(f32) keeps the f32 variable existing code uses.
 The struct type is the multi-output result of a compound call; its fields
 are the compound's output ports. 'instances' is an immutable list of
 (shape name, mat4) pairs passed by value -- compounds return part sets
@@ -75,12 +84,18 @@ BUILTINS = {
     "atan2": [(["f32", "f32"], "f32")],
     "pow": [(["f32", "f32"], "f32")],
     "sqrt": [(["f32"], "f32")],
-    "abs": [(["f32"], "f32")],
-    "min": [(["f32", "f32"], "f32")],
-    "max": [(["f32", "f32"], "f32")],
-    "clamp": [(["f32", "f32", "f32"], "f32")],
+    "abs": [(["f32"], "f32"), (["i32"], "i32")],
+    "min": [(["f32", "f32"], "f32"), (["i32", "i32"], "i32")],
+    "max": [(["f32", "f32"], "f32"), (["i32", "i32"], "i32")],
+    "clamp": [(["f32", "f32", "f32"], "f32"),
+              (["i32", "i32", "i32"], "i32")],
     "lerp": [(["f32", "f32", "f32"], "f32")],
-    "mod": [(["f32", "f32"], "f32")],
+    "mod": [(["f32", "f32"], "f32"), (["i32", "i32"], "i32")],
+    # Explicit numeric conversion (v0.34); no implicit conversion.
+    # i32(x) truncates toward zero and is a runtime error for
+    # NaN/inf/out-of-range; f32(x) is exact up to 2^24.
+    "i32": [(["f32"], "i32")],
+    "f32": [(["i32"], "f32")],
     "floor": [(["f32"], "f32")],
     "ceil": [(["f32"], "f32")],
     "round": [(["f32"], "f32")],
@@ -184,6 +199,7 @@ BUILTINS = {
     # type, so it lives in SPECIAL_BUILTINS below; the empty-array
     # constructors mirror instances_empty() / geometry_empty().
     "array_empty_f32": [([], ("array", "f32"))],
+    "array_empty_i32": [([], ("array", "i32"))],
     "array_empty_vec3": [([], ("array", "vec3"))],
     "array_empty_mat4": [([], ("array", "mat4"))],
     # Keyframe curves (v0.28): interpolate a values array over a
@@ -446,7 +462,7 @@ class Checker:
             else:  # Return
                 stmt.exprs = self._resolve_named_return(stmt, c)
                 for expr, port in zip(stmt.exprs, c.outputs):
-                    ty = self._check_expr(expr, env)
+                    ty = self._check_expr(expr, env, expected=port.ty)
                     if ty != port.ty:
                         raise CompileError(
                             f"return value for output port '{port.name}' of "
@@ -672,27 +688,44 @@ class Checker:
                         f"assert expects a bool, got {type_name(ty)}",
                         stmt.expr.line, stmt.expr.col)
             elif isinstance(stmt, A.For):
-                ty = self._check_expr(stmt.count, env)
-                if ty != "f32":
+                ty = self._check_expr(stmt.count, env, expected="i32")
+                if ty not in ("f32", "i32"):
                     raise CompileError(
-                        f"range() count must be f32, got {type_name(ty)}",
+                        f"range() count must be f32 or i32, got "
+                        f"{type_name(ty)}",
                         stmt.count.line, stmt.count.col)
+                stmt.var_ty = ty
                 if stmt.var in env:
                     raise CompileError(
                         f"loop variable '{stmt.var}' shadows an existing name",
                         stmt.line, stmt.col)
                 inner = dict(env)
-                inner[stmt.var] = "f32"
+                inner[stmt.var] = ty
                 self._check_scene(stmt.body, inner)
 
     # ---- expressions ----
-    def _check_expr(self, expr, env):
-        ty = self._check_expr_inner(expr, env)
+    def _check_expr(self, expr, env, expected=None):
+        # `expected` is the type the surrounding context wants, used
+        # only to type integer-form literals (v0.34): `4` is i32
+        # where an i32 is expected and f32 elsewhere. It never
+        # converts a non-literal value.
+        ty = self._check_expr_inner(expr, env, expected)
         expr.ty = ty
         return ty
 
-    def _check_expr_inner(self, expr, env):
+    @staticmethod
+    def _is_int_lit(expr):
+        return isinstance(expr, A.Num) and expr.int_value is not None
+
+    def _check_expr_inner(self, expr, env, expected=None):
         if isinstance(expr, A.Num):
+            if expected in ("i32", "-i32") and expr.int_value is not None:
+                limit = 2**31 if expected == "-i32" else 2**31 - 1
+                if expr.int_value > limit:
+                    raise CompileError(
+                        f"integer literal {expr.int_value} is out of "
+                        f"i32 range", expr.line, expr.col)
+                return "i32"
             return "f32"
         if isinstance(expr, A.Bool):
             return "bool"
@@ -738,8 +771,12 @@ class Checker:
                 f"{type_name(obj_ty)} has no field '{expr.name}'{hint}",
                 expr.line, expr.col)
         if isinstance(expr, A.Unary):
-            ty = self._check_expr(expr.expr, env)
-            if expr.op == "-" and ty in ("f32", "vec3"):
+            # -2147483648: the literal alone is out of i32 range,
+            # negated it is the minimum; "-i32" expected marks that.
+            inner_expected = "-i32" if (expr.op == "-"
+                                        and expected == "i32") else expected
+            ty = self._check_expr(expr.expr, env, expected=inner_expected)
+            if expr.op == "-" and ty in ("f32", "i32", "vec3"):
                 return ty
             if expr.op == "!" and ty == "bool":
                 return "bool"
@@ -747,15 +784,21 @@ class Checker:
                 f"unary '{expr.op}' does not apply to {type_name(ty)}",
                 expr.line, expr.col)
         if isinstance(expr, A.Binary):
-            return self._check_binary(expr, env)
+            return self._check_binary(expr, env, expected)
         if isinstance(expr, A.If):
             cond_ty = self._check_expr(expr.cond, env)
             if cond_ty != "bool":
                 raise CompileError(
                     f"if condition must be bool, got {type_name(cond_ty)}",
                     expr.cond.line, expr.cond.col)
-            then_ty = self._check_expr(expr.then, env)
-            else_ty = self._check_expr(expr.els, env)
+            then_ty = self._check_expr(expr.then, env, expected=expected)
+            else_expected = expected or (then_ty if then_ty == "i32"
+                                         else None)
+            else_ty = self._check_expr(expr.els, env,
+                                       expected=else_expected)
+            if else_ty == "i32" and then_ty == "f32" \
+                    and self._is_int_lit(expr.then):
+                then_ty = self._check_expr(expr.then, env, expected="i32")
             if then_ty != else_ty:
                 raise CompileError(
                     f"if branches must have the same type: then branch is "
@@ -763,30 +806,31 @@ class Checker:
                     expr.line, expr.col)
             return then_ty
         if isinstance(expr, A.Collect):
-            count_ty = self._check_expr(expr.count, env)
-            if count_ty != "f32":
+            count_ty = self._check_expr(expr.count, env, expected="i32")
+            if count_ty not in ("f32", "i32"):
                 raise CompileError(
-                    f"collect range() count must be f32, got "
+                    f"collect range() count must be f32 or i32, got "
                     f"{type_name(count_ty)}",
                     expr.count.line, expr.count.col)
+            expr.var_ty = count_ty
             if expr.var in env:
                 raise CompileError(
                     f"collect variable '{expr.var}' shadows an existing name",
                     expr.line, expr.col)
             inner = dict(env)
-            inner[expr.var] = "f32"
+            inner[expr.var] = count_ty
             body_ty = self._check_expr(expr.body, inner)
             if body_ty in ("instances", "splats", "geometry",
                            "field"):
                 return body_ty  # merge the set each iteration
-            if body_ty in ("f32", "vec3", "mat4"):
+            if body_ty in ("f32", "i32", "vec3", "mat4"):
                 # append each iteration's value (v0.27): collect is
                 # also how arrays are built procedurally
                 return ("array", body_ty)
             raise CompileError(
                 f"collect body must produce an instances, splats, "
-                f"geometry or field value (merged), or an f32, vec3 "
-                f"or mat4 value (collected into an array), got "
+                f"geometry or field value (merged), or an f32, i32, "
+                f"vec3 or mat4 value (collected into an array), got "
                 f"{type_name(body_ty)}",
                 expr.body.line, expr.body.col)
         if isinstance(expr, A.Fold):
@@ -796,14 +840,23 @@ class Checker:
                 raise CompileError(
                     "empty array literal [] has no element type to "
                     "infer; write array_empty_f32(), "
-                    "array_empty_vec3() or array_empty_mat4() "
+                    "array_empty_i32(), array_empty_vec3() or "
+                    "array_empty_mat4() "
                     "(like instances_empty())",
                     expr.line, expr.col)
-            elem_tys = [self._check_expr(e, env) for e in expr.elems]
+            elem_expected = expected[1] if is_array(expected) else None
+            elem_tys = [self._check_expr(e, env, expected=elem_expected)
+                        for e in expr.elems]
+            if "i32" in elem_tys:
+                # integer literals adapt to i32 elements
+                elem_tys = [
+                    self._check_expr(e, env, expected="i32")
+                    if ty == "f32" and self._is_int_lit(e) else ty
+                    for e, ty in zip(expr.elems, elem_tys)]
             elem_ty = elem_tys[0]
-            if elem_ty not in ("f32", "vec3", "mat4"):
+            if elem_ty not in ("f32", "i32", "vec3", "mat4"):
                 raise CompileError(
-                    f"array elements must be f32, vec3 or mat4, "
+                    f"array elements must be f32, i32, vec3 or mat4, "
                     f"got {type_name(elem_ty)} (arrays of "
                     f"{type_name(elem_ty)} are not supported yet)",
                     expr.elems[0].line, expr.elems[0].col)
@@ -817,15 +870,15 @@ class Checker:
             return ("array", elem_ty)
         if isinstance(expr, A.Index):
             obj_ty = self._check_expr(expr.obj, env)
-            index_ty = self._check_expr(expr.index, env)
+            index_ty = self._check_expr(expr.index, env, expected="i32")
             if not is_array(obj_ty):
                 raise CompileError(
                     f"indexing a[i] needs an array value, got "
                     f"{type_name(obj_ty)}",
                     expr.obj.line, expr.obj.col)
-            if index_ty != "f32":
+            if index_ty not in ("f32", "i32"):
                 raise CompileError(
-                    f"array index must be f32, got "
+                    f"array index must be f32 or i32, got "
                     f"{type_name(index_ty)}",
                     expr.index.line, expr.index.col)
             return obj_ty[1]
@@ -833,7 +886,7 @@ class Checker:
             inner = dict(env)
             for stmt in expr.stmts:
                 self._check_let(stmt, inner)
-            return self._check_expr(expr.expr, inner)
+            return self._check_expr(expr.expr, inner, expected=expected)
         raise AssertionError(f"unknown node {expr!r}")
 
     # ---- fold: pure state transition S(i+1) = body(S(i), i) (v0.11) ----
@@ -857,7 +910,7 @@ class Checker:
         plain bytes: numbers, bools, vectors, matrices, and structs of
         those. instances/splats/geometry/field are runtime values
         and cannot."""
-        if ty in ("f32", "bool", "vec3", "mat4"):
+        if ty in ("f32", "i32", "bool", "vec3", "mat4"):
             return True
         if is_struct(ty):
             return all(self._is_cacheable_type(t)
@@ -908,12 +961,13 @@ class Checker:
             self._free_vars(expr.index, bound, env, out)
 
     def _check_fold(self, expr, env):
-        count_ty = self._check_expr(expr.count, env)
-        if count_ty != "f32":
+        count_ty = self._check_expr(expr.count, env, expected="i32")
+        if count_ty not in ("f32", "i32"):
             raise CompileError(
-                f"fold range() count must be f32, got "
+                f"fold range() count must be f32 or i32, got "
                 f"{type_name(count_ty)}",
                 expr.count.line, expr.count.col)
+        expr.var_ty = count_ty
         for name, what in ((expr.var, "fold variable"),
                            (expr.state_var, "fold state variable")):
             if name in env:
@@ -934,9 +988,11 @@ class Checker:
             expr.checkpoint = int(cp)
         initial_ty = self._check_expr(expr.initial, env)
         inner = dict(env)
-        inner[expr.var] = "f32"
+        inner[expr.var] = count_ty
         inner[expr.state_var] = initial_ty
-        body_ty = self._check_expr(expr.body, inner)
+        body_ty = self._check_expr(
+            expr.body, inner,
+            expected=initial_ty if initial_ty in ("f32", "i32") else None)
         if not self._same_state_type(initial_ty, body_ty):
             raise CompileError(
                 f"fold body must return the next state with the same "
@@ -952,7 +1008,7 @@ class Checker:
             if not self._is_cacheable_type(initial_ty):
                 raise CompileError(
                     f"fold checkpoint state must be numeric "
-                    f"(f32/bool/vec3/mat4 or a state bundle of those), "
+                    f"(f32/i32/bool/vec3/mat4 or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
                     f"instances/splats/geometry/field/array cannot "
                     f"be checkpoint-cached",
@@ -966,7 +1022,7 @@ class Checker:
                         f"fold checkpoint captures '{name}' of type "
                         f"{type_name(env[name])}, which cannot enter "
                         f"the checkpoint cache key; captured parameters "
-                        f"must be numeric (f32/bool/vec3/mat4 or a "
+                        f"must be numeric (f32/i32/bool/vec3/mat4 or a "
                         f"bundle of those)",
                         expr.line, expr.col)
             expr.captured = [(name, env[name]) for name in captured]
@@ -1081,7 +1137,7 @@ class Checker:
             if not is_array(arg_ty):
                 raise CompileError(
                     f"array_len expects an array value (f32[], "
-                    f"vec3[] or mat4[]), got {type_name(arg_ty)}",
+                    f"i32[], vec3[] or mat4[]), got {type_name(arg_ty)}",
                     expr.args[0].line, expr.args[0].col)
             return "f32"
         if expr.name == "instances_one":
@@ -1136,11 +1192,12 @@ class Checker:
                     parts_arg.line, parts_arg.col)
             self._check_path_literal(expr.name, path_arg)
             if len(expr.args) == 3:
-                index_ty = self._check_expr(expr.args[2], env)
-                if index_ty != "f32":
+                index_ty = self._check_expr(expr.args[2], env,
+                                            expected="i32")
+                if index_ty not in ("f32", "i32"):
                     raise CompileError(
-                        "instances_prefix expects an f32 index as "
-                        f"its third argument, got {type_name(index_ty)}",
+                        "instances_prefix expects an f32 or i32 index "
+                        f"as its third argument, got {type_name(index_ty)}",
                         expr.args[2].line, expr.args[2].col)
             return "instances"
         if expr.name in ("instances_filter_path",
@@ -1190,11 +1247,43 @@ class Checker:
             self._check_shape_literal(expr.name, shape_arg)
             return "f32" if expr.name == "instances_count_shape" \
                 else "instances"
+        if expr.name in self.compounds:
+            comp = self.compounds[expr.name]
+            if any(e is not None for e in expr.arg_names):
+                expr.args = self._resolve_named_args(expr, comp)
+                expr.arg_names = [None] * len(expr.args)
+            if len(expr.args) != len(comp.inputs):
+                raise CompileError(
+                    f"compound '{expr.name}' takes {len(comp.inputs)} "
+                    f"argument(s) ({', '.join(p.name for p in comp.inputs)}), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            for arg, port in zip(expr.args, comp.inputs):
+                ty = self._check_expr(arg, env, expected=port.ty)
+                if ty != port.ty:
+                    hint = ""
+                    if {ty, port.ty} == {"i32", "f32"}:
+                        hint = ("; convert explicitly with "
+                                + ("f32(...)" if port.ty == "f32"
+                                   else "i32(...)"))
+                    raise CompileError(
+                        f"argument for input port '{port.name}' of compound "
+                        f"'{expr.name}': expected {type_name(port.ty)}, "
+                        f"got {type_name(ty)}{hint}", arg.line, arg.col)
+            return ("struct", expr.name)
         arg_tys = [self._check_expr(a, env) for a in expr.args]
         if expr.name in BUILTINS:
             self._reject_named_args(expr)
             for params, ret in BUILTINS[expr.name]:
-                if arg_tys == params:
+                if len(arg_tys) != len(params):
+                    continue
+                # integer literals adapt to an i32 parameter
+                if all(ty == param or (param == "i32"
+                                       and self._is_int_lit(a))
+                       for a, ty, param in zip(expr.args, arg_tys,
+                                               params)):
+                    for a, ty, param in zip(expr.args, arg_tys, params):
+                        if param == "i32" and ty != "i32":
+                            self._check_expr(a, env, expected="i32")
                     return ret
             sigs = " or ".join(
                 f"{expr.name}({', '.join(type_name(t) for t in p)})"
@@ -1203,48 +1292,38 @@ class Checker:
             raise CompileError(
                 f"no matching builtin: expected {sigs}, got "
                 f"{expr.name}({got})", expr.line, expr.col)
-        if expr.name in self.compounds:
-            comp = self.compounds[expr.name]
-            if any(e is not None for e in expr.arg_names):
-                ordered = self._resolve_named_args(expr, comp)
-                ty_of = {id(a): t for a, t in zip(expr.args, arg_tys)}
-                expr.args = ordered
-                arg_tys = [ty_of[id(a)] for a in ordered]
-                expr.arg_names = [None] * len(ordered)
-            if len(arg_tys) != len(comp.inputs):
-                raise CompileError(
-                    f"compound '{expr.name}' takes {len(comp.inputs)} "
-                    f"argument(s) ({', '.join(p.name for p in comp.inputs)}), "
-                    f"got {len(arg_tys)}", expr.line, expr.col)
-            for arg, ty, port in zip(expr.args, arg_tys, comp.inputs):
-                if ty != port.ty:
-                    raise CompileError(
-                        f"argument for input port '{port.name}' of compound "
-                        f"'{expr.name}': expected {type_name(port.ty)}, "
-                        f"got {type_name(ty)}", arg.line, arg.col)
-            return ("struct", expr.name)
         raise CompileError(
             f"unknown function or compound '{expr.name}'"
             + _suggest(expr.name, list(ALL_BUILTIN_NAMES)
                        + list(self.compounds)),
             expr.line, expr.col)
 
-    def _check_binary(self, expr, env):
-        lt = self._check_expr(expr.lhs, env)
-        rt = self._check_expr(expr.rhs, env)
+    def _check_binary(self, expr, env, expected=None):
         op = expr.op
+        # An i32 result expected from context (i32 port etc.) types
+        # integer literals on both sides; otherwise a literal adapts
+        # to an i32 other operand. Non-literals never convert.
+        operand_expected = "i32" if (op == "%" or (expected == "i32"
+                                     and op in ("+", "-", "*", "/"))) \
+            else None
+        lt = self._check_expr(expr.lhs, env, expected=operand_expected)
+        rt = self._check_expr(
+            expr.rhs, env,
+            expected=operand_expected or (lt if lt == "i32" else None))
+        if rt == "i32" and lt == "f32" and self._is_int_lit(expr.lhs):
+            lt = self._check_expr(expr.lhs, env, expected="i32")
         result = None
         if op in ("&&", "||"):
             if lt == rt == "bool":
                 result = "bool"
         elif op in ("==", "!="):
-            if lt == rt and lt in ("f32", "bool"):
+            if lt == rt and lt in ("f32", "i32", "bool"):
                 result = "bool"
         elif op in ("<", "<=", ">", ">="):
-            if lt == rt == "f32":
+            if lt == rt and lt in ("f32", "i32"):
                 result = "bool"
         elif op in ("+", "-"):
-            if lt == rt and lt in ("f32", "vec3"):
+            if lt == rt and lt in ("f32", "i32", "vec3"):
                 result = lt
             elif op == "+" and lt == rt == "instances":
                 result = "instances"  # merge (concatenation)
@@ -1257,8 +1336,8 @@ class Checker:
             elif op == "+" and is_array(lt) and lt == rt:
                 result = lt  # concatenation
         elif op == "*":
-            if lt == rt == "f32":
-                result = "f32"
+            if lt == rt and lt in ("f32", "i32"):
+                result = lt
             elif {lt, rt} == {"vec3", "f32"}:
                 result = "vec3"
             elif lt == rt == "mat4":
@@ -1273,13 +1352,23 @@ class Checker:
                 result = "geometry"  # transform whole mesh
             elif lt == "mat4" and rt == "field":
                 result = "field"  # transform the domain
-        elif op == "/":
-            if lt == rt == "f32":
-                result = "f32"
-            elif lt == "vec3" and rt == "f32":
+        elif op in ("/", "%"):
+            if lt == rt and lt in ("f32", "i32") and \
+                    not (op == "%" and lt == "f32"):
+                result = lt
+            elif op == "/" and lt == "vec3" and rt == "f32":
                 result = "vec3"
         if result is None:
             hint = ""
+            if {lt, rt} == {"i32", "f32"}:
+                hint = ("; i32 and f32 do not mix implicitly -- "
+                        "convert explicitly with f32(...) or i32(...) "
+                        "(an integer literal is i32 next to an i32 "
+                        "operand and f32 otherwise; write 4.0 for f32)")
+            elif op == "%" and lt == rt == "f32":
+                hint = "; for float remainder use mod(a, b)"
+            elif "i32" in (lt, rt):
+                hint = "; convert the i32 with f32(...) first"
             for ty in (lt, rt):
                 if is_struct(ty):
                     ports = ", ".join(

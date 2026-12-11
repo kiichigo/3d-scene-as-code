@@ -2,6 +2,8 @@
 
 Representation:
   f32  -> float
+  i32  -> i32 (v0.34; + - * wrap, / % via runtime helpers that
+               error on a zero divisor instead of LLVM poison)
   bool -> i1
   vec3 -> <3 x float>
   mat4 -> <16 x float>, column-major (element col*4+row)
@@ -36,10 +38,11 @@ def is_array(ty):
     return isinstance(ty, tuple) and ty[0] == "array"
 
 
-ELEM_FLOATS = {"f32": 1, "vec3": 3, "mat4": 16}
+ELEM_FLOATS = {"f32": 1, "i32": 1, "vec3": 3, "mat4": 16}
 
 IR_TYPE = {
     "f32": "float",
+    "i32": "i32",
     "bool": "i1",
     "vec3": "<3 x float>",
     "mat4": "<16 x float>",
@@ -149,6 +152,13 @@ class Codegen:
             "declare float @llvm.maxnum.f32(float, float)",
             "declare void @rt_instance(ptr, ptr)",
             "declare void @rt_output_f32(float)",
+            "declare void @rt_output_i32(i32)",
+            "declare void @rt_assert_cmp_i32(i32, i32, ptr, ptr, "
+            "i32, i32)",
+            "declare i32 @rt_i32_div(i32, i32)",
+            "declare i32 @rt_i32_rem(i32, i32)",
+            "declare i32 @rt_f32_to_i32(float)",
+            "declare i32 @llvm.abs.i32(i32, i1)",
             "declare void @rt_output_bool(i32)",
             "declare void @rt_output_vec3(float, float, float)",
             "declare void @rt_output_mat4(ptr)",
@@ -248,6 +258,7 @@ class Codegen:
             "declare ptr @rt_array_collect_append(ptr, ptr)",
             "declare float @rt_array_len(ptr)",
             "declare void @rt_array_get(ptr, float, ptr)",
+            "declare void @rt_array_get_i32(ptr, i32, ptr)",
             # keyframe curves (v0.28): times/values arrays + t +
             # smooth flag; vec3/mat4 results via out buffer
             "declare float @rt_keyframe_f32(ptr, ptr, float, i32)",
@@ -347,6 +358,8 @@ class Codegen:
                 ty = stmt.expr.ty
                 if ty == "f32":
                     fb.emit(f"call void @rt_output_f32(float {v})")
+                elif ty == "i32":
+                    fb.emit(f"call void @rt_output_i32(i32 {v})")
                 elif ty == "bool":
                     t = fb.fresh("b")
                     fb.emit(f"{t} = zext i1 {v} to i32")
@@ -376,6 +389,21 @@ class Codegen:
         expr = stmt.expr
         if (isinstance(expr, A.Binary)
                 and expr.op in ("==", "!=", "<", "<=", ">", ">=")
+                and expr.lhs.ty == "i32"):
+            a = self.gen_expr(fb, expr.lhs, env)
+            b = self.gen_expr(fb, expr.rhs, env)
+            pred = {"==": "eq", "!=": "ne", "<": "slt",
+                    "<=": "sle", ">": "sgt", ">=": "sge"}[expr.op]
+            cmpv = self.binop(fb, f"icmp {pred}", "i32", a, b)
+            t = fb.fresh("b")
+            fb.emit(f"{t} = zext i1 {cmpv} to i32")
+            op_ptr = self.string_global(expr.op)
+            fb.emit(f"call void @rt_assert_cmp_i32(i32 {t}, "
+                    f"i32 {stmt.line}, ptr {label_ptr}, "
+                    f"ptr {op_ptr}, i32 {a}, i32 {b})")
+            return
+        if (isinstance(expr, A.Binary)
+                and expr.op in ("==", "!=", "<", "<=", ">", ">=")
                 and expr.lhs.ty == "f32"):
             a = self.gen_expr(fb, expr.lhs, env)
             b = self.gen_expr(fb, expr.rhs, env)
@@ -395,18 +423,39 @@ class Codegen:
         fb.emit(f"call void @rt_assert(i32 {t}, i32 {stmt.line}, "
                 f"ptr {label_ptr})")
 
+    def loop_slot(self, fb, var_ty):
+        """Loop-variable slot initialized to 0 (f32 or i32, v0.34)."""
+        slot = fb.alloca(IR_TYPE[var_ty], "loopvar")
+        zero = "0" if var_ty == "i32" else "0.0"
+        fb.emit(f"store {IR_TYPE[var_ty]} {zero}, ptr {slot}")
+        return slot
+
+    def loop_cond(self, fb, slot, var_ty, count):
+        cur = fb.fresh("i")
+        fb.emit(f"{cur} = load {IR_TYPE[var_ty]}, ptr {slot}")
+        cmpv = fb.fresh("cmp")
+        if var_ty == "i32":
+            fb.emit(f"{cmpv} = icmp slt i32 {cur}, {count}")
+        else:
+            fb.emit(f"{cmpv} = fcmp olt float {cur}, {count}")
+        return cur, cmpv
+
+    def loop_step(self, fb, slot, var_ty, cur):
+        nxt = fb.fresh("inext")
+        if var_ty == "i32":
+            fb.emit(f"{nxt} = add i32 {cur}, 1")
+        else:
+            fb.emit(f"{nxt} = fadd float {cur}, 1.0")
+        fb.emit(f"store {IR_TYPE[var_ty]} {nxt}, ptr {slot}")
+
     def gen_for(self, fb, stmt, env):
         count = self.gen_expr(fb, stmt.count, env)
-        slot = fb.alloca("float", "loopvar")
-        fb.emit(f"store float 0.0, ptr {slot}")
+        slot = self.loop_slot(fb, stmt.var_ty)
         cond_label = fb.start_block()
         # placeholder branch from previous block is emitted below by patching:
         # we emitted nothing yet into the previous block, so add branch there.
         fb.blocks[-2][1].append(f"  br label %{cond_label}")
-        cur = fb.fresh("i")
-        fb.emit(f"{cur} = load float, ptr {slot}")
-        cmpv = fb.fresh("cmp")
-        fb.emit(f"{cmpv} = fcmp olt float {cur}, {count}")
+        cur, cmpv = self.loop_cond(fb, slot, stmt.var_ty, count)
         body_label = fb.start_block()
         exit_label = None  # created after body
         cond_block = fb.blocks[-2]
@@ -414,9 +463,7 @@ class Codegen:
         inner[stmt.var] = cur
         self.gen_scene_stmts(fb, stmt.body, inner)
         # increment and jump back
-        nxt = fb.fresh("inext")
-        fb.emit(f"{nxt} = fadd float {cur}, 1.0")
-        fb.emit(f"store float {nxt}, ptr {slot}")
+        self.loop_step(fb, slot, stmt.var_ty, cur)
         fb.emit(f"br label %{cond_label}")
         exit_label = fb.start_block()
         cond_block[1].append(
@@ -473,6 +520,11 @@ class Codegen:
     # ---- expressions ----
     def gen_expr(self, fb, expr, env):
         if isinstance(expr, A.Num):
+            if expr.ty == "i32":
+                # 2147483648 only reaches here negated (checker);
+                # wrap to the i32 bit pattern's signed reading.
+                v = expr.int_value
+                return str(v - 2**32 if v >= 2**31 else v)
             return f32_const(expr.value)
         if isinstance(expr, A.Bool):
             return "true" if expr.value else "false"
@@ -497,6 +549,8 @@ class Codegen:
                 t = fb.fresh("not")
                 fb.emit(f"{t} = xor i1 {v}, true")
                 return t
+            if expr.ty == "i32":
+                return self.binop(fb, "sub", "i32", "0", v)
             return self._fneg(fb, expr.ty, v)
         if isinstance(expr, A.Binary):
             return self.gen_binary(fb, expr, env)
@@ -524,6 +578,11 @@ class Codegen:
         """Store one element's packed floats into buf at float
         offset; returns the next offset."""
         n = ELEM_FLOATS[elem_ty]
+        if elem_ty == "i32":
+            # packed-float array storage holds the i32 bit pattern
+            t = fb.fresh("bits")
+            fb.emit(f"{t} = bitcast i32 {value} to float")
+            value = t
         comps = [value] if n == 1 else \
             [self.extract_n(fb, value, i, n) for i in range(n)]
         for c in comps:
@@ -546,6 +605,10 @@ class Codegen:
             comps.append(v)
         if elem_ty == "f32":
             return comps[0]
+        if elem_ty == "i32":
+            t = fb.fresh("bits")
+            fb.emit(f"{t} = bitcast float {comps[0]} to i32")
+            return t
         if elem_ty == "vec3":
             return self.build_vec3(fb, comps)
         return self.build_mat4(fb, comps)
@@ -568,8 +631,12 @@ class Codegen:
         index = self.gen_expr(fb, expr.index, env)
         ef = ELEM_FLOATS[expr.ty]
         buf = fb.alloca(f"[{ef} x float]", "array_elem")
-        fb.emit(f"call void @rt_array_get(ptr {arr}, "
-                f"float {index}, ptr {buf})")
+        if expr.index.ty == "i32":
+            fb.emit(f"call void @rt_array_get_i32(ptr {arr}, "
+                    f"i32 {index}, ptr {buf})")
+        else:
+            fb.emit(f"call void @rt_array_get(ptr {arr}, "
+                    f"float {index}, ptr {buf})")
         return self.load_elem(fb, expr.ty, buf)
 
     def _fneg(self, fb, ty, v):
@@ -622,14 +689,10 @@ class Codegen:
         else:
             fb.emit(f"{empty} = call ptr @rt_{expr.ty}_empty()")
         fb.emit(f"store ptr {empty}, ptr {acc_slot}")
-        slot = fb.alloca("float", "loopvar")
-        fb.emit(f"store float 0.0, ptr {slot}")
+        slot = self.loop_slot(fb, expr.var_ty)
         cond_label = fb.start_block()
         fb.blocks[-2][1].append(f"  br label %{cond_label}")
-        cur = fb.fresh("i")
-        fb.emit(f"{cur} = load float, ptr {slot}")
-        cmpv = fb.fresh("cmp")
-        fb.emit(f"{cmpv} = fcmp olt float {cur}, {count}")
+        cur, cmpv = self.loop_cond(fb, slot, expr.var_ty, count)
         body_label = fb.start_block()
         cond_block = fb.blocks[-2]
         inner = dict(env)
@@ -656,9 +719,7 @@ class Codegen:
                     f"@rt_{expr.ty}_collect_append(ptr {acc}, "
                     f"ptr {body_val})")
         fb.emit(f"store ptr {merged}, ptr {acc_slot}")
-        nxt = fb.fresh("inext")
-        fb.emit(f"{nxt} = fadd float {cur}, 1.0")
-        fb.emit(f"store float {nxt}, ptr {slot}")
+        self.loop_step(fb, slot, expr.var_ty, cur)
         fb.emit(f"br label %{cond_label}")
         exit_label = fb.start_block()
         cond_block[1].append(
@@ -673,7 +734,7 @@ class Codegen:
 
     def state_size(self, ty):
         """Serialized size of a cacheable (numeric) value, in bytes."""
-        if ty in ("f32", "bool"):
+        if ty in ("f32", "i32", "bool"):
             return 4
         if ty == "vec3":
             return 12
@@ -693,6 +754,9 @@ class Codegen:
 
         if ty == "f32":
             fb.emit(f"store float {value}, ptr {slot_ptr(offset)}")
+            return offset + 4
+        if ty == "i32":
+            fb.emit(f"store i32 {value}, ptr {slot_ptr(offset)}")
             return offset + 4
         if ty == "bool":
             t = fb.fresh("b")
@@ -726,6 +790,10 @@ class Codegen:
         if ty == "f32":
             t = fb.fresh("ld")
             fb.emit(f"{t} = load float, ptr {slot_ptr(offset)}")
+            return t, offset + 4
+        if ty == "i32":
+            t = fb.fresh("ld")
+            fb.emit(f"{t} = load i32, ptr {slot_ptr(offset)}")
             return t, offset + 4
         if ty == "bool":
             t = fb.fresh("ld")
@@ -772,10 +840,15 @@ class Codegen:
         order, just fewer of them.
         """
         count = self.gen_expr(fb, expr.count, env)
+        # the checkpoint runtime speaks float step counts
+        count_f = count
+        if expr.var_ty == "i32":
+            count_f = fb.fresh("countf")
+            fb.emit(f"{count_f} = sitofp i32 {count} to float")
         initial = self.gen_expr(fb, expr.initial, env)
         state_ty = expr.ty
         acc_slot = fb.alloca(self.ir_type_of(state_ty), "fold_acc")
-        slot = fb.alloca("float", "loopvar")
+        slot = fb.alloca(IR_TYPE[expr.var_ty], "loopvar")
         checkpoint = expr.checkpoint
         key_id = key_buf = key_len = init_buf = state_buf = None
         state_len = 0
@@ -804,25 +877,28 @@ class Codegen:
             fb.emit(
                 f"{start} = call i64 @rt_sim_cache_lookup(ptr {key_id}, "
                 f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
-                f"ptr {state_buf}, i64 {state_len}, float {count}, "
+                f"ptr {state_buf}, i64 {state_len}, float {count_f}, "
                 f"i64 {checkpoint})")
             fb.emit(f"store i64 {start}, ptr {start_slot}")
-            start_f = fb.fresh("simstartf")
-            fb.emit(f"{start_f} = sitofp i64 {start} to float")
-            fb.emit(f"store float {start_f}, ptr {slot}")
+            if expr.var_ty == "i32":
+                start_i = fb.fresh("simstarti")
+                fb.emit(f"{start_i} = trunc i64 {start} to i32")
+                fb.emit(f"store i32 {start_i}, ptr {slot}")
+            else:
+                start_f = fb.fresh("simstartf")
+                fb.emit(f"{start_f} = sitofp i64 {start} to float")
+                fb.emit(f"store float {start_f}, ptr {slot}")
             resumed, _ = self.deserialize(fb, state_ty, state_buf, 0)
             fb.emit(f"store {self.ir_type_of(state_ty)} {resumed}, "
                     f"ptr {acc_slot}")
         else:
             fb.emit(f"store {self.ir_type_of(state_ty)} {initial}, "
                     f"ptr {acc_slot}")
-            fb.emit(f"store float 0.0, ptr {slot}")
+            zero = "0" if expr.var_ty == "i32" else "0.0"
+            fb.emit(f"store {IR_TYPE[expr.var_ty]} {zero}, ptr {slot}")
         cond_label = fb.start_block()
         fb.blocks[-2][1].append(f"  br label %{cond_label}")
-        cur = fb.fresh("i")
-        fb.emit(f"{cur} = load float, ptr {slot}")
-        cmpv = fb.fresh("cmp")
-        fb.emit(f"{cmpv} = fcmp olt float {cur}, {count}")
+        cur, cmpv = self.loop_cond(fb, slot, expr.var_ty, count)
         body_label = fb.start_block()
         cond_block = fb.blocks[-2]
         acc = fb.fresh("state")
@@ -835,16 +911,18 @@ class Codegen:
                 f"ptr {acc_slot}")
         if checkpoint is not None:
             self.serialize(fb, body_val, state_ty, state_buf, 0)
+            cur_f = cur
+            if expr.var_ty == "i32":
+                cur_f = fb.fresh("curf")
+                fb.emit(f"{cur_f} = sitofp i32 {cur} to float")
             done_step = fb.fresh("simstep")
-            fb.emit(f"{done_step} = fadd float {cur}, 1.0")
+            fb.emit(f"{done_step} = fadd float {cur_f}, 1.0")
             fb.emit(
                 f"call void @rt_sim_cache_store_maybe(ptr {key_id}, "
                 f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
                 f"ptr {state_buf}, i64 {state_len}, "
                 f"float {done_step}, i64 {checkpoint})")
-        nxt = fb.fresh("inext")
-        fb.emit(f"{nxt} = fadd float {cur}, 1.0")
-        fb.emit(f"store float {nxt}, ptr {slot}")
+        self.loop_step(fb, slot, expr.var_ty, cur)
         fb.emit(f"br label %{cond_label}")
         exit_label = fb.start_block()
         cond_block[1].append(
@@ -857,10 +935,10 @@ class Codegen:
             fb.emit(
                 f"call void @rt_sim_cache_remember(ptr {key_id}, "
                 f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
-                f"ptr {state_buf}, i64 {state_len}, float {count})")
+                f"ptr {state_buf}, i64 {state_len}, float {count_f})")
             start = fb.fresh("simstart")
             fb.emit(f"{start} = load i64, ptr {start_slot}")
-            fb.emit(f"call void @rt_sim_record_steps(float {count}, "
+            fb.emit(f"call void @rt_sim_record_steps(float {count_f}, "
                     f"i64 {start})")
         return result
 
@@ -875,9 +953,16 @@ class Codegen:
             if lt == "bool":
                 return self.binop(
                     fb, "icmp eq" if op == "==" else "icmp ne", "i1", a, b)
+            if lt == "i32":
+                return self.binop(
+                    fb, "icmp eq" if op == "==" else "icmp ne", "i32", a, b)
             pred = "oeq" if op == "==" else "one"
             return self.binop(fb, f"fcmp {pred}", "float", a, b)
         if op in ("<", "<=", ">", ">="):
+            if lt == "i32":
+                pred = {"<": "slt", "<=": "sle",
+                        ">": "sgt", ">=": "sge"}[op]
+                return self.binop(fb, f"icmp {pred}", "i32", a, b)
             pred = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}[op]
             return self.binop(fb, f"fcmp {pred}", "float", a, b)
         if op in ("+", "-"):
@@ -892,9 +977,14 @@ class Codegen:
                 fb.emit(f"{t} = call ptr @rt_array_concat(ptr {a}, "
                         f"ptr {b})")
                 return t
+            if lt == "i32":
+                return self.binop(fb, "add" if op == "+" else "sub",
+                                  "i32", a, b)
             ir_op = "fadd" if op == "+" else "fsub"
             return self.binop(fb, ir_op, IR_TYPE[lt], a, b)
         if op == "*":
+            if lt == "i32":
+                return self.binop(fb, "mul", "i32", a, b)
             if lt == "f32":
                 return self.binop(fb, "fmul", "float", a, b)
             if lt == "vec3" and rt == "f32":
@@ -912,7 +1002,14 @@ class Codegen:
                 fb.emit(f"{t} = call ptr @rt_{rt}_transform(ptr {ptr}, "
                         f"ptr {b})")
                 return t
-        if op == "/":
+        if op in ("/", "%"):
+            if lt == "i32":
+                # runtime helpers: zero divisor is a runtime error,
+                # not LLVM poison; INT_MIN / -1 wraps (v0.34)
+                t = fb.fresh("idiv" if op == "/" else "irem")
+                fn = "rt_i32_div" if op == "/" else "rt_i32_rem"
+                fb.emit(f"{t} = call i32 @{fn}(i32 {a}, i32 {b})")
+                return t
             if lt == "f32":
                 return self.binop(fb, "fdiv", "float", a, b)
             if lt == "vec3":
@@ -979,6 +1076,10 @@ class Codegen:
             t = fb.fresh("prefixed")
             if len(expr.args) == 3:
                 index = self.gen_expr(fb, expr.args[2], env)
+                if expr.args[2].ty == "i32":
+                    conv = fb.fresh("indexf")
+                    fb.emit(f"{conv} = sitofp i32 {index} to float")
+                    index = conv
                 fb.emit(f"{t} = call ptr @rt_instances_prefix_index"
                         f"(ptr {parts}, ptr {gname}, float {index})")
             else:
@@ -1222,6 +1323,30 @@ class Codegen:
         if name == "translation_of":
             comps = [self.extract_n(fb, args[0], 12 + i, 16) for i in range(3)]
             return self.build_vec3(fb, comps)
+        if name == "i32":
+            t = fb.fresh("toi32")
+            fb.emit(f"{t} = call i32 @rt_f32_to_i32(float {args[0]})")
+            return t
+        if name == "f32":
+            t = fb.fresh("tof32")
+            fb.emit(f"{t} = sitofp i32 {args[0]} to float")
+            return t
+        if name == "abs" and expr.args[0].ty == "i32":
+            t = fb.fresh("abs")
+            fb.emit(f"{t} = call i32 @llvm.abs.i32(i32 {args[0]}, "
+                    f"i1 false)")
+            return t
+        if name in ("min", "max") and expr.args[0].ty == "i32":
+            pred = "slt" if name == "min" else "sgt"
+            cond = self.binop(fb, f"icmp {pred}", "i32",
+                              args[0], args[1])
+            return self._select(fb, cond, "i32", args[0], args[1])
+        if name == "clamp" and expr.args[0].ty == "i32":
+            lo = self.gen_builtin(fb, "max", [args[0], args[1]], expr)
+            # gen_builtin dispatch keys off expr.args[0].ty, which
+            # is still the original i32 argument -- correct here.
+            cond = self.binop(fb, "icmp slt", "i32", lo, args[2])
+            return self._select(fb, cond, "i32", lo, args[2])
         if name in ("sin", "cos", "sqrt", "abs"):
             intr = {"sin": "llvm.sin", "cos": "llvm.cos",
                     "sqrt": "llvm.sqrt", "abs": "llvm.fabs"}[name]
@@ -1237,6 +1362,11 @@ class Codegen:
             lo = self.gen_builtin(fb, "max", [args[0], args[1]], expr)
             return self.gen_builtin(fb, "min", [lo, args[2]], expr)
         if name == "mod":
+            if expr.args[0].ty == "i32":
+                t = fb.fresh("irem")
+                fb.emit(f"{t} = call i32 @rt_i32_rem"
+                        f"(i32 {args[0]}, i32 {args[1]})")
+                return t
             return self.binop(fb, "frem", "float", args[0], args[1])
         if name in ("floor", "ceil", "round"):
             t = fb.fresh(name)
@@ -1275,8 +1405,8 @@ class Codegen:
                     + f", ptr {ptr}, float {args[3]}, "
                     + ", ".join(f"float {c}" for c in color) + ")")
             return t
-        if name in ("array_empty_f32", "array_empty_vec3",
-                    "array_empty_mat4"):
+        if name in ("array_empty_f32", "array_empty_i32",
+                    "array_empty_vec3", "array_empty_mat4"):
             elem_ty = name.rsplit("_", 1)[1]
             t = fb.fresh("empty")
             fb.emit(f"{t} = call ptr @rt_array_empty"

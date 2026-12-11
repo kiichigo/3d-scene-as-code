@@ -1,0 +1,3 @@
+{"instances": [], "outputs": [],
+ "assert_fail_contains": [
+  "assert FAIL \"chair count\": 12 == 13 is false"]}

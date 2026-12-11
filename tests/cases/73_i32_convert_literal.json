@@ -1,0 +1,4 @@
+{"instances": null,
+ "outputs": [{"kind": "f32", "v": 4.5}, {"kind": "i32", "v": 2},
+             {"kind": "i32", "v": -2}, {"kind": "f32", "v": 1.5},
+             {"kind": "i32", "v": 228}]}

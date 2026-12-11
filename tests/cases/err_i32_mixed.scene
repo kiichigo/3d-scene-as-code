@@ -1,0 +1,5 @@
+scene {
+  let n = i32(3);
+  let x = 1.5;
+  output n + x;
+}

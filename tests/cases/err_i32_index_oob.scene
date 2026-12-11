@@ -1,0 +1,4 @@
+scene {
+  let xs = [1.0, 2.0, 3.0];
+  output xs[i32(5)];
+}

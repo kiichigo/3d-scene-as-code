@@ -1,0 +1,21 @@
+// Literal typing (v0.34): `4` with no i32 context stays f32
+// (existing code unchanged), `4.0` is always f32, conversions are
+// explicit, and a count product needs no round() bridge.
+scene {
+  let x = 4;
+  output x + 0.5;
+  output i32(2.9);
+  output i32(-2.9);
+  output f32(i32(3)) * 0.5;
+  // the splat-leaf count that used to need round(): 380 * 0.6 in
+  // f32 lands slightly above 228; as an i32 product it is exact.
+  let leaves = i32(380) * 3 / 5;
+  output leaves;
+  assert "exact count" leaves == 228;
+  let chairs = collect i in range(8.0) {
+    instances_one("chair",
+      mat4_translation(vec3(2.0 * cos(tau * i / 8.0), 0.0,
+                            2.0 * sin(tau * i / 8.0))))
+  };
+  assert "f32 loop var still works" instances_count(chairs) == 8.0;
+}

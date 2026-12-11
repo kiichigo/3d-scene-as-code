@@ -266,14 +266,17 @@ scene {
   時間変化であり、出現・消滅の表現は別途設計が要る）。
 - **assert失敗時は書き出さない**：シーン自身の検証に失敗した結果を
   黙ってUSD化しない。空シーン（インスタンス0）は警告して空ステージを書く。
-- **検証できていないこと**：USDライブラリ（pxr）は入れていないため、
-  「実レンダラ／usdviewで開けること」は未検証。形式の正しさはUSD仕様の
-  知識に基づく範囲で担保している（#usda 1.0 ヘッダ、ステージメタデータ、
-  def prim、xformOpOrder、timeSamples、primvars:displayColor の書式）。
-  特に displayColor の interpolation 明示やコメント行の可否は仕様知識に
-  基づく判断で、実機確認は将来pxrを入れるか外部ツールで開いた時点で
-  行う。検証済みなのは、生成USDAをパースし直して数値出力（部品数・
-  形状内訳・行列・timeSamples）と一致することまで（tests/test_export_usd.py）。
+- **実USD実装での検証（v0.26）**：usd-core 26.11（pxr）を検証専用
+  venv（~/workspace/venvs/usd、プロジェクトの実行時依存ではない）に
+  入れ、chair/stairs/desk_room/room/pendulum（timeSamples）/geometry
+  例のUSDAを `Usd.Stage.Open` で開いて、defaultPrim・metersPerUnit・
+  upAxis・プリム階層（由来パスScope）・行列・timeSamples・Meshの
+  points/faceVertexIndices・Cube size・displayColor が数値出力と
+  一致することを確認した（tests/test_usd_pxr.py、pxr無し環境では
+  スキップ）。displayColor の interpolation 明示やコメント行も
+  実装に受理された。修正は不要だった。未実施なのはレンダラでの
+  描画（Storm/Hydra経由の表示）で、usd-core wheelには usdrecord が
+  同梱されないため。
 
 ## 手続き的ガウシアンスプラッティング（v0.10）
 
@@ -613,7 +616,10 @@ fold（v0.11）で回すため、グラフは非循環のまま、決定的評�
   エラーケースはメッセージ内容まで検証、最適化で境界が消えたことも検証。
 - `tests/test_export_usd.py`：生成USDAをパースし直し、数値出力と
   部品数・行列・timeSamplesが一致することを検証（v0.9）。
-  実レンダラで開けることの検証ではない（pxr無し）。
+- `tests/test_usd_pxr.py`：実USD実装（pxr、usd-core）でUSDAを開き、
+  ステージメタデータ・プリム階層・行列・timeSamples・Meshが
+  数値出力と一致することを検証（v0.26、検証専用venv、pxr無しは
+  スキップ）。レンダラでの描画確認ではない。
 - `tools/preview.py`：インスタンス配置の上面図SVG。ビューポートは著作の場
   ではなく検証装置、という位置づけ。
 - `tests/test_export_ply.py`：生成PLYをパースし直し、数値出力と

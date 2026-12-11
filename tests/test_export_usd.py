@@ -4,8 +4,9 @@
 The generated USDA is parsed back and compared against the numeric
 instance output of the same scene (the source of truth): prim
 structure, per-shape counts, transform matrices, and timeSamples
-must agree. This verifies our text generation and mapping; it does
-not verify that a real USD renderer accepts the file (no pxr here).
+must agree. This verifies our text generation and mapping; opening
+the file with the real USD implementation (pxr) is covered by
+tests/test_usd_pxr.py (v0.26).
 
 Run: python3 tests/test_export_usd.py
 """

@@ -743,10 +743,29 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
 - テスト59＋エラー6件追加。133ケース全合格、境界消去維持、
   他検証群も全合格。
 
+## 2026-12-11 v0.26 USDエクスポートの実検証（usd-core）
+
+- usd-core 26.11（OpenUSD公式Pythonバインディング、pxr）を
+  PyPIから検証専用venv（~/workspace/venvs/usd、venv全体223MB、
+  pxr本体156MB）へ導入。プロジェクトの実行時依存にはしない。
+  テレメトリ等の外部送信は確認されなかった（pxr内に該当する
+  文字列なし、実行時の通信もなし）。
+- tests/test_usd_pxr.py 新規6件（pxr無し環境ではスキップ）：
+  chair/stairs/desk_room/room/pendulum（8フレーム）/geometry例の
+  USDAを Usd.Stage.Open で開き、defaultPrim・metersPerUnit・
+  upAxis・由来パスScope階層・行列（形状種別ごとの多重集合）・
+  timeSamples・Mesh points/indices・Cube size・displayColor・
+  ワールドbbox（pxr側の合成計算）が数値出力と一致することを確認。
+- 問題は見つからず、export_usd.py の修正は不要だった。
+  displayColor interpolation 明示・コメント行・timeSamples書式は
+  実装にそのまま受理された。
+- 既知の制限：レンダラでの描画（Storm/Hydra）は未実施。
+  usd-core wheelに usdrecord が同梱されないため。
+
 ## 現在の状態
 
 - テスト133ケース全合格＋プレビューZバッファの単体確認
-  ＋USDエクスポート検証9件＋PLYエクスポート検証6件
+  ＋USDエクスポート検証9件＋実USD（pxr）検証6件＋PLYエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証2件＋ジオメトリプレビュー検証1件
   ＋レンダラ検証6件＋干渉チェックCLI検証3件＋構造的差分検証13件。

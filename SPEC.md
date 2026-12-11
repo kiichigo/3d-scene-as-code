@@ -1068,7 +1068,10 @@ Xform（`xformOp:transform` に行列）＋子Cube（`size = 1` の単位箱、
 `--frames N --dt D` では各部品の変換が timeSamples（timeCode 0..N-1、
 `timeCodesPerSecond = 1/D`）になる。フレーム間で部品数・形状列が
 変わるシーンはエラー。assert失敗時は書き出さない。
-数値出力が正で、USDAはそのビュー（実レンダラでの表示確認は未実施）。
+数値出力が正で、USDAはそのビュー。v0.26で実USD実装（pxr、
+usd-core 26.11）で開けること・行列/timeSamples/Meshが数値出力と
+一致することを検証済み（tests/test_usd_pxr.py）。レンダラでの
+表示（Storm等での描画）自体は未実施。
 
 スプラットプレビューは等角投影で共分散を2Dに投影し（Σ2 = J Σ J^T）、
 深度ソートしてアルファブレンドする検証用表示（透視投影なし、

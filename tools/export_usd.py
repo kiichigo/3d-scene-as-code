@@ -37,8 +37,10 @@ timeCodesPerSecond = 1/D (timeCode 0 is scene time --time, default
 0). Instance count and shape sequence must be identical across
 frames; otherwise export fails rather than guessing identities.
 
-No USD library is used: this is text generation only, so "opens in a
-real renderer" is not verified here (see DESIGN.md).
+No USD library is used: this is text generation only. That the
+output opens in the real USD implementation (pxr) and matches the
+numeric output is verified separately in tests/test_usd_pxr.py
+(v0.26); rendering through Hydra/Storm is not verified.
 """
 import colorsys
 import hashlib

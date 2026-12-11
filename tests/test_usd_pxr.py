@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Real-USD verification of tools/export_usd.py output (v0.26).
+
+Unlike tests/test_export_usd.py (which parses our USDA text back
+with a mini-parser), this opens the exported files with the real
+OpenUSD implementation (pxr, from the usd-core pip package) and
+checks stage metadata, prim structure, transform matrices,
+timeSamples, and Mesh data against the numeric scene output (the
+source of truth).
+
+pxr is a verification-only dependency, kept in a dedicated venv
+(~/workspace/venvs/usd); the project itself does not depend on it.
+Without pxr this test skips (exit 0).
+
+Run: ~/workspace/venvs/usd/bin/python tests/test_usd_pxr.py
+     (or any python with usd-core installed)
+"""
+import math
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOL = 1e-6
+
+try:
+    from pxr import Usd, UsdGeom
+except ImportError:
+    print("SKIP test_usd_pxr: pxr (usd-core) not installed; "
+          "see README for the verification venv")
+    sys.exit(0)
+
+
+def close(a, b):
+    return math.isclose(a, b, rel_tol=0, abs_tol=TOL)
+
+
+def numeric_frames(scene, frames=1, dt=None, t0=0.0):
+    """Numeric instance/geometry output of a scene, per frame."""
+    exe = os.path.join(ROOT, "build", "usd_pxr_test_scene")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "dcc.py"),
+                        "build", scene, "-o", exe],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    args = [exe, "--time", str(t0)]
+    if frames > 1:
+        args += ["--frames", str(frames), "--dt", str(dt)]
+    r = subprocess.run(args, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    per_frame, current, geo = [], None, None
+    if frames == 1:
+        current = {"instances": [], "geometries": []}
+        per_frame.append(current)
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "frame":
+            current = {"instances": [], "geometries": []}
+            per_frame.append(current)
+            geo = None
+        elif parts[0] == "geometry":
+            name = None if parts[1] == "(none)" else parts[1]
+            geo = (name, [], [])
+            current["geometries"].append(geo)
+        elif parts[0] == "vertex" and geo is not None:
+            geo[1].append(tuple(float(x) for x in parts[1:4]))
+        elif parts[0] == "face" and geo is not None:
+            geo[2].append(tuple(int(x) for x in parts[1:4]))
+        elif parts[0] == "instance" and current is not None:
+            rest = parts[1:]
+            name = None
+            try:
+                float(rest[0])
+            except ValueError:
+                name, rest = rest[0], rest[1:]
+            current["instances"].append(
+                (name, [float(x) for x in rest]))
+    assert len(per_frame) == frames
+    return per_frame
+
+
+def export(scene, td, frames=1, dt=None, t0=0.0):
+    out = os.path.join(td, "out.usda")
+    args = [sys.executable, os.path.join(ROOT, "tools",
+                                         "export_usd.py"),
+            scene, "-o", out, "--time", str(t0)]
+    if frames > 1:
+        args += ["--frames", str(frames), "--dt", str(dt)]
+    r = subprocess.run(args, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    stage = Usd.Stage.Open(out)
+    assert stage, f"pxr could not open {out}"
+    return stage
+
+
+def usd_matrix_to_ours(m):
+    """Gf.Matrix4d (row-vector, translation in row 3) -> our
+    column-major 16 floats (transpose)."""
+    return [m[col][row] for col in range(4) for row in range(4)]
+
+
+def inst_prims(stage):
+    """All instance Xform prims (those with a Cube child)."""
+    result = []
+    for prim in stage.Traverse():
+        if prim.GetTypeName() == "Xform" and \
+                prim.GetChild("cube").IsValid():
+            result.append(prim)
+    return result
+
+
+def check_stage_metadata(stage, frames=1, dt=None):
+    default = stage.GetDefaultPrim()
+    assert default.IsValid() and \
+        str(default.GetPath()) == "/World", default
+    assert default.GetTypeName() == "Xform"
+    assert UsdGeom.GetStageMetersPerUnit(stage) == 1.0
+    assert UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.y
+    if frames > 1:
+        assert stage.GetStartTimeCode() == 0
+        assert stage.GetEndTimeCode() == frames - 1
+        assert close(stage.GetTimeCodesPerSecond(), 1.0 / dt)
+
+
+def check_instances(stage, numeric, frames=1):
+    """Instance prims vs numeric output: count, cube size/color,
+    and the multiset of (shape-kind, matrix) per frame. Kind is
+    the parent Scope name (sanitized last provenance segment);
+    examples here have no sanitize collisions."""
+    prims = inst_prims(stage)
+    assert len(prims) == len(numeric[0]["instances"]), \
+        (len(prims), len(numeric[0]["instances"]))
+    for prim in prims:
+        cube = UsdGeom.Cube(prim.GetChild("cube"))
+        assert cube.GetSizeAttr().Get() == 1.0
+        colors = UsdGeom.Gprim(prim.GetChild("cube")) \
+            .GetDisplayColorAttr().Get()
+        assert colors and len(colors) == 1, colors
+        ops = UsdGeom.Xformable(prim).GetOrderedXformOps()
+        assert [op.GetOpName() for op in ops] == \
+            ["xformOp:transform"], ops
+    for f in range(frames):
+        got = []
+        for prim in prims:
+            kind = prim.GetParent().GetName()
+            attr = prim.GetAttribute("xformOp:transform")
+            value = attr.Get(f) if frames > 1 else attr.Get()
+            assert value is not None, (prim.GetPath(), f)
+            got.append((kind, tuple(
+                round(x, 5) for x in usd_matrix_to_ours(value))))
+        expected = []
+        for name, m in numeric[f]["instances"]:
+            kind = "unnamed" if name is None else \
+                name.rsplit("/", 1)[-1]
+            expected.append((kind, tuple(round(x, 5) for x in m)))
+        assert sorted(got) == sorted(expected), \
+            f"frame {f}: instance matrices differ from numeric"
+    return prims
+
+
+def test_static_examples():
+    for scene in ("chair", "stairs", "desk_room", "room"):
+        path = os.path.join(ROOT, "examples", scene + ".scene")
+        with tempfile.TemporaryDirectory() as td:
+            stage = export(path, td)
+        check_stage_metadata(stage)
+        numeric = numeric_frames(path)
+        prims = check_instances(stage, numeric)
+        print(f"  {scene}: pxr opens, {len(prims)} instance prims, "
+              f"matrices match numeric")
+
+
+def test_provenance_hierarchy():
+    # v0.20 provenance paths are the prim hierarchy; digit segments
+    # sanitize to _<n> (collect indices in shelf rows).
+    path = os.path.join(ROOT, "examples", "room.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    for prim_path in ("/World/chairs/chair1/leg/inst_0/cube",
+                      "/World/chairs/chair2/seat/inst_0",
+                      "/World/shelf/row/_2/book/inst_0",
+                      "/World/desk/desk_top/inst_0",
+                      "/World/floor/inst_0", "/World/rug/inst_0"):
+        prim = stage.GetPrimAtPath(prim_path)
+        assert prim.IsValid(), prim_path
+    assert stage.GetPrimAtPath(
+        "/World/chairs").GetTypeName() == "Scope"
+    print("  room: provenance Scope hierarchy readable via pxr")
+
+
+def test_pendulum_time_samples():
+    path = os.path.join(ROOT, "examples", "pendulum.scene")
+    frames, dt = 8, 0.04
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td, frames=frames, dt=dt)
+    check_stage_metadata(stage, frames=frames, dt=dt)
+    numeric = numeric_frames(path, frames=frames, dt=dt)
+    prims = check_instances(stage, numeric, frames=frames)
+    # timeSamples are really authored per timeCode, and the bob
+    # actually moves between them
+    bob = stage.GetPrimAtPath("/World/bob/inst_0")
+    assert bob.IsValid()
+    attr = bob.GetAttribute("xformOp:transform")
+    assert attr.GetNumTimeSamples() == frames
+    m0 = usd_matrix_to_ours(attr.Get(0))
+    m4 = usd_matrix_to_ours(attr.Get(4))
+    assert not all(close(a, b) for a, b in zip(m0, m4))
+    print(f"  pendulum: {len(prims)} prims x {frames} timeSamples, "
+          f"values match numeric per frame")
+
+
+def test_geometry_meshes():
+    path = os.path.join(ROOT, "examples", "geometry.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    check_stage_metadata(stage)
+    numeric = numeric_frames(path)
+    meshes = [p for p in stage.Traverse()
+              if p.GetTypeName() == "Mesh"]
+    expected = numeric[0]["geometries"]
+    assert len(meshes) == len(expected), \
+        (len(meshes), len(expected))
+    by_name = {p.GetName(): p for p in meshes}
+    for name, verts, faces in expected:
+        prim = by_name[name]
+        mesh = UsdGeom.Mesh(prim)
+        assert mesh.GetSubdivisionSchemeAttr().Get() == \
+            UsdGeom.Tokens.none
+        points = mesh.GetPointsAttr().Get()
+        assert len(points) == len(verts), name
+        for got, exp in zip(points, verts):
+            assert all(close(g, e) for g, e in zip(got, exp)), name
+        counts = mesh.GetFaceVertexCountsAttr().Get()
+        indices = mesh.GetFaceVertexIndicesAttr().Get()
+        assert list(counts) == [3] * len(faces), name
+        assert list(indices) == [i for face in faces for i in face], \
+            name
+        assert all(0 <= i < len(verts) for i in indices), name
+        colors = UsdGeom.Gprim(prim).GetDisplayColorAttr().Get()
+        assert colors and len(colors) == 1, name
+    print(f"  geometry: {len(meshes)} Mesh prims, points/indices "
+          f"match numeric")
+
+
+def test_animated_geometry_and_empty():
+    with tempfile.TemporaryDirectory() as td:
+        scene = os.path.join(td, "anim.scene")
+        with open(scene, "w") as f:
+            f.write("scene(t: f32) {\n"
+                    '  geometry "box" mat4_translation('
+                    "vec3(t, 0.0, 0.0))\n"
+                    "    * geometry_box(vec3(1.0, 1.0, 1.0));\n}\n")
+        stage = export(scene, td, frames=3, dt=0.5)
+        mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/World/box"))
+        points = mesh.GetPointsAttr()
+        assert points.GetNumTimeSamples() == 3
+        xs = [max(p[0] for p in points.Get(t)) for t in range(3)]
+        assert all(close(x, e) for x, e in zip(xs, [0.5, 1.0, 1.5])), xs
+        # empty scene still opens as a valid stage
+        with open(scene, "w") as f:
+            f.write("scene { output 1.0; }\n")
+        stage = export(scene, td)
+        check_stage_metadata(stage)
+        assert inst_prims(stage) == []
+    print("  animated geometry points timeSamples + empty stage ok")
+
+
+def test_world_bbox():
+    # xformOps compose: pxr's own world-bound computation over the
+    # room stage gives the room's authored extents (floor 5.1x4.2
+    # centered near origin, walls up to y=3).
+    path = os.path.join(ROOT, "examples", "room.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(),
+                              [UsdGeom.Tokens.default_])
+    box = cache.ComputeWorldBound(
+        stage.GetDefaultPrim()).ComputeAlignedBox()
+    lo, hi = box.GetMin(), box.GetMax()
+    assert close(lo[0], -2.6) and close(hi[0], 2.5), (lo, hi)
+    assert close(hi[1], 3.0), (lo, hi)
+    print(f"  room world bbox via pxr: min={tuple(round(v,3) for v in lo)} "
+          f"max={tuple(round(v,3) for v in hi)}")
+
+
+def main():
+    print(f"pxr version: {Usd.GetVersion()}")
+    tests = [test_static_examples, test_provenance_hierarchy,
+             test_pendulum_time_samples, test_geometry_meshes,
+             test_animated_geometry_and_empty, test_world_bbox]
+    passed = failed = 0
+    for test in tests:
+        try:
+            test()
+            print(f"PASS {test.__name__}")
+            passed += 1
+        except Exception as e:
+            print(f"FAIL {test.__name__}: {e}")
+            failed += 1
+    print(f"\n{passed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

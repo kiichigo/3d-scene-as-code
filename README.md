@@ -98,8 +98,11 @@ python3 tools/preview_gif.py examples/pendulum.scene --strip build/pendulum_stri
 python3 tools/export_usd.py examples/stairs.scene            # build/stairs.usda
 python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 
-# USDエクスポートの検証（生成USDAと数値出力の一致。実レンダラ確認ではない）
+# USDエクスポートの検証（生成USDAと数値出力の一致）
 python3 tests/test_export_usd.py
+# 実USD実装（pxr）での検証（v0.26）。usd-coreは検証専用venvに閉じ、
+# プロジェクトの実行時依存にはしない。レンダリング自体は未実施
+~/workspace/venvs/usd/bin/python tests/test_usd_pxr.py
 
 # 状態を持つシミュレーション（v0.11）: fold＋チェックポイントキャッシュ
 python3 dcc.py run examples/double_pendulum.scene --time 10 --sim-stats

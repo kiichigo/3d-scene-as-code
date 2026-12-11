@@ -16,6 +16,14 @@ reports internal-only findings at the default eps (shape-name
 grouping needed --overlap-eps 0.03 to claim no interference);
 the clash room names the colliding part pair exactly.
 
+Geometry targets and vacuous checks (v0.96): emitted geometry is
+scanned too -- one element per connected component within a
+provenance-path group -- so the experiment-9 kids room, which
+outputs only baked geometry, reports internal joints and cross
+0 instead of the old vacuous groups 0 / cross 0. A check that
+compares nothing (splats only, everything ignored, a single
+element) reports no-targets and exits 2 rather than passing.
+
 Run: python3 tests/test_overlap_cli.py
 """
 import os
@@ -113,6 +121,49 @@ def main():
     assert r.returncode == 2, r.stdout + r.stderr
     assert "positive integer depth" in r.stderr
     assert "Traceback" not in r.stderr
+    checks += 1
+
+    # geometry-only scene (v0.96): the kids room outputs one baked
+    # geometry and no instances; path groups split into connected
+    # components recover element granularity, so cross-part
+    # interference is 0 with only internal joints reported --
+    # where v0.95 reported groups 0 / cross 0 having checked
+    # nothing
+    r = run_path("experiments/exp_j_kids_room.scene",
+                 ["--overlap-by-path", "2",
+                  "--overlap-ignore", "floor,wall,glass,rug"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "overlap-check groups 8 elements 138" in r.stdout
+    assert "(internal 7, cross 0)" in r.stdout
+    checks += 1
+
+    # geometry paths example: merged furniture geometry, internal
+    # joints only at path depth 2
+    r = run_path("examples/geometry_paths.scene",
+                 ["--overlap-by-path", "2"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "(internal 3, cross 0)" in r.stdout
+    checks += 1
+
+    # vacuous check (v0.96): splats are not scanned, so a
+    # splats-only scene has no targets -- reported as no-targets
+    # with a nonzero exit, not a clean 0
+    r = run("splats.scene")
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "overlap-check result no-targets" in r.stdout
+    assert "splats-unchecked" in r.stdout
+    assert "vacuous pass" in r.stderr
+    checks += 1
+
+    # vacuous by ignore list / single element: nothing compared
+    # is a failed check even though the scene itself passes
+    r = run("hello.scene", ["--overlap-ignore", "root,child"])
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "result no-targets" in r.stdout
+    assert "0 element(s) after ignore" in r.stdout
+    r = run("hello.scene", ["--overlap-ignore", "child"])
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "1 element(s) after ignore" in r.stdout
     checks += 1
 
     print(f"test_overlap_cli: {checks} checks passed")

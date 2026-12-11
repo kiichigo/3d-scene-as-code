@@ -710,9 +710,10 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   ない。USDエクスポートではパスの階層がそのまま Scope の階層に
   なる（`room/chair1/leg` → `/World/room/chair1/leg/inst_<n>`。
   数字セグメントは `_2` のように変換される）。
-  `--check-overlap` のグループ化は既定で形状名単位、
-  `--overlap-by-path <深さ>`（v0.36）で由来パス接頭辞単位に
-  切り替えられる。プレビューの `--hide` は形状名単位
+  `--check-overlap` のグループ化は既定で instances が形状名
+  単位、geometry が由来パス単位（v0.96）、
+  `--overlap-by-path <深さ>`（v0.36）で両方とも由来パス
+  接頭辞単位に切り替えられる。プレビューの `--hide` は形状名単位
   （`--hide` は完全名でも指定可）。
 
 ```text
@@ -833,9 +834,21 @@ assert "furniture vs floor: contact only"
 - 「どの椅子が当たっているか」は由来パスで集合を切り分けて
   表現する（`instances_filter_path`、v0.20）。全体を走査して
   候補を挙げるのはCLIの `--check-overlap`（実行・プレビュー節。
-  既定のグループ化は形状名単位。`--overlap-by-path <深さ>`
-  （v0.36）では由来パス接頭辞でグループ化し、同一部品内の
-  接合（internal）と別部品間の衝突（cross）を区別して報告する）。
+  既定のグループ化は instances が形状名単位、geometry が
+  由来パス単位。`--overlap-by-path <深さ>`（v0.36）では両方とも
+  由来パス接頭辞でグループ化し、同一部品内の接合（internal）と
+  別部品間の衝突（cross）を区別して報告する。geometry 出力も
+  走査対象で（v0.96）、パスグループ内を連結成分に割った要素
+  ごとの AABB を使う。ベイク要素は頂点を共有しないため、
+  同じパスを共有する反復部品（棚の柱全部、部屋中の球）が
+  1つのグループ AABB に融合して偽干渉になることはない
+  （言語側 `geometry_penetration` はグループ AABB のまま）。
+  splats は対象外。比較する要素ペアが1つも無い場合
+  （対象出力が無い、全て `--overlap-ignore` で除外、要素が
+  1つだけ）は `result no-targets` と報告して終了コード2に
+  なる。何も調べていないチェックが「干渉0件」として通る
+  ことはない（v0.96。実験9でベイク出力のみのシーンが
+  `groups 0 / cross 0` と空虚に通ったことへの対策）。
 - lib 部品の接合部は内部で小さく貫入していることがある
   （chair の脚・桟の接合で約0.02、bookshelf で約0.01）。
   形状名グループ化でシーン全体の干渉0件を主張するには
@@ -1464,13 +1477,18 @@ let mesh = instances_to_geometry(parts, table);
   される（共有しない）。面数は単純な和で予算が読める。
 - `prototypes_count(table)` / `prototypes_has(table, "leg")`
   で束縛を assert できる。
-- **干渉確認の注意（実験9で確認）**：ベイク済み geometry
-  だけを出力するシーンでは、CLI の `--check-overlap` は
-  対象の instances が無く `groups 0 / cross 0` と空虚に
-  通る。干渉はベイク前の部品集合に対する
-  `instances_penetration` の assert で固定するか、同じ
-  部品集合を instances 出力に差し替えた診断用コピーで
-  `--overlap-by-path` を回すこと。
+- **干渉確認（実験9で確認、v0.96で解消）**：ベイク済み
+  geometry だけを出力するシーンでは、CLI の
+  `--check-overlap` が対象の instances が無く
+  `groups 0 / cross 0` と空虚に通っていた。v0.96 から
+  geometry 出力も走査対象になり（パスグループ内の連結成分
+  ごとの AABB。ベイク要素は頂点非共有なので要素粒度が
+  戻る）、子供部屋（実験9）は診断用コピー無しで
+  `--overlap-by-path 2 --overlap-ignore floor,wall,glass,rug`
+  が internal 7 / cross 0 を出す。比較対象が無いチェックは
+  `result no-targets`＋終了コード2で、空虚な通過はしない。
+  ベイク前の箱プロキシ assert（`instances_penetration`）との
+  併用は従来通り有効（箱と実形状で粒度が違う）。
 - **箱プロキシとのずれ（実験9で確認）**：単位箱を満たさ
   ないプロトタイプ（トーラスの管、球の角など）は、
   instances 側の箱が実形状より大きく、干渉 assert が
@@ -2968,13 +2986,20 @@ python3 dcc.py run examples/chair.scene
 # 全体バウンディングボックスだけを末尾に追加（フレーム列では各フレーム）
 python3 dcc.py run examples/desk_room.scene --summary
 
-# 干渉チェック（v0.17）：出力された全インスタンスを形状名グループ
-# ごとに走査し、部品ペアAABBが eps より深く侵入するグループ対を
-# 末尾に報告する。意図的な接合（脚が座面に入る等）も候補に出るので、
-# 接して当然の形状名は --overlap-ignore で除外し、接合の侵入量
-# 以下は --overlap-eps で切る。言語側の instances_penetration と
-# 同じ判定で、こちらは著者が集合を選ばず全体を走査する診断用。
-# 終了コードはシーンのassert結果のまま（干渉の有無では変わらない）
+# 干渉チェック（v0.17、geometry対象化 v0.96）：出力された
+# 全インスタンスと全ジオメトリ（パスグループ内の連結成分ごと
+# のAABB）をグループごとに走査し、要素ペアAABBが eps より深く
+# 侵入するグループ対を末尾に報告する。意図的な接合（脚が座面に
+# 入る等）も候補に出るので、接して当然の形状名は
+# --overlap-ignore で除外し（geometry は末尾セグメント・
+# グループキー・完全パスでも一致）、接合の侵入量以下は
+# --overlap-eps で切る。言語側の instances_penetration /
+# geometry_penetration と同じ符号規約で、こちらは著者が集合を
+# 選ばず全体を走査する診断用。splats は対象外（出ていれば
+# ヘッダに splats-unchecked と出る）。終了コードはシーンの
+# assert結果のまま（干渉の有無では変わらない）だが、比較する
+# 要素ペアが1つも無い場合は result no-targets と報告して
+# 終了コード2になる（何も調べていないチェックを通さない）
 python3 dcc.py run examples/room.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03
 python3 dcc.py run examples/room_clash.scene --check-overlap \
@@ -2994,6 +3019,12 @@ python3 dcc.py run experiments/exp_d_cafe.scene \
 python3 dcc.py run examples/room_clash.scene \
   --overlap-by-path 2 --overlap-ignore floor,wall,rug
 # -> overlap desk chairs/chair1 pairs 5 ... (internal 4, cross 1)
+
+# geometry のみ出力するシーン（プロトタイプ束縛でベイクした
+# 子供部屋、実験9）もそのまま走査できる（v0.96）
+python3 dcc.py run experiments/exp_j_kids_room.scene \
+  --overlap-by-path 2 --overlap-ignore floor,wall,glass,rug
+# -> overlap-check groups 8 elements 138 ... (internal 7, cross 0)
 
 # 時間入力のあるシーン
 python3 dcc.py run examples/pendulum.scene --time 1.0
@@ -3227,16 +3258,23 @@ summary geometry_bounds_max <x> <y> <z>
 summary instance_faces <n>      // instances は単位箱で1個12面（v0.78）
 summary total_faces <n>         // instance_faces + geometry_faces。
                                 // レンダラが描く面数（splats は含まない）
-overlap-check [frame <i>] groups <n> group-pairs-checked <n> eps <eps>
+overlap-check [frame <i>] groups <n> elements <n>
+                group-pairs-checked <n> eps <eps>
                                 // 以下 --check-overlap 指定時のみ、末尾に追加。
-                                // --overlap-by-path 指定時は行末に
-                                // grouping path-depth <深さ> が付く
+                                // elements は比較対象の要素数（instances＋
+                                // geometry連結成分、v0.96）。--overlap-by-path
+                                // 指定時は grouping path-depth <深さ>、
+                                // splats 出力時は splats-unchecked <n> が付く
 overlap <nameA> <nameB> pairs <n> penetration <p> depth <x> <y> <z>
                                 // epsより深い侵入のあるグループ対（深い順）。
-                                // pairsは該当部品ペア数、depthは最深ペアの軸ごと侵入。
+                                // pairsは該当要素ペア数、depthは最深ペアの軸ごと侵入。
                                 // パス粒度では name は由来パス接頭辞
 overlap-check [frame <i>] result <n> overlapping group pair(s)
                                 // パス粒度では末尾に (internal <a>, cross <b>)
+overlap-check [frame <i>] result no-targets (...)
+                                // 比較する要素ペアが無い場合（v0.96）。
+                                // 出力された個数と ignore 後の要素数を併記し、
+                                // 全フレームで空虚なら終了コード2
 ```
 
 mat4 の16個は列優先（平行移動は13〜15番目、0始まりで12,13,14）。

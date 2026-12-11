@@ -169,42 +169,157 @@ def _part_aabb(m):
 
 
 def overlap_report(stdout_text, ignore, eps, by_path=None):
-    """Interference diagnostic over emitted instances (v0.17).
+    """Interference diagnostic over emitted parts (v0.17; geometry
+    path groups v0.96).
 
-    Groups parts by shape name and reports, per group pair (including
-    within a group), how many part pairs penetrate deeper than eps
-    and the deepest pair's per-axis depths. This is the CLI twin of
-    the instances_overlap / instances_penetration builtins: the
-    language side asserts on sets the author chose, the CLI side
-    scans the whole emitted scene for candidates. Intentional
-    joints (a leg entering a seat) show up too -- filter them with
-    the ignore list (floor/wall/rug style names) and eps.
+    Groups parts and reports, per group pair (including within a
+    group), how many element pairs penetrate deeper than eps and
+    the deepest pair's per-axis depths. This is the CLI twin of
+    the instances_overlap / instances_penetration and
+    geometry_penetration builtins: the language side asserts on
+    sets the author chose, the CLI side scans the whole emitted
+    scene for candidates. Intentional joints (a leg entering a
+    seat) show up too -- filter them with the ignore list
+    (floor/wall/rug style names) and eps.
+
+    Elements are emitted instances (unit-box AABB each) and, since
+    v0.96, emitted geometry: one AABB per connected component
+    within a provenance-path group (pathless faces form one group
+    named after the geometry output). Baked elements are vertex-
+    disjoint (instances_to_geometry duplicates vertices per
+    element), so components recover element granularity where a
+    plain path-group AABB would fuse every repeated part sharing
+    a path -- all shelf posts, all finial balls -- into one room-
+    spanning box and report false collisions (the v0.75 fusion
+    warning; measured on the experiment-9 kids room). This is
+    finer than the geometry_penetration builtin, which stays
+    group-AABB; a component AABB is contained in its group's, so
+    real contact still always shows. Before v0.96 a scene
+    outputting only baked geometry (the prototype-binding idiom,
+    experiment 9) had no instances to scan and the check passed
+    vacuously with groups 0 / cross 0. Geometry has no shape-
+    name kind (v0.75: identity is the path), so its default group
+    key is the full path, where instances default to the shape
+    name. Splats are not checked (no AABB part semantics); the
+    header says so when any were emitted.
 
     With by_path=<depth> (v0.36), grouping is by provenance-path
-    prefix instead: the group key is the first <depth> path
-    segments of the full name (cafe/chairs/chair1/leg at depth 3
+    prefix instead, for both kinds: the group key is the first
+    <depth> path segments (cafe/chairs/chair1/leg at depth 3
     groups as cafe/chairs/chair1; a shorter path groups by its
-    whole path; a part with no path groups by its shape name).
-    A finding whose two groups are the same is then a joint inside
-    one part, and a finding across groups is a collision between
-    parts -- the distinction shape-name grouping cannot make
-    (experiment 3). The ignore list matches shape names as before,
-    and in by-path mode also whole group keys. The result line
-    gains internal/cross counts in by-path mode.
-    Returns report lines (one block per frame)."""
-    frames = [[]]  # list of [(name, aabb)]
+    whole path; a part with no path groups by its shape name, a
+    pathless geometry group by the geometry name). Elements keep
+    their own AABBs under the prefix label, so internal joints
+    (same group both sides) separate from cross-part collisions
+    without fusing a whole part into one AABB -- the distinction
+    shape-name grouping cannot make (experiment 3). The ignore
+    list matches shape names / last path segments, whole group
+    keys, and full geometry paths. The result line gains
+    internal/cross counts in by-path mode.
+
+    Returns (lines, vacuous): report lines (one block per frame)
+    and whether no frame compared any element pair at all (fewer
+    than two elements after the ignore list in every frame).
+    A vacuous frame reports "result no-targets" with what was
+    emitted instead of a clean-looking 0; the caller turns an
+    overall vacuous check into a nonzero exit, because a check
+    that checked nothing must not read as a pass."""
+    # per frame: elements [(group, aabb)], emitted counts
+    frames = [[]]
     frame_labels = [None]
+    emitted = [{"instances": 0, "geometry_faces": 0, "splats": 0}]
+    geom = None  # geometry block being parsed
+
+    def finish_geometry():
+        nonlocal geom
+        if geom is None:
+            return
+        # one element per connected component within a path
+        # group: union faces sharing a vertex (same path only),
+        # then AABB per component. Repeated baked elements share
+        # a path but no vertices, so they stay separate elements
+        # instead of fusing into one group AABB.
+        faces = geom["faces"]
+        parent = list(range(len(faces)))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        first_face_at_vertex = {}
+        for fi, ((a, b, c), slot) in enumerate(faces):
+            for vi in (a, b, c):
+                key = (slot, vi)
+                other = first_face_at_vertex.get(key)
+                if other is None:
+                    first_face_at_vertex[key] = fi
+                else:
+                    ra, rb = find(fi), find(other)
+                    if ra != rb:
+                        parent[rb] = ra
+        comp_aabbs = {}
+        order = []
+        for fi, ((a, b, c), slot) in enumerate(faces):
+            path = geom["paths"][slot] if slot >= 0 else None
+            key = (path, find(fi))
+            if key not in comp_aabbs:
+                comp_aabbs[key] = [[float("inf")] * 3,
+                                   [float("-inf")] * 3]
+                order.append(key)
+            mn, mx = comp_aabbs[key]
+            for vi in (a, b, c):
+                v = geom["verts"][vi]
+                for k in range(3):
+                    mn[k] = min(mn[k], v[k])
+                    mx[k] = max(mx[k], v[k])
+        for path, _root in order:
+            if path is None:
+                group = geom["name"]
+                names = {group}
+            elif by_path is None:
+                group = path
+                names = {path, path.rsplit("/", 1)[-1]}
+            else:
+                group = "/".join(path.split("/")[:by_path])
+                names = {path, group, path.rsplit("/", 1)[-1]}
+            if names & ignore:
+                continue
+            mn, mx = comp_aabbs[(path, _root)]
+            frames[-1].append((group, (mn, mx)))
+        geom = None
+
     for line in stdout_text.splitlines():
         parts = line.split()
         if not parts:
             continue
+        if geom is not None and parts[0] in (
+                "vertex", "geometry_path", "face",
+                "geometry_material"):
+            if parts[0] == "vertex":
+                geom["verts"].append([float(x) for x in parts[1:4]])
+            elif parts[0] == "geometry_path":
+                geom["paths"].append(parts[1])
+            elif parts[0] == "face":
+                idx = tuple(int(x) for x in parts[1:4])
+                slot = int(parts[5]) if len(parts) > 5 else -1
+                geom["faces"].append((idx, slot))
+                if len(geom["faces"]) >= geom["face_count"]:
+                    finish_geometry()
+            continue
         if parts[0] == "frame":
-            if frames[-1] or frame_labels[-1] is not None:
+            finish_geometry()
+            if frames[-1] or frame_labels[-1] is not None \
+                    or any(emitted[-1].values()):
                 frames.append([])
                 frame_labels.append(parts[1])
+                emitted.append({"instances": 0,
+                                "geometry_faces": 0, "splats": 0})
             else:
                 frame_labels[-1] = parts[1]
         elif parts[0] == "instance":
+            emitted[-1]["instances"] += 1
             rest = parts[1:]
             try:
                 float(rest[0])
@@ -226,8 +341,20 @@ def overlap_report(stdout_text, ignore, eps, by_path=None):
                 continue
             m = [float(x) for x in rest]
             frames[-1].append((group, _part_aabb(m)))
+        elif parts[0] == "geometry":
+            finish_geometry()
+            face_count = int(parts[3])
+            emitted[-1]["geometry_faces"] += face_count
+            geom = {"name": parts[1], "face_count": face_count,
+                    "verts": [], "paths": [], "faces": []}
+            if face_count == 0:
+                finish_geometry()
+        elif parts[0] == "splat":
+            emitted[-1]["splats"] += 1
+    finish_geometry()
     lines = []
-    for label, parts_list in zip(frame_labels, frames):
+    vacuous = True
+    for label, parts_list, emit in zip(frame_labels, frames, emitted):
         groups = {}
         for name, aabb in parts_list:
             groups.setdefault(name, []).append(aabb)
@@ -261,23 +388,37 @@ def overlap_report(stdout_text, ignore, eps, by_path=None):
             head += f" frame {label}"
         grouping = (f" grouping path-depth {by_path}"
                     if by_path is not None else "")
+        unchecked = (f" splats-unchecked {emit['splats']}"
+                     if emit["splats"] else "")
         lines.append(f"{head} groups {len(names)} "
+                     f"elements {len(parts_list)} "
                      f"group-pairs-checked {checked} eps {eps:g}"
-                     f"{grouping}")
+                     f"{grouping}{unchecked}")
         for pen, na, nb, pairs, depth in findings:
             lines.append(
                 f"overlap {na} {nb} pairs {pairs} "
                 f"penetration {pen:.9g} "
                 f"depth {depth[0]:.9g} {depth[1]:.9g} {depth[2]:.9g}")
-        result = (f"{head} result {len(findings)} "
-                  f"overlapping group pair(s)")
-        if by_path is not None:
-            internal = sum(1 for _, na, nb, _, _ in findings
-                           if na == nb)
-            result += (f" (internal {internal}, "
-                       f"cross {len(findings) - internal})")
-        lines.append(result)
-    return lines
+        if len(parts_list) < 2:
+            # nothing was compared: say so instead of reporting a
+            # clean 0 (experiment 9's vacuous pass)
+            lines.append(
+                f"{head} result no-targets (nothing checked: "
+                f"emitted {emit['instances']} instance(s), "
+                f"{emit['geometry_faces']} geometry face(s), "
+                f"{emit['splats']} splat(s); "
+                f"{len(parts_list)} element(s) after ignore)")
+        else:
+            vacuous = False
+            result = (f"{head} result {len(findings)} "
+                      f"overlapping group pair(s)")
+            if by_path is not None:
+                internal = sum(1 for _, na, nb, _, _ in findings
+                               if na == nb)
+                result += (f" (internal {internal}, "
+                           f"cross {len(findings) - internal})")
+            lines.append(result)
+    return lines, vacuous
 
 
 def main(argv):
@@ -358,10 +499,21 @@ def main(argv):
                                    capture_output=True, text=True)
                 sys.stdout.write(r.stdout)
                 sys.stderr.write(r.stderr)
-                for line in overlap_report(r.stdout, overlap_ignore,
-                                           overlap_eps,
-                                           overlap_by_path):
+                report, vacuous = overlap_report(
+                    r.stdout, overlap_ignore, overlap_eps,
+                    overlap_by_path)
+                for line in report:
                     print(line)
+                if vacuous and r.returncode == 0:
+                    # The diagnostic compared nothing (no instances
+                    # or geometry path groups to scan, everything
+                    # ignored, or a single element). That is a
+                    # failed check, not a pass (v0.96); a scene
+                    # that already failed keeps its own exit code.
+                    print("overlap-check: no targets checked; "
+                          "refusing to report a vacuous pass",
+                          file=sys.stderr)
+                    return 2
                 return r.returncode
             r = subprocess.run([out_exe] + run_args)
             return r.returncode

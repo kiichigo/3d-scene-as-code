@@ -718,6 +718,7 @@ assert "furniture vs floor: contact only"
   パス粒度（`--overlap-by-path`）なら接合は internal として
   分離されるため、cross 0件は eps の細工なしに主張できる
   （カフェ実験は深さ3で internal 10 / cross 0）。
+  `--overlap-eps` の既定値は 0.0001（実験6で確認）。
   グループ同士の厳密な無干渉は、由来パスで切り分けた集合同士の
   `instances_penetration(...) <= 0.0` assert で別に検証すること。
 - 空き空間の検証（入口前・通路・開口が塞がれていないこと）は、
@@ -1083,7 +1084,10 @@ compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
   `assert "top height" abs(x - expected) < 0.0001;`
   失敗すると例えば
   `assert FAIL "top height": 0.034 < 0.0001 is false` と出る
-  （左辺が実際の誤差の大きさ）。
+  （左辺が実際の誤差の大きさ）。最上位が比較式でない場合
+  （`&&` 連鎖等）は値が出ないため、全体寸法のような複合条件は
+  辺ごとに assert を分けるか、失敗時に `--summary` の bounds を
+  見ること（実験6で確認）。
 - `note "キー" "テキスト";` / `note "対象パス" "キー" "テキスト";`：
   意味的注釈（v0.39、下記「意味的注釈」）。
 
@@ -1903,7 +1907,7 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 # 室内シーンでは +X/+Z 側の壁を省くか、--azimuth で視点を回すこと
 # （実験3で確認）。明示材質（v0.37）があれば色・粗さ・透明を
 # 反映し、無い要素は形状名パレット＋未知の名前はハッシュ色。
-# 既定出力 build/<シーン名>_render.png、800x600。
+# 既定出力 build/<シーン名>_render.png、800x600。-o で出力先変更可。
 # --azimuth/--elevation/--distance/--fov/--width/--height/--ss/--time/
 # --no-ground/--no-shadow で調整。instances（箱）とgeometry（メッシュ、
 # スムース法線）が対象で、splatsは描かない（preview_splats.py を使う）。

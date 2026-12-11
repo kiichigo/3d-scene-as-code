@@ -1,0 +1,625 @@
+// Experiment 6: Japanese garden (exp_g_garden).
+// Units are metres, Y-up. Garden footprint x in [-6, 6], z in [-4, 4];
+// the bamboo fence is at the back (-Z) and west (-X), so the default
+// renderer camera (+X/+Z side) looks across the pond toward the fence.
+// All parts are instances (boxes) with explicit materials, so material
+// coverage and --overlap-by-path cover the whole scene uniformly.
+// Library reuse: lib/segment.scene (pine trunk/branches, bridge rails
+// and stringers, fence rails, tsukubai spout) and lib/paint.scene
+// (fence ties painted by shape, one shrub tinted by path).
+
+import "../lib/segment.scene";
+import "../lib/paint.scene";
+
+// ---- small part helpers -------------------------------------------------
+
+// One materialised box part, axis-aligned.
+compound gpart(name: shape, center: vec3, size: vec3, color: vec3,
+               opacity: f32, rough: f32) -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(center) * mat4_scale(size), color, opacity, rough);
+}
+
+// One materialised box part, yawed about Y.
+compound gpart_y(name: shape, center: vec3, size: vec3, yaw: f32,
+                 color: vec3, opacity: f32, rough: f32)
+    -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(center) * mat4_rotation_y(yaw) * mat4_scale(size),
+    color, opacity, rough);
+}
+
+// One materialised box part with a caller-built transform.
+compound gpart_m(name: shape, m: mat4, color: vec3,
+                 opacity: f32, rough: f32) -> (parts: instances) {
+  return instances_one_material(name, m, color, opacity, rough);
+}
+
+// A lib/segment box between two points, materialised.
+compound gseg(name: shape, a: vec3, b: vec3, w: f32, d: f32,
+              color: vec3) -> (parts: instances) {
+  let s = segment(a, b, w, d, 0.03);
+  return instances_one_material(name, s.m, color, 1.0, 0.85);
+}
+
+// ---- stone lantern (new compound) ---------------------------------------
+// Origin at the centre of the base underside; total height = h,
+// roof footprint about 1.15 * w. Parts, bottom to top:
+// base slab + base block (kiso), shaft (sao), platform (chudai),
+// four firebox posts (hibukuro) around a glowing core, two roof
+// slabs (kasa, upper one diamond-turned), jewel (hoju).
+compound stone_lantern(h: f32, w: f32, stone: vec3, glow: vec3)
+    -> (parts: instances, top_y: f32, firebox_y: f32) {
+  require "h > 0" h > 0.0;
+  require "w > 0" w > 0.0;
+  require "w < h" w < h;
+  let dark = stone * 0.72;
+  let base_slab = gpart("lantern_base", vec3(0.0, 0.035 * h, 0.0),
+                        vec3(w, 0.07 * h, w), dark, 1.0, 0.95).parts;
+  let base_block = gpart("lantern_base", vec3(0.0, 0.12 * h, 0.0),
+                         vec3(0.62 * w, 0.10 * h, 0.62 * w),
+                         stone, 1.0, 0.95).parts;
+  let shaft = gpart("lantern_shaft", vec3(0.0, 0.32 * h, 0.0),
+                    vec3(0.30 * w, 0.30 * h, 0.30 * w),
+                    stone, 1.0, 0.95).parts;
+  let platform = gpart("lantern_platform", vec3(0.0, 0.505 * h, 0.0),
+                       vec3(0.78 * w, 0.07 * h, 0.78 * w),
+                       dark, 1.0, 0.95).parts;
+  let posts = collect qi in range(4) {
+    let sx = if qi == 0 || qi == 3 { -1.0 } else { 1.0 };
+    let sz = if qi < 2 { -1.0 } else { 1.0 };
+    gpart("lantern_firebox_post",
+          vec3(sx * 0.26 * w, 0.64 * h, sz * 0.26 * w),
+          vec3(0.11 * w, 0.20 * h, 0.11 * w), stone, 1.0, 0.95).parts
+  };
+  let core = gpart("lantern_glow", vec3(0.0, 0.64 * h, 0.0),
+                   vec3(0.34 * w, 0.15 * h, 0.34 * w),
+                   glow, 0.95, 0.4).parts;
+  let roof_low = gpart("lantern_roof", vec3(0.0, 0.77 * h, 0.0),
+                       vec3(1.05 * w, 0.06 * h, 1.05 * w),
+                       dark, 1.0, 0.95).parts;
+  let roof_up = gpart_y("lantern_roof", vec3(0.0, 0.845 * h, 0.0),
+                        vec3(0.80 * w, 0.09 * h, 0.80 * w), pi / 4.0,
+                        stone, 1.0, 0.95).parts;
+  let jewel_base = gpart("lantern_jewel", vec3(0.0, 0.915 * h, 0.0),
+                         vec3(0.22 * w, 0.05 * h, 0.22 * w),
+                         dark, 1.0, 0.95).parts;
+  let jewel = gpart_y("lantern_jewel", vec3(0.0, 0.97 * h, 0.0),
+                      vec3(0.20 * w, 0.06 * h, 0.20 * w), pi / 4.0,
+                      stone, 1.0, 0.9).parts;
+  return (parts: base_slab + base_block + shaft + platform + posts
+                 + core + roof_low + roof_up + jewel_base + jewel,
+          top_y: h, firebox_y: 0.64 * h);
+}
+
+// ---- arched bridge (new compound) ---------------------------------------
+// Origin at the west bank ground, deck runs +X, width centred on z=0.
+// deck_y is the deck centre height at both ends; the arc rises by
+// `rise` at mid-span. Planks follow the arc tangent; stringers and
+// handrails are lib/segment pieces between arc points.
+compound arched_bridge(length: f32, width: f32, deck_y: f32, rise: f32,
+                       planks: i32, wood: vec3, rail: vec3)
+    -> (parts: instances, top_y: f32, clear_width: f32) {
+  require "length > 0" length > 0.0;
+  require "width > 0.4" width > 0.4;
+  require "planks >= 3" planks >= 3;
+  let deck = collect pi_ in range(planks) {
+    let t = f32(pi_) / f32(planks - 1);
+    let u = 2.0 * t - 1.0;
+    let y = deck_y + rise * (1.0 - u * u);
+    let slope = -4.0 * rise * u / length;
+    gpart_m("bridge_plank",
+      mat4_translation(vec3(length * t, y, 0.0))
+        * mat4_rotation_z(atan2(slope, 1.0))
+        * mat4_scale(vec3(length / f32(planks) * 1.18, 0.06, width)),
+      wood, 1.0, 0.8).parts
+  };
+  let stringers = collect si in range(planks - 1) {
+    let t0 = f32(si) / f32(planks - 1);
+    let t1 = f32(si + 1) / f32(planks - 1);
+    let u0 = 2.0 * t0 - 1.0;
+    let u1 = 2.0 * t1 - 1.0;
+    let y0 = deck_y + rise * (1.0 - u0 * u0) - 0.09;
+    let y1 = deck_y + rise * (1.0 - u1 * u1) - 0.09;
+    let za = width * 0.5 - 0.09;
+    gseg("bridge_stringer", vec3(length * t0, y0, -za),
+         vec3(length * t1, y1, -za), 0.09, 0.12, rail).parts
+      + gseg("bridge_stringer", vec3(length * t0, y0, za),
+             vec3(length * t1, y1, za), 0.09, 0.12, rail).parts
+  };
+  let posts = collect qi in range(6) {
+    let t = f32(qi) / 5.0;
+    let u = 2.0 * t - 1.0;
+    let y = deck_y + rise * (1.0 - u * u);
+    let zp = width * 0.5 - 0.06;
+    gpart("bridge_post", vec3(length * t, y + 0.28, -zp),
+          vec3(0.07, 0.56, 0.07), rail, 1.0, 0.85).parts
+      + gpart("bridge_post", vec3(length * t, y + 0.28, zp),
+              vec3(0.07, 0.56, 0.07), rail, 1.0, 0.85).parts
+  };
+  let rails = collect ri in range(5) {
+    let t0 = f32(ri) / 5.0;
+    let t1 = f32(ri + 1) / 5.0;
+    let u0 = 2.0 * t0 - 1.0;
+    let u1 = 2.0 * t1 - 1.0;
+    let y0 = deck_y + rise * (1.0 - u0 * u0);
+    let y1 = deck_y + rise * (1.0 - u1 * u1);
+    let zp = width * 0.5 - 0.06;
+    gseg("bridge_rail", vec3(length * t0, y0 + 0.56, -zp),
+         vec3(length * t1, y1 + 0.56, -zp), 0.06, 0.07, rail).parts
+      + gseg("bridge_rail", vec3(length * t0, y0 + 0.56, zp),
+             vec3(length * t1, y1 + 0.56, zp), 0.06, 0.07, rail).parts
+      + gseg("bridge_rail", vec3(length * t0, y0 + 0.30, -zp),
+             vec3(length * t1, y1 + 0.30, -zp), 0.05, 0.05, rail).parts
+      + gseg("bridge_rail", vec3(length * t0, y0 + 0.30, zp),
+             vec3(length * t1, y1 + 0.30, zp), 0.05, 0.05, rail).parts
+  };
+  let legs = gpart("bridge_leg", vec3(0.08, deck_y * 0.5, -0.42),
+                   vec3(0.12, deck_y, 0.12), rail, 1.0, 0.9).parts
+    + gpart("bridge_leg", vec3(0.08, deck_y * 0.5, 0.42),
+            vec3(0.12, deck_y, 0.12), rail, 1.0, 0.9).parts
+    + gpart("bridge_leg", vec3(length - 0.08, deck_y * 0.5, -0.42),
+            vec3(0.12, deck_y, 0.12), rail, 1.0, 0.9).parts
+    + gpart("bridge_leg", vec3(length - 0.08, deck_y * 0.5, 0.42),
+            vec3(0.12, deck_y, 0.12), rail, 1.0, 0.9).parts
+    + gpart("bridge_beam", vec3(0.08, deck_y - 0.05, 0.0),
+            vec3(0.14, 0.10, width), rail, 1.0, 0.9).parts
+    + gpart("bridge_beam", vec3(length - 0.08, deck_y - 0.05, 0.0),
+            vec3(0.14, 0.10, width), rail, 1.0, 0.9).parts;
+  return (parts: deck + stringers + posts + rails + legs,
+          top_y: deck_y + rise + 0.60, clear_width: width - 0.19);
+}
+
+// ---- pine (new compound) -------------------------------------------------
+// Bent trunk of lib/segment pieces with flattened foliage pads
+// (two stacked, counter-yawed slabs each) on branch segments.
+// Origin at the trunk foot; `lean` shifts the crown in +X.
+compound pine_pad(center: vec3, size: vec3, yaw: f32, leaf: vec3)
+    -> (parts: instances) {
+  return gpart_y("pine_foliage", center, size, yaw, leaf, 1.0, 1.0).parts
+    + gpart_y("pine_foliage", center + vec3(0.0, 0.07, 0.0),
+              size * 0.78, yaw + 0.55, leaf * 1.25, 1.0, 1.0).parts;
+}
+
+compound pine_tree(h: f32, spread: f32, lean: f32,
+                   trunk_c: vec3, leaf: vec3)
+    -> (parts: instances, top_y: f32) {
+  require "h > 0" h > 0.0;
+  require "spread > 0" spread > 0.0;
+  let n0 = vec3(0.0, 0.05, 0.0);
+  let n1 = vec3(lean * 0.3, 0.35 * h, 0.0);
+  let n2 = vec3(lean * 0.7, 0.62 * h, 0.04);
+  let n3 = vec3(lean, 0.86 * h, 0.0);
+  let trunk = gpart("pine_trunk", vec3(0.0, 0.04, 0.0),
+                    vec3(0.34, 0.08, 0.34), trunk_c, 1.0, 0.95).parts
+    + gseg("pine_trunk", n0, n1, 0.17, 0.17, trunk_c).parts
+    + gseg("pine_trunk", n1, n2, 0.14, 0.14, trunk_c).parts
+    + gseg("pine_trunk", n2, n3, 0.11, 0.11, trunk_c).parts;
+  let p1 = vec3(-0.58 * spread + lean * 0.5, 0.58 * h, 0.12);
+  let p2 = vec3(0.62 * spread + lean * 0.7, 0.70 * h, -0.14);
+  let p3 = vec3(-0.42 * spread + lean * 0.85, 0.84 * h, -0.10);
+  let p4 = vec3(0.38 * spread + lean, 0.94 * h, 0.10);
+  let p5 = vec3(lean, 1.03 * h, 0.0);
+  let crown = gseg("pine_branch", n1, p1, 0.08, 0.08, trunk_c).parts
+    + pine_pad(p1, vec3(1.05 * spread, 0.13, 0.68 * spread), 0.35, leaf).parts
+    + gseg("pine_branch", n2, p2, 0.08, 0.08, trunk_c).parts
+    + pine_pad(p2, vec3(1.00 * spread, 0.13, 0.64 * spread), -0.4, leaf).parts
+    + gseg("pine_branch", n2, p3, 0.07, 0.07, trunk_c).parts
+    + pine_pad(p3, vec3(0.88 * spread, 0.12, 0.58 * spread), 0.9, leaf).parts
+    + gseg("pine_branch", n3, p4, 0.07, 0.07, trunk_c).parts
+    + pine_pad(p4, vec3(0.78 * spread, 0.12, 0.52 * spread), -0.8, leaf).parts
+    + gseg("pine_branch", n3, p5, 0.06, 0.06, trunk_c).parts
+    + pine_pad(p5, vec3(0.62 * spread, 0.12, 0.46 * spread), 0.2, leaf).parts;
+  return (parts: trunk + crown, top_y: 1.03 * h + 0.13);
+}
+
+// ---- clipped shrub (karikomi) --------------------------------------------
+// Three stacked, counter-yawed slabs; origin at the ground centre.
+// The rotated footprint reaches about 1.3 * r from the centre.
+compound shrub(r: f32, h: f32, leaf: vec3) -> (parts: instances) {
+  require "r > 0" r > 0.0;
+  require "h > 0" h > 0.0;
+  return gpart_y("shrub_foliage", vec3(0.0, 0.225 * h, 0.0),
+                 vec3(2.0 * r, 0.45 * h, 1.6 * r), 0.2, leaf, 1.0, 1.0).parts
+    + gpart_y("shrub_foliage", vec3(0.0, 0.55 * h, 0.0),
+              vec3(1.7 * r, 0.40 * h, 1.35 * r), 0.8, leaf * 1.15,
+              1.0, 1.0).parts
+    + gpart_y("shrub_foliage", vec3(0.0, 0.82 * h, 0.0),
+              vec3(1.25 * r, 0.35 * h, 1.0 * r), 1.4, leaf * 1.3,
+              1.0, 1.0).parts;
+}
+
+// ---- bamboo cluster --------------------------------------------------------
+compound bamboo_cluster(count: i32, h: f32, stalk_c: vec3, leaf: vec3)
+    -> (parts: instances) {
+  require "count >= 1" count >= 1;
+  require "h > 0" h > 0.0;
+  let stalks = collect bi in range(count) {
+    let a = f32(bi) * 2.399;
+    let ox = cos(a) * 0.30;
+    let oz = sin(a) * 0.30;
+    let sh = h * (0.92 + sin(f32(bi) * 2.7) * 0.12);
+    let stalk = gpart("bamboo_stalk", vec3(ox, sh * 0.5, oz),
+                      vec3(0.07, sh, 0.07), stalk_c, 1.0, 0.7).parts;
+    let nodes = collect bj in range(3) {
+      gpart("bamboo_node",
+            vec3(ox, sh * (0.30 + 0.25 * f32(bj)), oz),
+            vec3(0.095, 0.035, 0.095), stalk_c * 0.7, 1.0, 0.7).parts
+    };
+    let leaves = gpart_y("bamboo_leaf",
+                         vec3(ox + cos(a) * 0.24, sh - 0.15,
+                              oz + sin(a) * 0.24),
+                         vec3(0.55, 0.04, 0.16), -a, leaf, 1.0, 1.0).parts
+      + gpart_y("bamboo_leaf",
+                vec3(ox - cos(a) * 0.20, sh - 0.38, oz - sin(a) * 0.20),
+                vec3(0.45, 0.04, 0.14), -a + 0.7, leaf * 1.2,
+                1.0, 1.0).parts;
+    stalk + nodes + leaves
+  };
+  return stalks;
+}
+
+// ---- bamboo fence ----------------------------------------------------------
+// Origin at the ground centre, fence runs along X, rails on +Z face.
+// Ties are left in the bamboo colour here; the caller repaints the
+// "fence_tie" shape with lib/paint paint_shape.
+compound bamboo_fence(length: f32, h: f32, bamboo_c: vec3)
+    -> (parts: instances) {
+  require "length > 0" length > 0.0;
+  require "h > 0" h > 0.0;
+  let n = i32(length / 0.22);
+  let poles = collect fi in range(n) {
+    let x = -length * 0.5 + (f32(fi) + 0.5) * length / f32(n);
+    let zo = if fi % 2 == 0 { 0.015 } else { -0.015 };
+    gpart("fence_pole", vec3(x, h * 0.5, zo), vec3(0.09, h, 0.06),
+          bamboo_c * (0.92 + 0.08 * sin(f32(fi) * 1.7)), 1.0, 0.8).parts
+  };
+  let rails = gseg("fence_rail", vec3(-length * 0.5, 0.35 * h, 0.065),
+                   vec3(length * 0.5, 0.35 * h, 0.065),
+                   0.05, 0.09, bamboo_c * 0.85).parts
+    + gseg("fence_rail", vec3(-length * 0.5, 0.75 * h, 0.065),
+           vec3(length * 0.5, 0.75 * h, 0.065),
+           0.05, 0.09, bamboo_c * 0.85).parts;
+  let ties = collect ti in range(9) {
+    let x = -length * 0.5 + (f32(ti) + 0.5) * length / 9.0;
+    gpart("fence_tie", vec3(x, 0.35 * h, 0.10), vec3(0.13, 0.16, 0.05),
+          bamboo_c, 1.0, 0.9).parts
+      + gpart("fence_tie", vec3(x, 0.75 * h, 0.10), vec3(0.13, 0.16, 0.05),
+              bamboo_c, 1.0, 0.9).parts
+  };
+  return poles + rails + ties;
+}
+
+// ---- tsukubai (water basin) ------------------------------------------------
+// Origin at the ground centre under the basin. Hollow stone basin
+// (four walls + bottom), water surface below the rim, bamboo spout
+// (kakei) on a support stick, a thin falling stream, and a ladle.
+compound tsukubai(stone: vec3, bamboo_c: vec3, water: vec3)
+    -> (parts: instances, rim_y: f32, water_y: f32) {
+  let dark = stone * 0.75;
+  let basin = gpart("tsukubai_wall", vec3(0.0, 0.225, 0.215),
+                    vec3(0.80, 0.45, 0.12), stone, 1.0, 0.95).parts
+    + gpart("tsukubai_wall", vec3(0.0, 0.225, -0.215),
+            vec3(0.80, 0.45, 0.12), stone, 1.0, 0.95).parts
+    + gpart("tsukubai_wall", vec3(0.34, 0.225, 0.0),
+            vec3(0.12, 0.45, 0.31), dark, 1.0, 0.95).parts
+    + gpart("tsukubai_wall", vec3(-0.34, 0.225, 0.0),
+            vec3(0.12, 0.45, 0.31), dark, 1.0, 0.95).parts
+    + gpart("tsukubai_bottom", vec3(0.0, 0.04, 0.0),
+            vec3(0.80, 0.08, 0.55), dark, 1.0, 0.95).parts;
+  let basin_water = gpart("tsukubai_water", vec3(0.0, 0.38, 0.0),
+                          vec3(0.52, 0.03, 0.27), water, 0.85, 0.08).parts;
+  let spout = gseg("tsukubai_spout", vec3(-0.55, 0.95, -0.10),
+                   vec3(-0.05, 0.72, 0.0), 0.09, 0.09, bamboo_c).parts
+    + gseg("tsukubai_spout", vec3(-0.50, 0.05, -0.10),
+           vec3(-0.48, 0.90, -0.10), 0.06, 0.06, bamboo_c * 0.85).parts
+    + gpart("tsukubai_foot", vec3(-0.50, 0.03, -0.10),
+            vec3(0.16, 0.06, 0.16), dark, 1.0, 0.95).parts;
+  let stream = gpart("tsukubai_stream", vec3(-0.03, 0.55, 0.0),
+                     vec3(0.025, 0.34, 0.025), water, 0.55, 0.05).parts;
+  let ladle = gseg("tsukubai_ladle", vec3(-0.30, 0.47, 0.18),
+                   vec3(0.28, 0.47, -0.14), 0.035, 0.035,
+                   bamboo_c * 1.1).parts
+    + gpart("tsukubai_ladle", vec3(-0.32, 0.48, 0.20),
+            vec3(0.13, 0.07, 0.13), bamboo_c, 1.0, 0.8).parts;
+  return (parts: basin + basin_water + spout + stream + ladle,
+          rim_y: 0.45, water_y: 0.395);
+}
+
+// ---- garden rock -------------------------------------------------------------
+compound garden_rock(w: f32, h: f32, d: f32, yaw: f32, stone: vec3)
+    -> (parts: instances) {
+  require "w > 0" w > 0.0;
+  require "h > 0" h > 0.0;
+  return gpart_y("garden_rock", vec3(0.0, 0.325 * h, 0.0),
+                 vec3(w, 0.65 * h, d), yaw, stone, 1.0, 1.0).parts
+    + gpart_y("garden_rock", vec3(0.08 * w, 0.75 * h, 0.0),
+              vec3(0.70 * w, 0.50 * h, 0.70 * d), yaw + 0.55,
+              stone * 1.12, 1.0, 1.0).parts;
+}
+
+// ---- stepping-stone path -----------------------------------------------------
+// Points are stone centres at ground level (y = ground top there);
+// each stone is a wide base slab plus a smaller top slab.
+compound stepping_path(pts: vec3[], stone: vec3) -> (parts: instances) {
+  let stones = collect si in range(i32(array_len(pts))) {
+    let p = pts[si];
+    let yaw = if si % 2 == 0 { 0.30 } else { -0.25 };
+    gpart_y("stepping_base", p + vec3(0.0, 0.045, 0.0),
+            vec3(0.64, 0.09, 0.52), yaw, stone * 0.85, 1.0, 1.0).parts
+      + gpart_y("stepping_stone", p + vec3(0.0, 0.115, 0.0),
+                vec3(0.54, 0.05, 0.43), yaw + 0.18, stone,
+                1.0, 1.0).parts
+  };
+  return stones;
+}
+
+scene {
+  // Palette (linear RGB).
+  let stone_c = vec3(0.30, 0.31, 0.32);
+  let glow_c = vec3(1.0, 0.52, 0.16);
+  let wood_c = vec3(0.30, 0.14, 0.06);
+  let rail_c = vec3(0.20, 0.09, 0.04);
+  let trunk_c = vec3(0.16, 0.09, 0.05);
+  let pine_leaf = vec3(0.03, 0.15, 0.05);
+  let shrub_leaf = vec3(0.05, 0.24, 0.07);
+  let bamboo_c = vec3(0.28, 0.38, 0.13);
+  let fence_c = vec3(0.44, 0.35, 0.17);
+  let water_c = vec3(0.04, 0.17, 0.27);
+
+  // Ground: soil base (top y=0), gravel field front-left (top y=0.02),
+  // moss patch back-right (top y=0.02), stone edging along the gravel's
+  // east edge (skipping the bridge landing and the west pond rock).
+  let soil = gpart("soil_ground", vec3(0.0, -0.05, 0.0),
+                   vec3(12.0, 0.10, 8.0), vec3(0.15, 0.10, 0.06),
+                   1.0, 1.0).parts;
+  let gravel = gpart("gravel_ground", vec3(-3.0, 0.01, 0.9),
+                     vec3(5.6, 0.02, 5.4), vec3(0.42, 0.39, 0.33),
+                     1.0, 1.0).parts;
+  let moss = gpart("moss_ground", vec3(3.9, 0.01, -2.675),
+                   vec3(4.0, 0.02, 1.45), vec3(0.05, 0.17, 0.06),
+                   1.0, 1.0).parts;
+  let edging = collect ei in range(14) {
+    let z = -1.65 + f32(ei) * 0.4;
+    if (z > -0.35 && z < 1.05) || (z > -1.40 && z < -0.50) {
+      instances_empty()
+    } else {
+      gpart_y("gravel_edging", vec3(-0.15, 0.05, z),
+              vec3(0.12, 0.10, 0.30), 0.1, stone_c * 0.8, 1.0, 1.0).parts
+    }
+  };
+  let ground = instances_prefix(soil + gravel + moss + edging,
+                                "garden/ground");
+
+  // Pond: three overlapping water slabs (stepped outline), top y=0.06,
+  // plus two koi resting on the surface.
+  let pond_water = gpart("pond_water", vec3(2.7, 0.03, 0.2),
+                         vec3(4.6, 0.06, 2.6), water_c, 0.85, 0.08).parts
+    + gpart("pond_water", vec3(1.2, 0.03, 1.35),
+            vec3(2.2, 0.06, 1.1), water_c, 0.85, 0.08).parts
+    + gpart("pond_water", vec3(4.9, 0.03, -0.9),
+            vec3(1.8, 0.06, 1.4), water_c, 0.85, 0.08).parts;
+  let koi = gpart_y("koi", vec3(2.0, 0.07, -0.5), vec3(0.30, 0.02, 0.09),
+                    0.5, vec3(0.75, 0.22, 0.05), 1.0, 0.4).parts
+    + gpart_y("koi", vec3(3.8, 0.07, 0.95), vec3(0.26, 0.02, 0.08),
+              -0.7, vec3(0.85, 0.80, 0.75), 1.0, 0.4).parts;
+  let pond = instances_prefix(pond_water + koi, "garden/pond");
+
+  // Arched bridge across the pond, west bank to east bank.
+  let bridge_r = arched_bridge(5.4, 1.1, 0.38, 0.42, 11, wood_c, rail_c);
+  let bridge = instances_prefix(
+    mat4_translation(vec3(-0.15, 0.0, 0.35)) * bridge_r.parts,
+    "garden/bridge");
+
+  // Stepping stones across the gravel, entrance to bridge landing.
+  let stone_pts = [vec3(-5.0, 0.02, 2.9), vec3(-4.25, 0.02, 2.4),
+                   vec3(-3.5, 0.02, 2.75), vec3(-2.75, 0.02, 2.25),
+                   vec3(-2.05, 0.02, 1.6), vec3(-1.4, 0.02, 1.05),
+                   vec3(-0.75, 0.02, 0.5)];
+  let stepping = instances_prefix(
+    stepping_path(stone_pts, stone_c * 1.1).parts,
+    "garden/stepping_stones");
+
+  // Stone lanterns: main one on the gravel by the pond's southwest
+  // lobe, a smaller one on the east bank (same compound, other size).
+  let lantern_r = stone_lantern(1.5, 0.72, stone_c, glow_c);
+  let lantern = instances_prefix(
+    mat4_translation(vec3(-0.75, 0.02, 1.9)) * lantern_r.parts,
+    "garden/lantern");
+  let lantern2_r = stone_lantern(0.9, 0.46, stone_c * 0.92, glow_c);
+  let lantern2 = instances_prefix(
+    mat4_translation(vec3(5.5, 0.0, 2.35)) * lantern2_r.parts,
+    "garden/lantern_small");
+
+  // Tsukubai on the west gravel, with a companion rock beside it.
+  let tsukubai_r = tsukubai(stone_c, bamboo_c, water_c);
+  let tsukubai_p = instances_prefix(
+    mat4_translation(vec3(-4.9, 0.02, 0.6))
+      * mat4_scale(vec3(1.3, 1.3, 1.3)) * tsukubai_r.parts,
+    "garden/tsukubai");
+
+  // Pines: large one framing the pond from the moss bank, smaller
+  // one at the back-west corner.
+  let pine1_r = pine_tree(3.2, 1.25, 0.20, trunk_c, pine_leaf);
+  let pine1 = instances_prefix(
+    mat4_translation(vec3(4.3, 0.02, -2.7)) * pine1_r.parts,
+    "garden/pine1");
+  let pine2_r = pine_tree(2.5, 0.95, -0.15, trunk_c, pine_leaf * 1.15);
+  let pine2 = instances_prefix(
+    mat4_translation(vec3(-4.35, 0.0, -2.85)) * pine2_r.parts,
+    "garden/pine2");
+
+  // Clipped shrubs; shrub3 is tinted lighter by path (lib/paint).
+  let shrub1 = instances_prefix(
+    mat4_translation(vec3(-5.0, 0.02, -0.7))
+      * shrub(0.50, 0.62, shrub_leaf).parts, "garden/shrub1");
+  let shrub2 = instances_prefix(
+    mat4_translation(vec3(0.55, 0.0, -2.55))
+      * shrub(0.55, 0.70, shrub_leaf).parts, "garden/shrub2");
+  let shrub3 = instances_prefix(
+    mat4_translation(vec3(2.3, 0.02, -2.6))
+      * shrub(0.50, 0.58, shrub_leaf).parts, "garden/shrub3");
+  let shrub4 = instances_prefix(
+    mat4_translation(vec3(3.9, 0.0, 2.95))
+      * shrub(0.52, 0.66, shrub_leaf).parts, "garden/shrub4");
+  let shrub5 = instances_prefix(
+    mat4_translation(vec3(-2.2, 0.0, -2.7))
+      * shrub(0.60, 0.75, shrub_leaf).parts, "garden/shrub5");
+  let shrubs = tint_path(shrub1 + shrub2 + shrub3 + shrub4 + shrub5,
+                         "garden/shrub3", vec3(0.10, 0.34, 0.09)).parts;
+
+  // Bamboo cluster at the southeast corner.
+  let bamboo = instances_prefix(
+    mat4_translation(vec3(5.1, 0.0, 3.0))
+      * bamboo_cluster(7, 2.6, bamboo_c, vec3(0.06, 0.28, 0.08)).parts,
+    "garden/bamboo");
+
+  // Bamboo fence along the back and west edges; ties repainted dark
+  // by shape (lib/paint paint_shape).
+  let fence_back = mat4_translation(vec3(0.0, 0.0, -3.75))
+    * bamboo_fence(11.8, 1.5, fence_c).parts;
+  let fence_west = mat4_translation(vec3(-5.85, 0.0, -1.6))
+    * mat4_rotation_y(pi / 2.0)
+    * bamboo_fence(4.3, 1.5, fence_c).parts;
+  let fence = instances_prefix(
+    paint_shape(fence_back + fence_west, "fence_tie",
+                vec3(0.10, 0.07, 0.04), 1.0, 0.9).parts,
+    "garden/fence");
+
+  // Rock group (ishigumi) around the pond shores and by the tsukubai.
+  let rocks_raw =
+    mat4_translation(vec3(1.35, 0.0, -1.5))
+      * garden_rock(0.70, 0.45, 0.50, 0.2, stone_c * 0.9).parts
+    + mat4_translation(vec3(2.9, 0.0, -1.55))
+      * garden_rock(0.85, 0.55, 0.60, -0.15, stone_c * 0.85).parts
+    + mat4_translation(vec3(4.15, 0.02, -2.05))
+      * garden_rock(0.70, 0.50, 0.55, 0.1, stone_c * 0.9).parts
+    + mat4_translation(vec3(3.2, 0.0, 1.90))
+      * garden_rock(0.80, 0.50, 0.60, 0.15, stone_c * 0.88).parts
+    + mat4_translation(vec3(4.75, 0.0, 1.85))
+      * garden_rock(0.65, 0.42, 0.50, -0.2, stone_c * 0.95).parts
+    + mat4_translation(vec3(0.05, 0.02, -0.95))
+      * garden_rock(0.60, 0.50, 0.55, 0.2, stone_c * 0.9).parts
+    + mat4_translation(vec3(5.62, 0.0, 1.25))
+      * garden_rock(0.60, 0.55, 0.50, -0.1, stone_c * 0.87).parts
+    + mat4_translation(vec3(-4.0, 0.02, 1.05))
+      * garden_rock(0.55, 0.40, 0.45, 0.25, stone_c * 0.92).parts;
+  let rocks = instances_prefix(rocks_raw, "garden/rocks");
+
+  let garden = ground + pond + bridge + stepping + lantern + lantern2
+    + tsukubai_p + pine1 + pine2 + shrubs + bamboo + fence + rocks;
+  instance garden;
+
+  output instances_count(garden);
+  output instances_bounds_max(garden) - instances_bounds_min(garden);
+
+  // ---- intent notes (unverifiable design intent) ----
+  note "view_direction"
+    "viewed from the +X/+Z (southeast) side; fence is the back wall";
+  note "garden/bridge" "role"
+    "main crossing over the pond, west gravel to east bank";
+  note "circulation"
+    "entrance at southwest gravel, stepping stones zigzag to the bridge";
+  note "water_flow"
+    "imagined inflow at the northeast lobe, drifting to the southwest lobe";
+  note "garden/lantern" "placement"
+    "lights the stepping-stone path where it meets the pond";
+  note "garden/pine1" "framing"
+    "large pine overhangs the northeast shore and frames the bridge";
+  note "garden/tsukubai" "role"
+    "hand-washing basin before entering the gravel field proper";
+
+  // ---- asserts: materials and counts ----
+  assert "every part has an explicit material"
+    instances_unmaterialed_count(garden) == 0.0;
+  assert "material count equals part count"
+    instances_material_count(garden) == instances_count(garden);
+  assert "garden part count is substantial"
+    instances_count(garden) > 180.0;
+  assert "lantern part count (base2 shaft platform posts4 glow roof2 jewel2)"
+    instances_count_path(garden, "garden/lantern") == 13.0;
+  assert "bridge plank count"
+    instances_count_shape(garden, "bridge_plank") == 11.0;
+  assert "stepping stone count"
+    instances_count_shape(garden, "stepping_stone") == 7.0;
+  assert "fence pole count (back 53 + west 19)"
+    instances_count_shape(garden, "fence_pole") == 72.0;
+  assert "bamboo stalk count"
+    instances_count_shape(garden, "bamboo_stalk") == 7.0;
+  assert "koi count" instances_count_shape(garden, "koi") == 2.0;
+
+  // ---- asserts: dimensions measured from the generated geometry ----
+  let lantern_b = instances_filter_path(garden, "garden/lantern");
+  assert "lantern height from geometry is 1.5"
+    abs((instances_bounds_max(lantern_b).y
+         - instances_bounds_min(lantern_b).y) - 1.5) < 0.001;
+  assert "lantern stands on the gravel top"
+    abs(instances_bounds_min(lantern_b).y - 0.02) < 0.001;
+  let deck = instances_filter(garden, "bridge_plank");
+  assert "bridge walkable width from deck geometry"
+    abs((instances_bounds_max(deck).z
+         - instances_bounds_min(deck).z) - 1.1) < 0.001;
+  assert "bridge clear width between rails"
+    bridge_r.clear_width > 0.85;
+  assert "bridge rail top from geometry above 1.3"
+    instances_bounds_max(instances_filter_path(garden, "garden/bridge")).y
+      > 1.3;
+  let water = instances_filter(garden, "pond_water");
+  assert "pond water surface height"
+    abs(instances_bounds_max(water).y - 0.06) < 0.001;
+  assert "deck clears the water surface"
+    instances_bounds_min(deck).y > instances_bounds_max(water).y + 0.15;
+  assert "pond extent from geometry (x 5.7, z 3.5)"
+    abs((instances_bounds_max(water).x
+         - instances_bounds_min(water).x) - 5.7) < 0.001
+    && abs((instances_bounds_max(water).z
+            - instances_bounds_min(water).z) - 3.5) < 0.001;
+  assert "stepping stone spacing is a comfortable stride"
+    length(stone_pts[1] - stone_pts[0]) < 1.0
+    && length(stone_pts[2] - stone_pts[1]) < 1.0
+    && length(stone_pts[3] - stone_pts[2]) < 1.0
+    && length(stone_pts[4] - stone_pts[3]) < 1.0
+    && length(stone_pts[5] - stone_pts[4]) < 1.0
+    && length(stone_pts[6] - stone_pts[5]) < 1.0
+    && length(stone_pts[1] - stone_pts[0]) > 0.6;
+  assert "stepping stone tops below bridge landing"
+    instances_bounds_max(
+      instances_filter_path(garden, "garden/stepping_stones")).y < 0.2;
+  assert "gravel sits 0.02 above soil"
+    abs(instances_bounds_max(instances_filter(garden, "gravel_ground")).y
+        - instances_bounds_max(instances_filter(garden, "soil_ground")).y
+        - 0.02) < 0.001;
+  assert "fence height from geometry is 1.5"
+    abs((instances_bounds_max(instances_filter_path(garden, "garden/fence")).y
+         - instances_bounds_min(instances_filter_path(garden, "garden/fence")).y)
+        - 1.5) < 0.001;
+  assert "pine1 is taller than the lantern"
+    instances_bounds_max(instances_filter_path(garden, "garden/pine1")).y
+      > instances_bounds_max(lantern_b).y + 1.5;
+  assert "tsukubai water sits below the rim"
+    instances_bounds_max(instances_filter(garden, "tsukubai_water")).y
+      < instances_bounds_max(instances_filter(garden, "tsukubai_wall")).y
+        - 0.03;
+  assert "overall garden footprint and height"
+    (instances_bounds_max(garden).x - instances_bounds_min(garden).x) < 12.05
+    && (instances_bounds_max(garden).z - instances_bounds_min(garden).z) < 8.05
+    && instances_bounds_max(garden).y < 3.6
+    && instances_bounds_max(garden).y > 3.2;
+
+  // ---- asserts: no interference between the named groups ----
+  assert "bridge does not penetrate pond"
+    instances_penetration(instances_filter_path(garden, "garden/bridge"),
+                          instances_filter_path(garden, "garden/pond"))
+      <= 0.0001;
+  assert "lantern does not penetrate stepping stones"
+    instances_penetration(lantern_b,
+      instances_filter_path(garden, "garden/stepping_stones")) <= 0.0001;
+  assert "pine1 does not penetrate fence"
+    instances_penetration(instances_filter_path(garden, "garden/pine1"),
+                          instances_filter_path(garden, "garden/fence"))
+      <= 0.0001;
+  assert "fence only touches the ground"
+    instances_penetration(instances_filter_path(garden, "garden/fence"),
+                          instances_filter_path(garden, "garden/ground"))
+      <= 0.0001;
+}

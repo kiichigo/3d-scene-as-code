@@ -1524,6 +1524,23 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   err_prefix_numbered_args、err_prefix_numbered_type）、
   計231ケース。
 
+## v0.56：実験6（未踏ドメインの新規制作・日本庭園）
+
+- 資料を SPEC.md と lib/*.scene のみに制限した制作担当が
+  `experiments/exp_g_garden.scene` を制作：敷地12×8m、
+  361部品、assert 28件全合格、note 7件、新規コンパウンド
+  14個。lib 再利用は segment と paint。干渉チェック
+  `--overlap-by-path 2` は internal 15 / cross 0。
+- コンパイル失敗0回、`dcc.py run` 6回（assert 失敗2回・
+  各1件）、レンダラ2回、修正4ラウンド。レンダ画像
+  `build/exp_g_garden_render.png` 目視確認済み。
+- 摩擦は箱のみによる有機形状の様式化と、instances/geometry
+  混在時の検証の二系統化に寄った。SPEC.md に小さい追記
+  3件（レンダラ `-o`、`--overlap-eps` 既定値0.0001、
+  `&&` 連鎖 assert の値表示なし）。大きな不足は DESIGN.md
+  次候補へ（検証の統一、発光材質、地面高さ問い合わせ）。
+  詳細は EXPERIMENTS.md 実験6。言語・ランタイムは無変更。
+
 ## 現在の状態
 
 - テスト231ケース全合格＋プレビューZバッファの単体確認

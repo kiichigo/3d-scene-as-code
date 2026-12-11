@@ -1,0 +1,46 @@
+// Wall with openings (v0.36): segmentation counts, opening
+// frames/sizes, dimension-change follow, no-opening wall.
+import "../../lib/wall.scene";
+
+scene {
+  // door (floor level, no sill: 3 frame parts) + window (4 frame
+  // parts): strips 3 + fills 3 + frames 7 = 13 parts
+  let w = wall(8.0, 3.0, 0.12,
+               [-2.8, 1.0, 0.0, 2.1, 1.6, 2.4, 1.0, 1.3]);
+  output instances_count(w.parts);
+  output instances_count_shape(w.parts, "wall");
+  output instances_count_shape(w.parts, "wall_frame");
+  output w.valid;
+  output w.opening_sizes[0];
+  output w.opening_sizes[1];
+  output translation_of(w.opening_frames[0]);
+  output translation_of(w.opening_frames[1]);
+  output instances_count_path(w.parts, "opening/0");
+  output instances_count_path(w.parts, "opening/1");
+  // wall bounds follow the declared size
+  output instances_bounds_max(w.parts).x
+    - instances_bounds_min(w.parts).x;
+  output instances_bounds_max(w.parts).y;
+  // same openings, bigger wall: bounds follow, frames unchanged
+  let bigger = wall(10.0, 3.6, 0.12,
+                    [-2.8, 1.0, 0.0, 2.1, 1.6, 2.4, 1.0, 1.3]);
+  output instances_bounds_max(bigger.parts).x
+    - instances_bounds_min(bigger.parts).x;
+  output instances_bounds_max(bigger.parts).y;
+  output length(translation_of(bigger.opening_frames[1])
+                - translation_of(w.opening_frames[1]));
+  // single-opening form: strips 2 + above 1 + frame 3 = 6
+  let door = wall_one(4.0, 2.5, 0.1, 0.0, 1.0, 0.0, 2.0);
+  output instances_count(door.parts);
+  output door.opening_w;
+  output door.opening_h;
+  output door.valid;
+  // no openings: one segment, valid
+  let plain = wall(4.0, 2.5, 0.1, array_empty_f32());
+  output instances_count(plain.parts);
+  output plain.valid;
+  // opening flush with the wall edge: strip on that side omitted
+  let edge = wall_one(4.0, 2.5, 0.1, -1.5, 1.0, 0.0, 2.0);
+  output instances_count(edge.parts);
+  output edge.valid;
+}

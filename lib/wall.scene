@@ -1,0 +1,176 @@
+// Library: wall with rectangular openings (v0.36).
+//
+// Motivation (experiment 3, cafe interior): without booleans, a
+// wall with a window or entrance had to be hand-split into segments
+// around the opening, and the arithmetic did not follow dimension
+// changes. This compound takes the openings as parameters and does
+// the segmentation internally: full-height strips between openings
+// plus below/above segments per opening, with a frame inside each
+// opening. Changing width/height/opening size re-derives everything.
+//
+// Local frame: origin at floor center of the wall plane, wall runs
+// along X (x in [-width/2, width/2], y in [0, height]), interior
+// faces +Z, thickness centered on z=0. Units are meters.
+//
+// Openings are a flat f32[] of quadruples [cx, w, y0, h, ...]
+// (cx = opening center x, y0 = opening bottom height), sorted by
+// cx and non-overlapping in x. Each opening also yields a
+// connection frame (mat4[]): origin at the opening's bottom
+// center, +Z toward the interior, +Y up -- a door frame is a
+// threshold you can align a corridor or probe against, a window
+// frame is where a sill or curtain would attach. opening_sizes
+// (vec3[]) reports the actual (clamped) w/h/thickness per opening.
+//
+// Invalid input is deterministic, never a crash: openings are
+// clamped into the wall bounds, zero/negative-size segments are
+// omitted, and the `valid` port is false when anything had to be
+// clamped, sizes were non-positive, the array length was not a
+// multiple of 4, or openings were unsorted / overlapping in x.
+// Overlapping openings are not supported as a union (a below
+// segment of one can fill part of another); valid=false is the
+// signal to assert on in the scene. Frame parts are omitted for
+// openings whose clamped size is zero.
+//
+// Provenance: frame parts carry "opening/<i>" paths so an override
+// can remove one opening's frame by path; wall segments are plain
+// "wall" shape. The compound does not name itself -- the caller
+// prefixes the whole wall (e.g. "walls/back"), giving
+// walls/back/opening/0/wall_frame and walls/back/wall.
+
+// One wall segment box, omitted when degenerate. Center (cx, cy),
+// size w x h, depth = wall thickness.
+compound wall_segment(cx: f32, cy: f32, w: f32, h: f32,
+                      thickness: f32) -> (parts: instances) {
+  return if w > 0.0001 && h > 0.0001 {
+    instances_one("wall",
+      mat4_translation(vec3(cx, cy, 0.0))
+        * mat4_scale(vec3(w, h, thickness)))
+  } else {
+    instances_empty()
+  };
+}
+
+// Frame inside one opening: two posts, header and sill between
+// them, slightly deeper than the wall so it reads from both sides.
+// A floor-level opening (y0 == 0, an entrance) gets no sill --
+// the threshold stays clear to walk through. All joints touch,
+// none overlap. Omitted for degenerate openings.
+compound wall_opening_frame(cx: f32, w: f32, y0: f32, h: f32,
+                            thickness: f32) -> (parts: instances) {
+  let ft = min(0.07, w * 0.25);
+  let frame_d = thickness + 0.04;
+  let posts = collect i in range(2) {
+    let sx = if i == 0 { -1.0 } else { 1.0 };
+    instances_one("wall_frame",
+      mat4_translation(vec3(cx + sx * (w * 0.5 - ft * 0.5),
+                            y0 + h * 0.5, 0.0))
+        * mat4_scale(vec3(ft, h, frame_d)))
+  };
+  let header = instances_one("wall_frame",
+    mat4_translation(vec3(cx, y0 + h - ft * 0.5, 0.0))
+      * mat4_scale(vec3(w - 2.0 * ft, ft, frame_d)));
+  let sill = if y0 > 0.0001 {
+    instances_one("wall_frame",
+      mat4_translation(vec3(cx, y0 + ft * 0.5, 0.0))
+        * mat4_scale(vec3(w - 2.0 * ft, ft, frame_d)))
+  } else {
+    instances_empty()
+  };
+  return if w > 0.0001 && h > 0.0001 {
+    posts + header + sill
+  } else {
+    instances_empty()
+  };
+}
+
+compound wall(width: f32, height: f32, thickness: f32,
+              openings: f32[])
+    -> (parts: instances, opening_frames: mat4[],
+        opening_sizes: vec3[], valid: bool) {
+  let n = i32(array_len(openings)) / 4;
+  // clamped quadruples: size into [0, wall], center so the opening
+  // stays inside the wall bounds
+  let cl = collect k in range(4 * n) {
+    let i = k / 4;
+    let j = k % 4;
+    let cx = openings[4 * i];
+    let w = clamp(openings[4 * i + 1], 0.0, width);
+    let y0 = openings[4 * i + 2];
+    let h = clamp(openings[4 * i + 3], 0.0, height);
+    if j == 0 {
+      clamp(cx, -width * 0.5 + w * 0.5, width * 0.5 - w * 0.5)
+    } else {
+      if j == 1 { w } else {
+        if j == 2 {
+          clamp(y0, 0.0, height - h)
+        } else { h }
+      }
+    }
+  };
+  // full-height strips: left of opening 0, between openings,
+  // right of the last (n+1 strips, degenerate ones omitted)
+  let strips = collect i in range(n + 1) {
+    let x0 = if i == 0 { -width * 0.5 } else {
+      cl[4 * (i - 1)] + cl[4 * (i - 1) + 1] * 0.5
+    };
+    let x1 = if i == n { width * 0.5 } else {
+      cl[4 * i] - cl[4 * i + 1] * 0.5
+    };
+    wall_segment((x0 + x1) * 0.5, height * 0.5, x1 - x0, height,
+                 thickness).parts
+  };
+  // below/above segments and the frame, per opening
+  let fills = collect i in range(n) {
+    let cx = cl[4 * i];
+    let w = cl[4 * i + 1];
+    let y0 = cl[4 * i + 2];
+    let h = cl[4 * i + 3];
+    wall_segment(cx, y0 * 0.5, w, y0, thickness).parts
+      + wall_segment(cx, (y0 + h + height) * 0.5, w,
+                     height - y0 - h, thickness).parts
+      + instances_prefix(
+          wall_opening_frame(cx, w, y0, h, thickness).parts,
+          "opening", i)
+  };
+  let opening_frames = collect i in range(n) {
+    mat4_translation(vec3(cl[4 * i], cl[4 * i + 2], 0.0))
+  };
+  let opening_sizes = collect i in range(n) {
+    vec3(cl[4 * i + 1], cl[4 * i + 3], thickness)
+  };
+  // validity of the input as given (before clamping)
+  let openings_ok = fold i in range(n) from true as ok {
+    let cx = openings[4 * i];
+    let w = openings[4 * i + 1];
+    let y0 = openings[4 * i + 2];
+    let h = openings[4 * i + 3];
+    let inside = w > 0.0 && h > 0.0
+      && cx - w * 0.5 >= -width * 0.5
+      && cx + w * 0.5 <= width * 0.5
+      && y0 >= 0.0 && y0 + h <= height;
+    let sorted = if i == 0 { true } else {
+      openings[4 * (i - 1)] + openings[4 * (i - 1) + 1] * 0.5
+        <= cx - w * 0.5
+    };
+    ok && inside && sorted
+  };
+  let valid = width > 0.0 && height > 0.0 && thickness > 0.0
+    && i32(array_len(openings)) % 4 == 0 && openings_ok;
+  return (parts: strips + fills, opening_frames: opening_frames,
+          opening_sizes: opening_sizes, valid: valid);
+}
+
+// Single-opening convenience form (the common window / entrance
+// case): same wall, with the one opening's frame and actual size
+// as scalar ports instead of arrays.
+compound wall_one(width: f32, height: f32, thickness: f32,
+                  open_cx: f32, open_w: f32, open_y0: f32,
+                  open_h: f32)
+    -> (parts: instances, opening_frame: mat4, opening_w: f32,
+        opening_h: f32, valid: bool) {
+  let w = wall(width, height, thickness,
+               [open_cx, open_w, open_y0, open_h]);
+  return (parts: w.parts, opening_frame: w.opening_frames[0],
+          opening_w: w.opening_sizes[0].x,
+          opening_h: w.opening_sizes[0].y, valid: w.valid);
+}

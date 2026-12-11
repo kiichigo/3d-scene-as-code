@@ -117,7 +117,7 @@ def _part_aabb(m):
     return mn, mx
 
 
-def overlap_report(stdout_text, ignore, eps):
+def overlap_report(stdout_text, ignore, eps, by_path=None):
     """Interference diagnostic over emitted instances (v0.17).
 
     Groups parts by shape name and reports, per group pair (including
@@ -128,6 +128,18 @@ def overlap_report(stdout_text, ignore, eps):
     scans the whole emitted scene for candidates. Intentional
     joints (a leg entering a seat) show up too -- filter them with
     the ignore list (floor/wall/rug style names) and eps.
+
+    With by_path=<depth> (v0.36), grouping is by provenance-path
+    prefix instead: the group key is the first <depth> path
+    segments of the full name (cafe/chairs/chair1/leg at depth 3
+    groups as cafe/chairs/chair1; a shorter path groups by its
+    whole path; a part with no path groups by its shape name).
+    A finding whose two groups are the same is then a joint inside
+    one part, and a finding across groups is a collision between
+    parts -- the distinction shape-name grouping cannot make
+    (experiment 3). The ignore list matches shape names as before,
+    and in by-path mode also whole group keys. The result line
+    gains internal/cross counts in by-path mode.
     Returns report lines (one block per frame)."""
     frames = [[]]  # list of [(name, aabb)]
     frame_labels = [None]
@@ -150,12 +162,19 @@ def overlap_report(stdout_text, ignore, eps):
                 name, rest = rest[0], rest[1:]
             # group by shape kind (last path segment, v0.20) so
             # provenance does not split groups or defeat the ignore
-            # list ("room/floor" is still "floor")
-            name = name.rsplit("/", 1)[-1]
-            if name in ignore:
+            # list ("room/floor" is still "floor"); with by_path,
+            # group by provenance-path prefix instead (v0.36)
+            shape = name.rsplit("/", 1)[-1]
+            if by_path is None:
+                group = shape
+            else:
+                path_segs = name.split("/")[:-1]
+                group = ("/".join(path_segs[:by_path])
+                         if path_segs else shape)
+            if shape in ignore or group in ignore:
                 continue
             m = [float(x) for x in rest]
-            frames[-1].append((name, _part_aabb(m)))
+            frames[-1].append((group, _part_aabb(m)))
     lines = []
     for label, parts_list in zip(frame_labels, frames):
         groups = {}
@@ -189,15 +208,24 @@ def overlap_report(stdout_text, ignore, eps):
         head = "overlap-check"
         if label is not None:
             head += f" frame {label}"
+        grouping = (f" grouping path-depth {by_path}"
+                    if by_path is not None else "")
         lines.append(f"{head} groups {len(names)} "
-                     f"group-pairs-checked {checked} eps {eps:g}")
+                     f"group-pairs-checked {checked} eps {eps:g}"
+                     f"{grouping}")
         for pen, na, nb, pairs, depth in findings:
             lines.append(
                 f"overlap {na} {nb} pairs {pairs} "
                 f"penetration {pen:.9g} "
                 f"depth {depth[0]:.9g} {depth[1]:.9g} {depth[2]:.9g}")
-        lines.append(f"{head} result {len(findings)} "
-                     f"overlapping group pair(s)")
+        result = (f"{head} result {len(findings)} "
+                  f"overlapping group pair(s)")
+        if by_path is not None:
+            internal = sum(1 for _, na, nb, _, _ in findings
+                           if na == nb)
+            result += (f" (internal {internal}, "
+                       f"cross {len(findings) - internal})")
+        lines.append(result)
     return lines
 
 
@@ -206,7 +234,8 @@ def main(argv):
         print("usage: dcc.py (build|run|emit-ir) <scene-file> [-o <exe>] "
               "[--time <t>] [--frames <n> --dt <dt>] [--summary] "
               "[--check-overlap] [--overlap-ignore <name,...>] "
-              "[--overlap-eps <eps>] [--sim-stats] [--no-sim-cache]",
+              "[--overlap-eps <eps>] [--overlap-by-path <depth>] "
+              "[--sim-stats] [--no-sim-cache]",
               file=sys.stderr)
         return 2
     cmd, scene_file = argv[1], argv[2]
@@ -234,6 +263,19 @@ def main(argv):
     overlap_eps = 0.0001
     if "--overlap-eps" in rest:
         overlap_eps = float(rest[rest.index("--overlap-eps") + 1])
+    # provenance-path grouping (v0.36); implies --check-overlap
+    overlap_by_path = None
+    if "--overlap-by-path" in rest:
+        try:
+            overlap_by_path = int(
+                rest[rest.index("--overlap-by-path") + 1])
+        except (IndexError, ValueError):
+            overlap_by_path = 0
+        if overlap_by_path < 1:
+            print("--overlap-by-path needs a positive integer depth",
+                  file=sys.stderr)
+            return 2
+        check_overlap = True
     with open(scene_file) as f:
         src = f.read()
     base_dir = os.path.dirname(os.path.abspath(scene_file))
@@ -256,7 +298,8 @@ def main(argv):
                 sys.stdout.write(r.stdout)
                 sys.stderr.write(r.stderr)
                 for line in overlap_report(r.stdout, overlap_ignore,
-                                           overlap_eps):
+                                           overlap_eps,
+                                           overlap_by_path):
                     print(line)
                 return r.returncode
             r = subprocess.run([out_exe] + run_args)

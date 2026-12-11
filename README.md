@@ -94,6 +94,16 @@ python3 dcc.py run examples/room_clash.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03
 python3 tools/render.py examples/room.scene
 
+# 開口付き壁（v0.36）: lib/wall.scene が窓・入口のセグメント分割を
+# 自動計算し、開口フレーム（接続口）を返す。干渉診断のパス粒度
+# --overlap-by-path は由来パス接頭辞でグループ化し、部品内接合
+# （internal）と別部品間衝突（cross）を区別して報告する
+python3 dcc.py run examples/wall.scene --overlap-by-path 2 \
+  --overlap-ignore floor
+python3 dcc.py run experiments/exp_d_cafe.scene \
+  --overlap-by-path 3 --overlap-ignore floor,wall
+python3 tools/render.py examples/wall.scene
+
 # レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30

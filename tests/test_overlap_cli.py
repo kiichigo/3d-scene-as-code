@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the --check-overlap CLI diagnostic (v0.17).
+"""Tests for the --check-overlap CLI diagnostic (v0.17, path
+grouping v0.36).
 
 Runs dcc.py on the room examples: the clean room reports no
 overlapping group pairs once floor/wall/rug are ignored and eps
@@ -7,6 +8,13 @@ filters intentional furniture joints; the clash room names the
 desk/chair shape groups involved. Also checks the ignore list and
 eps actually change the report, and that the language-side assert
 in the clash scene still fails (nonzero exit).
+
+Path grouping (--overlap-by-path <depth>, v0.36): groups are
+provenance-path prefixes, so internal joints (same group both
+sides) separate from cross-part collisions. The cafe experiment
+reports internal-only findings at the default eps (shape-name
+grouping needed --overlap-eps 0.03 to claim no interference);
+the clash room names the colliding part pair exactly.
 
 Run: python3 tests/test_overlap_cli.py
 """
@@ -22,6 +30,16 @@ def run(scene, extra=()):
         [sys.executable, os.path.join(ROOT, "dcc.py"), "run",
          os.path.join(ROOT, "examples", scene),
          "--check-overlap"] + list(extra),
+        capture_output=True, text=True, cwd=ROOT)
+    return r
+
+
+def run_path(scene, extra=()):
+    # --overlap-by-path implies --check-overlap; scene is a path
+    # relative to the project root
+    r = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "dcc.py"), "run",
+         os.path.join(ROOT, scene)] + list(extra),
         capture_output=True, text=True, cwd=ROOT)
     return r
 
@@ -52,6 +70,49 @@ def main():
     assert 'assert FAIL "desk vs chairs: no interference"' in r.stdout
     assert "overlap desk_top back_post pairs 2" in r.stdout
     assert "overlap desk_drawer back_post pairs 1" in r.stdout
+    checks += 1
+
+    # path grouping on the cafe (v0.36): at the default eps, all
+    # findings are internal joints (chairs/stools/shelf), zero
+    # cross-part collisions -- no eps fudge needed
+    r = run_path("experiments/exp_d_cafe.scene",
+                 ["--overlap-by-path", "3",
+                  "--overlap-ignore", "floor,wall"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "grouping path-depth 3" in r.stdout
+    assert "(internal 10, cross 0)" in r.stdout
+    assert "overlap cafe/chairs/chair1 cafe/chairs/chair1" in r.stdout
+    checks += 1
+
+    # path grouping on the clash room: the one cross finding names
+    # the colliding parts exactly (desk vs chairs/chair1)
+    r = run_path("examples/room_clash.scene",
+                 ["--overlap-by-path", "2",
+                  "--overlap-ignore", "floor,wall,rug"])
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "overlap desk chairs/chair1 pairs 5" in r.stdout
+    assert "(internal 4, cross 1)" in r.stdout
+    checks += 1
+
+    # wall example: internal joints only, no cross collisions;
+    # ignoring by group key also works
+    r = run_path("examples/wall.scene",
+                 ["--overlap-by-path", "2",
+                  "--overlap-ignore", "floor"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "(internal 2, cross 0)" in r.stdout
+    r = run_path("examples/wall.scene",
+                 ["--overlap-by-path", "2",
+                  "--overlap-ignore", "floor,desk,chairs/chair1"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "(internal 0, cross 0)" in r.stdout
+    checks += 1
+
+    # invalid depth is a clean error, not a traceback
+    r = run_path("examples/wall.scene", ["--overlap-by-path", "0"])
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "positive integer depth" in r.stderr
+    assert "Traceback" not in r.stderr
     checks += 1
 
     print(f"test_overlap_cli: {checks} checks passed")

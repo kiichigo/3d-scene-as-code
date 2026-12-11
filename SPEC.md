@@ -399,8 +399,10 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   ない。USDエクスポートではパスの階層がそのまま Scope の階層に
   なる（`room/chair1/leg` → `/World/room/chair1/leg/inst_<n>`。
   数字セグメントは `_2` のように変換される）。
-  `--check-overlap` のグループ化とプレビューの `--hide` も
-  形状名単位（`--hide` は完全名でも指定可）。
+  `--check-overlap` のグループ化は既定で形状名単位、
+  `--overlap-by-path <深さ>`（v0.36）で由来パス接頭辞単位に
+  切り替えられる。プレビューの `--hide` は形状名単位
+  （`--hide` は完全名でも指定可）。
 
 ```text
 // 生成後の差し替え：8脚を同一に生成し、3脚目だけ後から交換
@@ -487,12 +489,16 @@ assert "furniture vs floor: contact only"
 - 「どの椅子が当たっているか」は由来パスで集合を切り分けて
   表現する（`instances_filter_path`、v0.20）。全体を走査して
   候補を挙げるのはCLIの `--check-overlap`（実行・プレビュー節。
-  グループ化は形状名単位で由来パスを見ないため、同一部品内の
-  接合貫入と別部品との衝突を区別できない）。
+  既定のグループ化は形状名単位。`--overlap-by-path <深さ>`
+  （v0.36）では由来パス接頭辞でグループ化し、同一部品内の
+  接合（internal）と別部品間の衝突（cross）を区別して報告する）。
 - lib 部品の接合部は内部で小さく貫入していることがある
   （chair の脚・桟の接合で約0.02、bookshelf で約0.01）。
-  シーン全体の `--check-overlap` で干渉0件を主張するには
+  形状名グループ化でシーン全体の干渉0件を主張するには
   `--overlap-eps 0.03` 程度の許容が要る（実験3で確認）。
+  パス粒度（`--overlap-by-path`）なら接合は internal として
+  分離されるため、cross 0件は eps の細工なしに主張できる
+  （カフェ実験は深さ3で internal 10 / cross 0）。
   グループ同士の厳密な無干渉は、由来パスで切り分けた集合同士の
   `instances_penetration(...) <= 0.0` assert で別に検証すること。
 - 空き空間の検証（入口前・通路・開口が塞がれていないこと）は、
@@ -1197,6 +1203,34 @@ compound room(chair1_shift: f32)
         chair_back_h: f32,
         shelf_w: f32, shelf_d: f32, shelf_h: f32,
         shelf_rows: f32)
+
+// lib/wall.scene — 矩形開口付き壁（v0.36）。原点は壁面の床中心、
+// 壁はX方向（x ∈ [-width/2, width/2]、y ∈ [0, height]）、室内側
+// +Z、厚さは z=0 中心。ブーリアンが無いため開口周りのセグメント
+// 分割（開口間の全高ストリップ＋開口上下）を内部で自動計算し、
+// 寸法変更に追随する。枠（wall_frame）は開口内側に付き、床
+// レベルの開口（入口）には敷居が付かない。枠部品は opening/<i>
+// の由来パス付き。壁自体の命名は呼び出し側（"walls/back" 等）
+compound wall(width: f32, height: f32, thickness: f32,
+              openings: f32[])
+    -> (parts: instances, opening_frames: mat4[],
+        opening_sizes: vec3[], valid: bool)
+    // openings は [cx, w, y0, h] の4つ組の平坦な列（cx は開口
+    // 中心x、y0 は開口下端高さ）。cx 順にソート済みで x 方向に
+    // 重ならないこと。opening_frames は開口ごとの接続口
+    // （原点=開口下端中心、+Z=室内側、+Y=上）、opening_sizes は
+    // 実際の（クランプ後の）w/h/厚さ。不正入力は決定的に処理
+    // される：開口は壁範囲にクランプされ、退化セグメントは
+    // 省略され、valid が false になる（クランプ発生・非正の
+    // 寸法・配列長が4の倍数でない・未ソート・x方向の重なり）。
+    // 重なる開口の和集合は保証しない（valid で検出して直すこと）
+compound wall_one(width: f32, height: f32, thickness: f32,
+                  open_cx: f32, open_w: f32, open_y0: f32,
+                  open_h: f32)
+    -> (parts: instances, opening_frame: mat4, opening_w: f32,
+        opening_h: f32, valid: bool)
+    // 単一開口（窓・入口）の便宜形。opening_w/h はクランプ後の
+    // 実際の寸法。実例 examples/wall.scene
 ```
 
 ## 最小の実例
@@ -1256,6 +1290,21 @@ python3 dcc.py run examples/room.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03
 python3 dcc.py run examples/room_clash.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03
+
+# 干渉チェックのパス粒度（v0.36）：--overlap-by-path <深さ> で
+# グループ化を由来パス接頭辞（先頭<深さ>セグメント）に切り替える
+# （--check-overlap を含意）。両側が同じグループの報告は部品内部の
+# 接合（internal）、違うグループ同士は別部品間の衝突（cross）で、
+# 結果行に内訳が出る。パスが深さより短い部品はパス全体、パス無し
+# 部品は形状名でグループ化。--overlap-ignore は形状名に加えて
+# グループキー全体にも一致する。深さは正の整数（部品の個体が
+# 何セグメント目で分かれるかに合わせる：cafe/chairs/chair1 なら3）
+python3 dcc.py run experiments/exp_d_cafe.scene \
+  --overlap-by-path 3 --overlap-ignore floor,wall
+# -> overlap-check result 10 overlapping group pair(s) (internal 10, cross 0)
+python3 dcc.py run examples/room_clash.scene \
+  --overlap-by-path 2 --overlap-ignore floor,wall,rug
+# -> overlap desk chairs/chair1 pairs 5 ... (internal 4, cross 1)
 
 # 時間入力のあるシーン
 python3 dcc.py run examples/pendulum.scene --time 1.0
@@ -1364,11 +1413,15 @@ summary geometry_faces <n>
 summary geometry_bounds_min <x> <y> <z>
 summary geometry_bounds_max <x> <y> <z>
 overlap-check [frame <i>] groups <n> group-pairs-checked <n> eps <eps>
-                                // 以下 --check-overlap 指定時のみ、末尾に追加
+                                // 以下 --check-overlap 指定時のみ、末尾に追加。
+                                // --overlap-by-path 指定時は行末に
+                                // grouping path-depth <深さ> が付く
 overlap <nameA> <nameB> pairs <n> penetration <p> depth <x> <y> <z>
                                 // epsより深い侵入のあるグループ対（深い順）。
-                                // pairsは該当部品ペア数、depthは最深ペアの軸ごと侵入
+                                // pairsは該当部品ペア数、depthは最深ペアの軸ごと侵入。
+                                // パス粒度では name は由来パス接頭辞
 overlap-check [frame <i>] result <n> overlapping group pair(s)
+                                // パス粒度では末尾に (internal <a>, cross <b>)
 ```
 
 mat4 の16個は列優先（平行移動は13〜15番目、0始まりで12,13,14）。

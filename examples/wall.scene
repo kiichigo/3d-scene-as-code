@@ -1,0 +1,119 @@
+// Wall with openings (v0.36): entrance + window in one wall,
+// built with lib/wall.scene instead of hand-split segments.
+//
+// The wall compound takes openings as [cx, w, y0, h] quadruples
+// and derives the segmentation; opening frames come back as
+// connection ports. Verification below re-derives the opening
+// sizes from the emitted parts (frame bounds) and probes that the
+// openings are actually clear, instead of trusting the declared
+// parameters alone.
+//
+// Interference diagnosis by provenance path:
+//   python3 dcc.py run examples/wall.scene --overlap-by-path 2 \
+//     --overlap-ignore floor
+// reports the chairs' internal joints as internal findings and
+// (in this scene) zero cross-part collisions, with no eps fudge.
+// Compare experiments/exp_d_cafe.scene at --overlap-by-path 3:
+// internal 10, cross 0 -- the cafe needed --overlap-eps 0.03
+// under shape-name grouping to claim the same.
+
+import "../lib/wall.scene";
+import "../lib/chair.scene";
+import "../lib/desk.scene";
+
+scene {
+  // back wall: entrance on the left, window on the right
+  let back = wall(width: 8.0, height: 3.0, thickness: 0.12,
+                  openings: [-2.8, 1.0, 0.0, 2.1,
+                             1.6, 2.4, 1.0, 1.3]);
+  let back_place = mat4_translation(vec3(0.0, 0.0, -2.06));
+  let back_g = instances_prefix(back_place * back.parts,
+                                "walls/back");
+  let floor_g = instances_prefix(
+    instances_one("floor",
+      mat4_translation(vec3(0.0, -0.05, 0.0))
+        * mat4_scale(vec3(8.0, 0.1, 5.0))),
+    "floor");
+
+  // furniture inside, clear of the wall and the entrance swing
+  let desk_c = desk(1.4, 0.7, 0.72);
+  let desk_g = instances_prefix(
+    mat4_translation(vec3(1.6, 0.0, -1.2)) * desk_c.parts, "desk");
+  let chair_c = chair(0.45, 0.45, 0.45, 0.45);
+  let chair_g = instances_prefix(
+    mat4_translation(vec3(1.6, 0.0, -0.35)) * mat4_rotation_y(pi)
+      * chair_c.parts, "chairs/chair1");
+
+  let room = floor_g + back_g + desk_g + chair_g;
+  instance room;
+  output instances_count(room);
+
+  // ---- opening declaration and validity
+  assert "wall input valid" back.valid;
+  assert "entrance opening 1.0 x 2.1"
+    abs(back.opening_sizes[0].x - 1.0) < 0.0001
+      && abs(back.opening_sizes[0].y - 2.1) < 0.0001;
+  assert "window opening 2.4 x 1.3"
+    abs(back.opening_sizes[1].x - 2.4) < 0.0001
+      && abs(back.opening_sizes[1].y - 1.3) < 0.0001;
+  assert "entrance frame at threshold"
+    length(translation_of(back_place * back.opening_frames[0])
+           - vec3(-2.8, 0.0, -2.06)) < 0.0001;
+
+  // ---- re-derived from the emitted parts: the window frame's
+  // bounds are the opening (frame sits inside it, proud in depth)
+  let win_frame = instances_filter_path(room,
+                                        "walls/back/opening/1");
+  assert "window frame count" instances_count(win_frame) == 4.0;
+  assert "window frame bounds = opening"
+    abs((instances_bounds_max(win_frame).x
+         - instances_bounds_min(win_frame).x) - 2.4) < 0.0001
+      && abs((instances_bounds_max(win_frame).y
+              - instances_bounds_min(win_frame).y) - 1.3) < 0.0001;
+  assert "wall bounds = declared size"
+    abs((instances_bounds_max(back_g).x
+         - instances_bounds_min(back_g).x) - 8.0) < 0.0001
+      && abs(instances_bounds_max(back_g).y - 3.0) < 0.0001;
+
+  // ---- openings are actually clear: probes through the entrance
+  // (inside the frame) and the window hit no wall part
+  let door_probe = instances_one("probe",
+    mat4_translation(vec3(-2.8, 1.0, -2.06))
+      * mat4_scale(vec3(0.8, 2.0, 1.2)));
+  assert "entrance clear"
+    instances_penetration(back_g, door_probe) <= 0.0;
+  let win_probe = instances_one("probe",
+    mat4_translation(vec3(1.6, 1.65, -2.06))
+      * mat4_scale(vec3(2.2, 1.1, 1.2)));
+  assert "window clear"
+    instances_penetration(back_g, win_probe) <= 0.0;
+
+  // ---- dimension changes follow: same openings in a wider,
+  // taller wall keep their frames; segments re-derive
+  let bigger = wall(10.0, 3.6, 0.12,
+                    [-2.8, 1.0, 0.0, 2.1, 1.6, 2.4, 1.0, 1.3]);
+  assert "bigger wall valid" bigger.valid;
+  assert "bigger wall bounds follow"
+    abs((instances_bounds_max(bigger.parts).x
+         - instances_bounds_min(bigger.parts).x) - 10.0) < 0.0001
+      && abs(instances_bounds_max(bigger.parts).y - 3.6) < 0.0001;
+  assert "opening frames unchanged by wall size"
+    length(translation_of(bigger.opening_frames[1])
+           - translation_of(back.opening_frames[1])) < 0.0001;
+
+  // ---- invalid input is flagged, geometry stays deterministic
+  let clamped = wall_one(8.0, 3.0, 0.12, 3.9, 2.0, 2.5, 2.0);
+  assert "out-of-bounds opening flagged" !clamped.valid;
+  assert "clamped opening keeps its size"
+    abs(clamped.opening_w - 2.0) < 0.0001
+      && abs(clamped.opening_h - 2.0) < 0.0001;
+  let overlapping = wall(8.0, 3.0, 0.12,
+                         [-1.0, 2.0, 0.0, 2.1, 0.5, 2.0, 0.0, 2.1]);
+  assert "overlapping openings flagged" !overlapping.valid;
+
+  // ---- furniture does not interfere with the wall
+  assert "desk vs wall: no interference"
+    instances_penetration(desk_g, back_g) <= 0.0;
+  assert "chair vs wall: no interference"
+    instances_penetration(chair_g, back_g) <= 0.0;
+}

@@ -1,0 +1,38 @@
+// Wall invalid input (v0.36): out-of-bounds openings clamp
+// deterministically and valid=false; overlapping / unsorted /
+// degenerate openings are flagged, never a crash.
+import "../../lib/wall.scene";
+
+scene {
+  // opening past the right edge and above the top: clamped inside,
+  // size preserved, valid=false
+  let clamped = wall_one(8.0, 3.0, 0.12, 3.9, 2.0, 2.5, 2.0);
+  output clamped.valid;
+  output clamped.opening_w;
+  output clamped.opening_h;
+  output translation_of(clamped.opening_frame);
+  // opening wider than the wall: size clamps to the wall
+  let wide = wall_one(4.0, 2.5, 0.1, 0.0, 6.0, 0.0, 2.0);
+  output wide.valid;
+  output wide.opening_w;
+  // overlapping openings in x: flagged
+  let overlap = wall(8.0, 3.0, 0.12,
+                     [-1.0, 2.0, 0.0, 2.1, 0.5, 2.0, 0.0, 2.1]);
+  output overlap.valid;
+  // unsorted openings: flagged
+  let unsorted = wall(8.0, 3.0, 0.12,
+                      [1.6, 2.4, 1.0, 1.3, -2.8, 1.0, 0.0, 2.1]);
+  output unsorted.valid;
+  // zero-size opening: flagged, no frame parts, wall stays whole
+  let zero = wall_one(4.0, 2.5, 0.1, 0.0, 0.0, 0.0, 2.0);
+  output zero.valid;
+  output instances_count(zero.parts);
+  // array length not a multiple of 4: flagged, trailing ignored
+  let ragged = wall(4.0, 2.5, 0.1, [0.0, 1.0, 0.0, 2.0, 9.0]);
+  output ragged.valid;
+  output instances_count(ragged.parts);
+  // touching openings (shared edge) are sorted and valid
+  let touching = wall(8.0, 3.0, 0.12,
+                      [-1.0, 2.0, 0.0, 2.1, 1.0, 2.0, 0.0, 2.1]);
+  output touching.valid;
+}

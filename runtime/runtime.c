@@ -109,7 +109,8 @@
  * (linear, smoothstep-eased for the _smooth variants, or
  * Catmull-Rom tangent interpolation for the _catmull variants,
  * v0.40); mat4 keys decompose to translation/rotation/scale with
- * quaternion slerp internal to the runtime. Out-of-range times
+ * quaternion slerp (the same rt_quat_slerp the quat type
+ * exposes since v1.04). Out-of-range times
  * clamp to the end values; invalid key data is a runtime error.
  *
  * Material attributes (v0.37): an instances element may carry an
@@ -952,6 +953,12 @@ void rt_output_frame(const float *m) {
     printf("output frame ");
     print_mat(m);
     printf("\n");
+}
+
+/* Unit quaternion (v1.04), components in (x, y, z, w) order. */
+void rt_output_quat(float x, float y, float z, float w) {
+    printf("output quat %.9g %.9g %.9g %.9g\n",
+           (double)x, (double)y, (double)z, (double)w);
 }
 
 /* Shape values (v0.51) and path values (v0.52): a shape name /
@@ -2794,8 +2801,8 @@ RtArray *rt_vec3_array_self_friction(RtArray *pos, RtArray *prev,
  *              one-sided secant is not wanted.
  * mat4 keys are decomposed into translation / rotation / scale;
  * translation and scale follow the mode's curve and rotation is
- * slerped via quaternions internal to the runtime -- there is no
- * quaternion type in the language. For _catmull the rotation is
+ * slerped via quaternions (exposed to authors as the quat type
+ * since v1.04, same helpers). For _catmull the rotation is
  * a spherical Bezier whose control points come from angular
  * velocity tangents estimated like the scalar ones (central
  * difference of log maps at each key; see quat_angular_velocity),
@@ -2964,7 +2971,7 @@ void rt_keyframe_vec3(RtArray *times, RtArray *values, float t,
 }
 
 /* mat4 key decomposition: translation / quaternion rotation /
- * scale. The quaternion (x, y, z, w) never leaves the runtime. */
+ * scale. The quaternion is (x, y, z, w). */
 typedef struct {
     float t[3];
     float q[4];
@@ -3222,6 +3229,127 @@ static void quat_catmull(const float *q0, const float *q1,
     quat_slerp(p01, p12, u, p012);
     quat_slerp(p12, p23, u, p123);
     quat_slerp(p012, p123, u, out);
+}
+
+/* ---- quat values (v1.04): unit quaternions as author values ----
+ *
+ * The helpers above (quat_mul / quat_slerp / quat_log_rel /
+ * quat_exp, TRS decompose/compose) were runtime-internal since
+ * keyframe interpolation (v0.28/v0.40). The quat type exposes
+ * them so rotation blends -- slerp, log/exp splines -- are
+ * scene code composable through ports and fold state, with
+ * exactly the numerics the keyframe path already had (same
+ * code, so native/Wasm stay byte-identical). Quats are unit by
+ * construction: there is no raw component constructor in the
+ * language, products renormalize, and the degenerate inputs
+ * (zero axis, zero quat) fall back to identity deterministically,
+ * never NaN -- the frame_* convention. Layout is (x, y, z, w);
+ * q and -q are the same rotation (double cover): extraction
+ * canonicalizes to w >= 0 and quat_log takes the shortest arc.
+ */
+static void quat_normalize_into(const float *q, float *out) {
+    float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]
+                      + q[3] * q[3]);
+    if (len == 0.0f || !isfinite(len)) {
+        out[0] = out[1] = out[2] = 0.0f;
+        out[3] = 1.0f;
+        return;
+    }
+    for (int i = 0; i < 4; i++)
+        out[i] = q[i] / len;
+}
+
+void rt_quat_identity(float *out) {
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+}
+
+void rt_quat_axis_angle(const float *axis, float angle, float *out) {
+    float len = sqrtf(axis[0] * axis[0] + axis[1] * axis[1]
+                      + axis[2] * axis[2]);
+    if (len == 0.0f || !isfinite(len)) {
+        rt_quat_identity(out);
+        return;
+    }
+    float s = rt_sinf(0.5f * angle) / len;
+    out[0] = axis[0] * s;
+    out[1] = axis[1] * s;
+    out[2] = axis[2] * s;
+    out[3] = rt_cosf(0.5f * angle);
+    quat_normalize_into(out, out);
+}
+
+/* Hamilton product, rhs applied first (mat4 composition order);
+ * renormalized so fold chains stay unit. */
+void rt_quat_mul(const float *a, const float *b, float *out) {
+    float r[4];
+    quat_mul(a, b, r);
+    quat_normalize_into(r, out);
+}
+
+/* Inverse of a unit quat is its conjugate. */
+void rt_quat_inverse(const float *q, float *out) {
+    out[0] = -q[0];
+    out[1] = -q[1];
+    out[2] = -q[2];
+    out[3] = q[3];
+}
+
+void rt_quat_normalize(const float *q, float *out) {
+    quat_normalize_into(q, out);
+}
+
+/* Shortest-arc slerp, the keyframe runtime's own. u is not
+ * clamped: extrapolation follows the same arc. */
+void rt_quat_slerp(const float *a, const float *b, float u,
+                   float *out) {
+    quat_slerp(a, b, u, out);
+}
+
+/* Log map: rotation vector (axis * angle) of q itself, shortest
+ * arc (angle in [0, pi]). The relative form in a's body frame
+ * is quat_log(quat_inverse(a) * b) in scene code. */
+void rt_quat_log(const float *q, float *out) {
+    static const float ident[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    quat_log_rel(ident, q, out);
+}
+
+/* Exp map: unit quat for a rotation vector; inverse of log. */
+void rt_quat_exp(const float *v, float *out) {
+    quat_exp(v, out);
+}
+
+/* Rotate a direction: v + 2 * cross(q.xyz, cross(q.xyz, v)
+ * + q.w * v), the expanded q * v * q^-1 for unit q. */
+void rt_quat_rotate(const float *q, const float *v, float *out) {
+    float cx = q[1] * v[2] - q[2] * v[1] + q[3] * v[0];
+    float cy = q[2] * v[0] - q[0] * v[2] + q[3] * v[1];
+    float cz = q[0] * v[1] - q[1] * v[0] + q[3] * v[2];
+    out[0] = v[0] + 2.0f * (q[1] * cz - q[2] * cy);
+    out[1] = v[1] + 2.0f * (q[2] * cx - q[0] * cz);
+    out[2] = v[2] + 2.0f * (q[0] * cy - q[1] * cx);
+}
+
+/* Rotation part of the TRS decomposition keyframe_mat4 uses:
+ * scale discarded, mirror folded into the x scale, shear
+ * dropped. Sign canonicalized to w >= 0. Also serves
+ * quat_of_frame (a frame is the same 16-float layout). */
+void rt_quat_of_mat4(const float *m, float *out) {
+    Trs trs;
+    trs_decompose(m, &trs);
+    float sign = trs.q[3] < 0.0f ? -1.0f : 1.0f;
+    for (int i = 0; i < 4; i++)
+        out[i] = sign * trs.q[i];
+}
+
+/* Rotation matrix (no translation, unit scale). */
+void rt_quat_to_mat4(const float *q, float *out) {
+    Trs trs;
+    trs.t[0] = trs.t[1] = trs.t[2] = 0.0f;
+    trs.s[0] = trs.s[1] = trs.s[2] = 1.0f;
+    for (int i = 0; i < 4; i++)
+        trs.q[i] = q[i];
+    trs_compose(&trs, out);
 }
 
 void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,

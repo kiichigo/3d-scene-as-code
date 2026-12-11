@@ -1,0 +1,7 @@
+// A quat is a rotation only: it does not mix with mat4/frame
+// implicitly (v1.04). Convert with mat4_of(q) / frame_of(q).
+scene {
+  let q = quat_axis_angle(vec3(0.0, 1.0, 0.0), 1.0);
+  let m = q * mat4_identity();
+  output m;
+}

@@ -1,6 +1,6 @@
 """Type checker. Annotates every expression node with .ty.
 
-Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
+Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame' | 'quat'
 | 'instances' | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
 | 'prototypes'
 | ('struct', compound_name) | ('array', elem) with elem in
@@ -43,6 +43,23 @@ claimed to be a frame) and mat4_of(frame) extracts the matrix.
 Which space a frame lives in (local vs world) is still not in
 the type; see DESIGN.md for why nominal spaces and unit types
 were not adopted and what would change that.
+'quat' (v1.04) is a unit quaternion (x, y, z, w) -- a rotation
+the author holds as a value, unit by construction like frame
+is rigid by construction: there is no raw component
+constructor, so every quat value comes from quat_identity /
+quat_axis_angle / quat_exp / quat_slerp / quat_of_mat4 /
+quat_of_frame or a product of those, and stays unit (products
+renormalize). This is the piece keyframe interpolation kept
+inside the runtime since v0.28: with quat values, slerp and
+log/exp rotation blends (the log-quaternion spline the v0.28
+decision deferred) are scene code, composable through ports
+and fold state. q and -q are the same rotation; extraction
+(quat_of_mat4 / quat_of_frame) canonicalizes to w >= 0,
+quat_log takes the shortest arc (angle in [0, pi]), and
+there is no == on quat (compare the angle between two
+rotations: length(quat_log(quat_inverse(a) * b))). No quat[]
+array or keyframe_quat yet; key poses are held in ports /
+lets and selected by segment logic.
 'prototypes' (v0.94) is an immutable shape-name -> geometry
 binding table, built with prototypes_empty / prototypes_bind
 and applied at the conversion site:
@@ -148,8 +165,37 @@ BUILTINS = {
     "frame_axis_y": [(["frame"], "vec3")],
     "frame_axis_z": [(["frame"], "vec3")],
     # Explicit conversions; no implicit frame <-> mat4 mixing.
-    "frame_of": [(["mat4"], "frame")],
-    "mat4_of": [(["frame"], "mat4")],
+    # quat converts through the same two names (v1.04):
+    # frame_of(quat) is the rotation frame at the origin,
+    # mat4_of(quat) the rotation matrix.
+    "frame_of": [(["mat4"], "frame"), (["quat"], "frame")],
+    "mat4_of": [(["frame"], "mat4"), (["quat"], "mat4")],
+    # Unit quaternions (v1.04): rotations as author-held values,
+    # unit by construction (no raw component constructor).
+    # quat_axis_angle normalizes the axis (zero axis -> identity,
+    # deterministic, never NaN). quat_of_mat4 extracts the
+    # rotation part of the TRS decomposition keyframe_mat4 uses
+    # (scale discarded, mirror folded into x scale, shear
+    # dropped) and canonicalizes the sign to w >= 0, as does
+    # quat_of_frame. quat_inverse is the conjugate (unit).
+    # quat_slerp is the shortest-arc slerp of the keyframe
+    # runtime; u is not clamped (extrapolation is the author's
+    # choice, like lerp). quat_log(q) is the rotation vector
+    # (axis * angle, shortest arc, angle in [0, pi]) and
+    # quat_exp its inverse; relative rotation in a's body frame
+    # is quat_log(quat_inverse(a) * b), the log-quaternion
+    # blend primitive. Composition is the * operator:
+    # quat * quat (rhs applied first, like mat4) and
+    # quat * vec3 (rotate a direction).
+    "quat_identity": [([], "quat")],
+    "quat_axis_angle": [(["vec3", "f32"], "quat")],
+    "quat_of_mat4": [(["mat4"], "quat")],
+    "quat_of_frame": [(["frame"], "quat")],
+    "quat_inverse": [(["quat"], "quat")],
+    "quat_normalize": [(["quat"], "quat")],
+    "quat_slerp": [(["quat", "quat", "f32"], "quat")],
+    "quat_log": [(["quat"], "vec3")],
+    "quat_exp": [(["vec3"], "quat")],
     "sin": [(["f32"], "f32")],
     "cos": [(["f32"], "f32")],
     "tan": [(["f32"], "f32")],
@@ -479,8 +525,8 @@ BUILTINS = {
     # may overshoot key values). Out-of-range t clamps to the end
     # values; loop/extrapolation is the author's explicit mod/wrap
     # of t. mat4 keys decompose to translation/rotation/scale and
-    # slerp the rotation (quaternions stay inside the runtime; no
-    # quaternion type). Invalid key data (empty, length mismatch,
+    # slerp the rotation (the same runtime slerp quat_slerp
+    # exposes since v1.04). Invalid key data (empty, length mismatch,
     # decreasing times) is a runtime error.
     "keyframe_f32": [([("array", "f32"), ("array", "f32"), "f32"],
                       "f32")],
@@ -670,6 +716,12 @@ def _mix_hint(ty, expected):
                 "allowed) -- they do not mix implicitly; convert "
                 "explicitly with frame_of(...) / mat4_of(...), "
                 "or build the frame with a frame_* constructor")
+    if "quat" in (ty, expected) and {ty, expected} <= {
+            "quat", "mat4", "frame"}:
+        return ("; a quat is a rotation only (no translation "
+                "or scale) -- convert explicitly with "
+                "mat4_of(q) / frame_of(q), or extract one with "
+                "quat_of_mat4(...) / quat_of_frame(...)")
     return ""
 
 
@@ -1300,6 +1352,8 @@ class Checker:
                     expr.line, expr.col)
             if obj_ty == "vec3" and expr.name in ("x", "y", "z"):
                 return "f32"
+            if obj_ty == "quat" and expr.name in ("x", "y", "z", "w"):
+                return "f32"
             hint = ""
             if is_array(obj_ty):
                 hint = ("; index an array with a[i] and take its "
@@ -1317,8 +1371,13 @@ class Checker:
                 return ty
             if expr.op == "!" and ty == "bool":
                 return "bool"
+            hint = ("; -q is the same rotation as q (double "
+                    "cover), so negation is not offered -- use "
+                    "quat_inverse(q) for the opposite rotation"
+                    if expr.op == "-" and ty == "quat" else "")
             raise CompileError(
-                f"unary '{expr.op}' does not apply to {type_name(ty)}",
+                f"unary '{expr.op}' does not apply to {type_name(ty)}"
+                f"{hint}",
                 expr.line, expr.col)
         if isinstance(expr, A.Binary):
             return self._check_binary(expr, env, expected)
@@ -1469,7 +1528,7 @@ class Checker:
         uncached).
         The same predicate decides which folds get per-step
         arena generation resets in codegen."""
-        if ty in ("f32", "i32", "bool", "vec3", "mat4"):
+        if ty in ("f32", "i32", "bool", "vec3", "mat4", "quat"):
             return True
         if is_array(ty):
             return ty[1] in ("f32", "i32", "vec3", "mat4")
@@ -1569,7 +1628,7 @@ class Checker:
             if not self._is_cacheable_type(initial_ty):
                 raise CompileError(
                     f"fold checkpoint state must be numeric or arrays "
-                    f"of numbers (f32/i32/bool/vec3/mat4, f32[]/i32[]/"
+                    f"of numbers (f32/i32/bool/vec3/mat4/quat, f32[]/i32[]/"
                     f"vec3[]/mat4[], or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
                     f"instances/splats/geometry/field/shape/path/"
@@ -1585,7 +1644,7 @@ class Checker:
                         f"{type_name(env[name])}, which cannot enter "
                         f"the checkpoint cache key; captured parameters "
                         f"must be numeric or arrays of numbers "
-                        f"(f32/i32/bool/vec3/mat4, f32[]/i32[]/vec3[]/"
+                        f"(f32/i32/bool/vec3/mat4/quat, f32[]/i32[]/vec3[]/"
                         f"mat4[], or a bundle of those)",
                         expr.line, expr.col)
             expr.captured = [(name, env[name]) for name in captured]
@@ -2022,6 +2081,10 @@ class Checker:
                 result = "frame"  # compose connection frames
             elif lt == "frame" and rt == "vec3":
                 result = "vec3"  # transform a point
+            elif lt == rt == "quat":
+                result = "quat"  # compose rotations (rhs first)
+            elif lt == "quat" and rt == "vec3":
+                result = "vec3"  # rotate a direction
             elif lt == "frame" and rt in ("instances", "splats",
                                           "geometry", "field"):
                 result = rt  # place a set by a connection frame
@@ -2038,7 +2101,9 @@ class Checker:
                         "convert explicitly with f32(...) or i32(...) "
                         "(an integer literal is i32 next to an i32 "
                         "operand and f32 otherwise; write 4.0 for f32)")
-            elif {lt, rt} in ({"shape", "path"}, {"frame", "mat4"}):
+            elif {lt, rt} in ({"shape", "path"}, {"frame", "mat4"}) \
+                    or ("quat" in (lt, rt)
+                        and {lt, rt} <= {"quat", "mat4", "frame"}):
                 hint = _mix_hint(lt, rt)
             elif op == "%" and lt == rt == "f32":
                 hint = "; for float remainder use mod(a, b)"

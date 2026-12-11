@@ -11,6 +11,12 @@ Representation:
                construction (frame_* constructors, frame_of
                orthonormalizes), distinct from mat4 only in the
                checker, like shape vs path
+  quat  -> <4 x float> (x, y, z, w) (v1.04); unit by
+               construction (no raw component constructor),
+               operations call the runtime rt_quat_* helpers --
+               the same code keyframe slerp always used, so
+               numerics match the keyframe path and LTO inlines
+               them like other small rt_* functions
   instances -> ptr to an immutable runtime list of (shape name, mat4);
                merge/transform allocate new lists in the arena
                (generation-managed v0.45: fold-step and frame resets)
@@ -62,6 +68,7 @@ IR_TYPE = {
     "vec3": "<3 x float>",
     "mat4": "<16 x float>",
     "frame": "<16 x float>",
+    "quat": "<4 x float>",
     "instances": "ptr",
     "splats": "ptr",
     "geometry": "ptr",
@@ -203,6 +210,21 @@ class Codegen:
             "declare void @rt_output_vec3(float, float, float)",
             "declare void @rt_output_mat4(ptr)",
             "declare void @rt_output_frame(ptr)",
+            "declare void @rt_output_quat(float, float, float, float)",
+            # quat values (v1.04): unit quaternions (x, y, z, w)
+            # in 4-float buffers, runtime helpers shared with
+            # keyframe slerp
+            "declare void @rt_quat_identity(ptr)",
+            "declare void @rt_quat_axis_angle(ptr, float, ptr)",
+            "declare void @rt_quat_mul(ptr, ptr, ptr)",
+            "declare void @rt_quat_inverse(ptr, ptr)",
+            "declare void @rt_quat_normalize(ptr, ptr)",
+            "declare void @rt_quat_slerp(ptr, ptr, float, ptr)",
+            "declare void @rt_quat_log(ptr, ptr)",
+            "declare void @rt_quat_exp(ptr, ptr)",
+            "declare void @rt_quat_rotate(ptr, ptr, ptr)",
+            "declare void @rt_quat_of_mat4(ptr, ptr)",
+            "declare void @rt_quat_to_mat4(ptr, ptr)",
             "declare void @rt_output_shape(ptr)",
             "declare i32 @rt_shape_equal(ptr, ptr)",
             "declare void @rt_output_path(ptr)",
@@ -610,6 +632,12 @@ class Codegen:
                 elif ty == "frame":
                     ptr = self.store_mat4(fb, v)
                     fb.emit(f"call void @rt_output_frame(ptr {ptr})")
+                elif ty == "quat":
+                    comps = [self.extract_n(fb, v, i, 4)
+                             for i in range(4)]
+                    fb.emit("call void @rt_output_quat("
+                            + ", ".join(f"float {c}" for c in comps)
+                            + ")")
                 elif ty == "shape":
                     fb.emit(f"call void @rt_output_shape(ptr {v})")
                 elif ty == "path":
@@ -756,6 +784,50 @@ class Codegen:
             fb.emit(f"store float {e}, ptr {p}")
         return slot
 
+    def build_quat(self, fb, comps):
+        v = "poison"
+        for i, c in enumerate(comps):
+            t = fb.fresh("q")
+            fb.emit(f"{t} = insertelement <4 x float> {v}, "
+                    f"float {c}, i32 {i}")
+            v = t
+        return v
+
+    def store_floats(self, fb, v, n, name):
+        """Store an <n x float> value into an alloca buffer for a
+        runtime call (quat / vec3 arguments, v1.04)."""
+        slot = fb.alloca(f"[{n} x float]", name)
+        for i in range(n):
+            e = self.extract_n(fb, v, i, n)
+            p = fb.fresh("p")
+            fb.emit(f"{p} = getelementptr [{n} x float], "
+                    f"ptr {slot}, i64 0, i64 {i}")
+            fb.emit(f"store float {e}, ptr {p}")
+        return slot
+
+    def load_floats(self, fb, slot, n):
+        comps = []
+        for i in range(n):
+            p = fb.fresh("p")
+            fb.emit(f"{p} = getelementptr [{n} x float], "
+                    f"ptr {slot}, i64 0, i64 {i}")
+            t = fb.fresh("ld")
+            fb.emit(f"{t} = load float, ptr {p}")
+            comps.append(t)
+        return comps
+
+    def quat_call(self, fb, fn, ptr_args, float_args=()):
+        """Call an rt_quat_* helper writing a quat to a fresh
+        buffer; ptr_args are (value, n_floats) pairs to store."""
+        stored = [self.store_floats(fb, v, n, "quat_in")
+                  for v, n in ptr_args]
+        out = fb.alloca("[4 x float]", "quat_out")
+        parts = [f"ptr {p}" for p in stored]
+        parts += [f"float {a}" for a in float_args]
+        parts.append(f"ptr {out}")
+        fb.emit(f"call void @{fn}({', '.join(parts)})")
+        return self.build_quat(fb, self.load_floats(fb, out, 4))
+
     # ---- expression helpers ----
     def extract_n(self, fb, vec, idx, n):
         t = fb.fresh("e")
@@ -823,6 +895,9 @@ class Codegen:
                 fb.emit(f"{t} = extractvalue {self.struct_ir_type(comp)} "
                         f"{obj}, {expr.port_index}")
                 return t
+            if expr.obj.ty == "quat":
+                return self.extract_n(
+                    fb, obj, "xyzw".index(expr.name), 4)
             # vec3 component
             return self.extract_n(fb, obj, "xyz".index(expr.name), 3)
         if isinstance(expr, A.Unary):
@@ -1020,7 +1095,7 @@ class Codegen:
         Mirrors checker._is_cacheable_type; decides both checkpoint
         eligibility (checker) and per-step arena generation resets
         with a scratch-held state (here)."""
-        if ty in ("f32", "i32", "bool", "vec3", "mat4"):
+        if ty in ("f32", "i32", "bool", "vec3", "mat4", "quat"):
             return True
         if is_array(ty):
             return ty[1] in ("f32", "i32", "vec3", "mat4")
@@ -1047,6 +1122,8 @@ class Codegen:
             return 12
         if ty == "mat4":
             return 64
+        if ty == "quat":
+            return 16
         if is_array(ty):
             t = fb.fresh("arrsize")
             fb.emit(f"{t} = call i64 @rt_array_serialized_size"
@@ -1085,8 +1162,8 @@ class Codegen:
             fb.emit(f"{t} = zext i1 {value} to i32")
             fb.emit(f"store i32 {t}, ptr {slot_ptr(offset)}")
             return self.offset_add(fb, offset, 4)
-        if ty in ("vec3", "mat4"):
-            n = 3 if ty == "vec3" else 16
+        if ty in ("vec3", "mat4", "quat"):
+            n = {"vec3": 3, "mat4": 16, "quat": 4}[ty]
             for i in range(n):
                 e = self.extract_n(fb, value, i, n)
                 fb.emit(f"store float {e}, ptr {slot_ptr(offset)}")
@@ -1132,8 +1209,8 @@ class Codegen:
             b = fb.fresh("boolv")
             fb.emit(f"{b} = icmp ne i32 {t}, 0")
             return b, self.offset_add(fb, offset, 4)
-        if ty in ("vec3", "mat4"):
-            n = 3 if ty == "vec3" else 16
+        if ty in ("vec3", "mat4", "quat"):
+            n = {"vec3": 3, "mat4": 16, "quat": 4}[ty]
             comps = []
             for _ in range(n):
                 t = fb.fresh("ld")
@@ -1142,6 +1219,8 @@ class Codegen:
                 offset = self.offset_add(fb, offset, 4)
             if ty == "vec3":
                 return self.build_vec3(fb, comps), offset
+            if ty == "quat":
+                return self.build_quat(fb, comps), offset
             return self.build_mat4(fb, comps), offset
         if is_array(ty):
             src = slot_ptr(offset)
@@ -1450,6 +1529,17 @@ class Codegen:
                 fb.emit(f"{t} = call ptr @rt_{rt}_transform(ptr {ptr}, "
                         f"ptr {b})")
                 return t
+            if lt == rt == "quat":
+                return self.quat_call(fb, "rt_quat_mul",
+                                      [(a, 4), (b, 4)])
+            if lt == "quat" and rt == "vec3":
+                qa = self.store_floats(fb, a, 4, "quat_in")
+                vb = self.store_floats(fb, b, 3, "vec_in")
+                out = fb.alloca("[3 x float]", "vec_out")
+                fb.emit(f"call void @rt_quat_rotate(ptr {qa}, "
+                        f"ptr {vb}, ptr {out})")
+                return self.build_vec3(
+                    fb, self.load_floats(fb, out, 3))
         if op in ("/", "%"):
             if lt == "i32":
                 # runtime helpers: zero divisor is a runtime error,
@@ -1909,6 +1999,15 @@ class Codegen:
             # by construction, the type tag is the checker's.
             return self.gen_builtin(
                 fb, "mat4_" + name[len("frame_"):], args, expr)
+        if name == "frame_of" and expr.args[0].ty == "quat":
+            # Rotation frame at the origin (v1.04): the quat's
+            # rotation matrix is already rigid.
+            qa = self.store_floats(fb, args[0], 4, "quat_in")
+            out = fb.alloca("[16 x float]", "mat_out")
+            fb.emit(f"call void @rt_quat_to_mat4(ptr {qa}, "
+                    f"ptr {out})")
+            return self.build_mat4(
+                fb, self.load_floats(fb, out, 16))
         if name == "frame_of":
             # Orthonormalize a general transform into a frame:
             # the front (+Z) column wins, +Y is re-derived, scale
@@ -1926,7 +2025,46 @@ class Codegen:
                      for i in range(3)])
             return self._facing(fb, z, y, origin, expr)
         if name == "mat4_of":
+            if expr.args[0].ty == "quat":
+                qa = self.store_floats(fb, args[0], 4, "quat_in")
+                out = fb.alloca("[16 x float]", "mat_out")
+                fb.emit(f"call void @rt_quat_to_mat4(ptr {qa}, "
+                        f"ptr {out})")
+                return self.build_mat4(
+                    fb, self.load_floats(fb, out, 16))
             return args[0]
+        if name == "quat_identity":
+            return self.build_quat(
+                fb, ["0.0", "0.0", "0.0", "1.0"])
+        if name == "quat_axis_angle":
+            return self.quat_call(fb, "rt_quat_axis_angle",
+                                  [(args[0], 3)],
+                                  float_args=[args[1]])
+        if name in ("quat_of_mat4", "quat_of_frame"):
+            # A frame shares the mat4 layout; the runtime
+            # extraction (TRS rotation, w >= 0) serves both.
+            ptr = self.store_mat4(fb, args[0])
+            out = fb.alloca("[4 x float]", "quat_out")
+            fb.emit(f"call void @rt_quat_of_mat4(ptr {ptr}, "
+                    f"ptr {out})")
+            return self.build_quat(
+                fb, self.load_floats(fb, out, 4))
+        if name in ("quat_inverse", "quat_normalize"):
+            return self.quat_call(fb, f"rt_{name}", [(args[0], 4)])
+        if name == "quat_slerp":
+            return self.quat_call(fb, "rt_quat_slerp",
+                                  [(args[0], 4), (args[1], 4)],
+                                  float_args=[args[2]])
+        if name == "quat_log":
+            qa = self.store_floats(fb, args[0], 4, "quat_in")
+            out = fb.alloca("[3 x float]", "vec_out")
+            fb.emit(f"call void @rt_quat_log(ptr {qa}, "
+                    f"ptr {out})")
+            return self.build_vec3(
+                fb, self.load_floats(fb, out, 3))
+        if name == "quat_exp":
+            return self.quat_call(fb, "rt_quat_exp",
+                                  [(args[0], 3)])
         if name in ("frame_origin", "frame_axis_x",
                     "frame_axis_y", "frame_axis_z"):
             col = {"frame_axis_x": 0, "frame_axis_y": 4,

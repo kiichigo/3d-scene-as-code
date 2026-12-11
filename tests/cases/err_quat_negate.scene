@@ -1,0 +1,7 @@
+// -q is the same rotation as q (double cover), so unary
+// negation is not offered on quat (v1.04); the opposite
+// rotation is quat_inverse(q).
+scene {
+  let q = quat_identity();
+  output -q;
+}

@@ -73,7 +73,11 @@ def main():
                 ("examples/instanced_chairs.scene", []),
                 # partial paint (v1.02): prototype_paint line
                 # and scoped override must agree byte for byte
-                ("examples/book_paint.scene", [])]:
+                ("examples/book_paint.scene", []),
+                # quat values (v1.04): slerp/log/exp blends
+                # authored in scene code, same runtime helpers
+                ("examples/quat_motion.scene",
+                 ["--frames", "24", "--dt", "0.3333333"])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

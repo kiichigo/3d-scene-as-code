@@ -208,6 +208,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `vec3` | 3成分ベクトル。成分は `.x` `.y` `.z` |
 | `mat4` | 4x4行列（列優先）。一般のトランスフォーム（スケール・シア可） |
 | `frame` | 剛体接続フレーム（v0.60）。原点＋正規直交軸（+Z 正面・+Y 上）。`mat4` とは別型で暗黙には混ざらない |
+| `quat` | 単位クォータニオン（v1.04）。回転だけの値（平行移動・スケールなし）。成分は `.x` `.y` `.z` `.w`。構築で単位が保証され、成分を直接書く構築子は無い |
 | `instances` | 形状名＋mat4 の不変リスト（部品集合） |
 | `splats` | 3Dガウシアン（位置・共分散・不透明度・色）の不変リスト |
 | `geometry` | インデックス付き三角形メッシュの不変値（頂点位置＋面。法線は保持せず導出） |
@@ -234,6 +235,11 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 - `frame`: `*`（フレーム同士の合成）、`frame * vec3`（点として
   変換）、`frame * instances` 等（集合の配置）。`frame * mat4` /
   `mat4 * frame` は型エラー（変換は `frame_of` / `mat4_of` で明示）
+- `quat`: `*`（回転の合成。`a * b` は b を先に適用してから a、
+  mat4 と同じ順序）、`quat * vec3`（方向の回転）。`==` / `!=` と
+  単項 `-` は無い（q と -q は同じ回転なので成分比較も否定も
+  意味を持たない。回転同士の近さは
+  `length(quat_log(quat_inverse(a) * b))` の角度で測る）
 - `instances`: `+`（マージ＝連結）、`mat4 * instances`（全体変換）
 - `splats`: `+`（マージ＝連結）、`mat4 * splats`（全体変換。
   位置は点として、共分散は Σ' = A Σ A^T で正確に変換される）
@@ -424,8 +430,10 @@ compound chair_grid(cols: i32, rows: i32, pitch: f32)
 - `keyframe_vec3(times, values, t)`：`values: vec3[]`、成分ごと線形。
 - `keyframe_mat4(times, values, t)`：`values: mat4[]`。各キーを
   平行移動／回転／スケールに分解し、平行移動とスケールは線形、
-  回転はクォータニオン slerp（最短弧）で補間する。クォータニオン
-  型は言語に無く、ランタイム内部でのみ使う。キー行列のせん断は
+  回転はクォータニオン slerp（最短弧）で補間する。同じ slerp は
+  `quat_slerp` として著者側にも公開されている（v1.04。回転
+  ブレンドを自分で書きたい場合は下記「回転の値 quat」）。
+  キー行列のせん断は
   分解で表現できないため落ちる（キー時刻ちょうどでも再合成された
   TRS 行列が返る）。負の行列式（鏡像）は x スケールの符号に
   畳み込む。
@@ -941,9 +949,9 @@ assert "furniture vs floor: contact only"
 - `splats_count(a)`：要素数。
 - `splats_bounds_min/max(a)`：位置±3σ（共分散対角の平方根×3）の
   AABB両コーナー。空集合は min=+inf / max=-inf。
-- クォータニオン型は無い。向きの構築は `mat4_rotation_*` /
-  `mat4_basis` で足り、クォータニオンは PLY 書き出し時に
-  共分散の固有分解から導出される。
+- splats の向き構築に `quat` 型（v1.04）は要らない。向きは
+  `mat4_rotation_*` / `mat4_basis` で作り、PLY 書き出し時の
+  クォータニオンは共分散の固有分解から導出される。
 - 個数をパラメータの積で導出するときは `round()` を挟むこと
   （`380.0 * 0.6` は f32 で 228 をわずかに超え、collect が
   229回回る）。
@@ -1982,6 +1990,54 @@ assert "exit meets upper floor"
   どの空間（局所／ワールド）に属するかも型には入っていない。
   長さはメートル・角度はラジアンの慣習で、単位の型付けは無い。
 
+**回転の値 `quat`（v1.04）**：単位クォータニオン
+（x, y, z, w）を著者が値として保持する型。キーフレーム補間
+（v0.28/v0.40）がランタイム内部で使ってきた slerp / log 写像を
+公開したもので、回転ブレンド（log クォータニオンスプライン、
+2つのモーションの混合、角速度の制限等）をシーンコードで
+書ける。`frame` が構築で剛体なのと同じく、quat は構築で
+単位：成分を直接書く構築子は無く、すべての値は下記の
+構築・演算から生まれて単位に保たれる（積は再正規化する）。
+
+- 構築：`quat_identity()`、`quat_axis_angle(axis, angle)`
+  （軸は正規化される。零軸は単位回転にフォールバックし
+  NaN にならない）、`quat_exp(v)`（回転ベクトル axis×angle
+  から）、`quat_of_mat4(m)` / `quat_of_frame(f)`（回転部分の
+  抽出。平行移動・スケールは捨て、鏡像は x スケール符号に
+  畳み、せん断は落ちる。符号は w >= 0 に正規化される）。
+- 合成は `a * b`（b を先に適用、mat4 と同じ順序）、方向の
+  回転は `q * v`。逆回転は `quat_inverse(q)`（単位なので
+  共役そのもの）。`quat_normalize(q)` は数値ドリフトの
+  掃除用（零クォータニオンは単位回転になるが、構築で単位が
+  保証されるため通常は要らない）。
+- 補間：`quat_slerp(a, b, u)` は最短弧 slerp（キーフレーム
+  内部のものと同一）。u はクランプしない（外挿は同じ弧の
+  延長。`lerp` と同じ扱い）。
+- log / exp：`quat_log(q) -> vec3` は回転ベクトル
+  （axis×angle、最短弧で角度は [0, pi]）。a の物体座標系で
+  見た相対回転は `quat_log(quat_inverse(a) * b)` で、これが
+  log クォータニオンブレンドの部品になる。`quat_exp` は
+  その逆写像。
+- 変換は明示のみ：`mat4_of(q) -> mat4`（回転行列）、
+  `frame_of(q) -> frame`（原点0の回転フレーム）。
+  `quat * mat4` 等の混合は型エラー（案内付き）。
+- q と -q は同じ回転（2重被覆）。成分 `.x` `.y` `.z` `.w` は
+  読めるが、`==` / `!=` と単項 `-` は無い。回転同士の近さは
+  角度 `length(quat_log(quat_inverse(a) * b))` で測るのが定型。
+- ポート・let・if の枝・fold 状態（checkpoint キャッシュ
+  含む、16バイトで直列化）で受け渡せる。角速度の積分は
+  `state * quat_exp(omega * dt)` の fold で書く。
+  `quat[]` 配列と `keyframe_quat` は無い。キー姿勢は
+  ポート／let に保持し、区間選択は if 連鎖で書く。
+- `output q;` は `output quat x y z w` 行を出す。
+
+実例は `examples/quat_motion.scene`（4つの姿勢キーを巡る
+機体。左は log 写像の角速度接線＋球面 Bézier をシーンコードで
+書いた squad 補間、右は区間ごとの素の slerp。両者とも全キーを
+正確に通り、角速度の連続性はキー前後の log 写像の有限差分で
+assert する。実測ではキーでの角速度の跳びが squad 0.049 rad/s
+対 slerp 1.98 rad/s）。
+
 ### シーン引数（v0.64）
 
 評価時刻以外の外部入力は、シーン署名に型付きで宣言する：
@@ -2127,6 +2183,27 @@ frame_of(m: mat4) -> frame
 mat4_of(f: frame) -> mat4
     // transform_point / transform_dir / translation_of は
     // frame も受ける
+quat_identity() -> quat
+quat_axis_angle(axis: vec3, angle: f32) -> quat
+    // 軸は正規化される。零軸は単位回転（v1.04）
+quat_of_mat4(m: mat4) -> quat
+quat_of_frame(f: frame) -> quat
+    // 回転部分の抽出。平行移動・スケールは捨て、鏡像は
+    // x スケール符号に畳み、せん断は落ちる。符号は w >= 0
+quat_inverse(q: quat) -> quat     // 逆回転（共役）
+quat_normalize(q: quat) -> quat   // 零は単位回転になる
+quat_slerp(a: quat, b: quat, u: f32) -> quat
+    // 最短弧 slerp。u はクランプしない（外挿可）
+quat_log(q: quat) -> vec3
+    // 回転ベクトル axis*angle、最短弧で角度は [0, pi]。
+    // 相対回転は quat_log(quat_inverse(a) * b)
+quat_exp(v: vec3) -> quat         // 回転ベクトルから
+mat4_of(q: quat) -> mat4          // 回転行列
+frame_of(q: quat) -> frame        // 原点0の回転フレーム
+    // 合成は a * b（b を先に適用）、方向の回転は q * v。
+    // 成分は .x .y .z .w。== と単項 - は無い（q と -q は
+    // 同じ回転）。近さは角度
+    // length(quat_log(quat_inverse(a) * b)) で測る
 mat4_transpose(m) -> mat4      mat4_inverse(m) -> mat4
 transform_point(m, v) -> vec3  // 平行移動あり
 transform_dir(m, v) -> vec3    // 平行移動なし（方向用）

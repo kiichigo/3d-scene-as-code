@@ -6,9 +6,14 @@ Grammar (v0.6):
   import     := 'import' STRING ';'   (path relative to this file)
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
-  type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
+  type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame' | 'quat'
               | 'instances' | 'splats' | 'geometry' | 'field' | 'prototypes'
               | 'shape' | 'path'
+                -- quat (v1.04): a unit quaternion (x, y, z, w), a
+                   rotation the author holds as a value; unit by
+                   construction (no raw component constructor), so
+                   slerp / log / exp blends can be written in scene
+                   code instead of only inside keyframe builtins
                 -- frame (v0.60): a rigid connection frame (origin
                    + orthonormal axes, +Z front / +Y up), a type
                    distinct from the general mat4 transform so a
@@ -103,7 +108,7 @@ Grammar (v0.6):
 from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
-TYPES = {"f32", "i32", "bool", "vec3", "mat4", "frame", "instances",
+TYPES = {"f32", "i32", "bool", "vec3", "mat4", "frame", "quat", "instances",
          "splats", "geometry", "field", "shape", "path",
          "prototypes"}
 ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4"}

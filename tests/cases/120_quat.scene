@@ -1,0 +1,117 @@
+// Unit quaternions as author values (v1.04): construction
+// (axis-angle, exp, extraction from mat4/frame), composition
+// with * (rhs applied first, like mat4), rotation of a
+// direction, shortest-arc slerp, log/exp round trips, and
+// fold integration of a constant angular velocity with a
+// checkpointed quat state. Quats are unit by construction --
+// there is no raw component constructor -- and q / -q are the
+// same rotation, so equality is asserted as the angle between
+// rotations, length(quat_log(quat_inverse(a) * b)).
+
+compound angle_between(a: quat, b: quat) -> (angle: f32) {
+  return length(quat_log(quat_inverse(a) * b));
+}
+
+scene(t: f32) {
+  let qy90 = quat_axis_angle(vec3(0.0, 1.0, 0.0), pi * 0.5);
+  let qx90 = quat_axis_angle(vec3(1.0, 0.0, 0.0), pi * 0.5);
+  output qy90;
+  // +Z rotated by +90 degrees about +Y is +X (right-handed,
+  // matching mat4_rotation_y).
+  output qy90 * vec3(0.0, 0.0, 1.0);
+  assert "unit by construction"
+    abs(qy90.x * qy90.x + qy90.y * qy90.y
+        + qy90.z * qy90.z + qy90.w * qy90.w - 1.0) < 0.00001;
+  // Axis is normalized; zero axis falls back to identity.
+  assert "axis normalized"
+    angle_between(quat_axis_angle(vec3(0.0, 5.0, 0.0), pi * 0.5),
+                  qy90).angle < 0.00001;
+  assert "zero axis is identity"
+    angle_between(quat_axis_angle(vec3(0.0, 0.0, 0.0), 1.0),
+                  quat_identity()).angle < 0.00001;
+
+  // Composition order: (a * b) * v == a * (b * v).
+  output (qy90 * qx90) * vec3(0.0, 0.0, 1.0);
+  output (qx90 * qy90) * vec3(0.0, 0.0, 1.0);
+  assert "inverse undoes"
+    angle_between(quat_inverse(qy90) * qy90,
+                  quat_identity()).angle < 0.00001;
+
+  // Slerp: endpoints, midpoint, and extrapolation along the
+  // same arc (u is not clamped).
+  assert "slerp endpoints"
+    angle_between(quat_slerp(qx90, qy90, 0.0), qx90).angle
+      < 0.00001
+    && angle_between(quat_slerp(qx90, qy90, 1.0), qy90).angle
+      < 0.00001;
+  let half = quat_slerp(quat_identity(), qy90, 0.5);
+  output half * vec3(0.0, 0.0, 1.0);
+  assert "slerp midpoint is 45 degrees"
+    abs(angle_between(quat_identity(), half).angle
+        - pi * 0.25) < 0.00001;
+  assert "slerp extrapolates"
+    angle_between(quat_slerp(quat_identity(), qy90, 2.0),
+                  quat_axis_angle(vec3(0.0, 1.0, 0.0), pi)).angle
+      < 0.00001;
+  // Shortest arc: slerping to the same rotation written the
+  // long way (350 degrees) goes the short way (-10 degrees).
+  let long_way = quat_axis_angle(vec3(0.0, 1.0, 0.0),
+                                 pi * 35.0 / 18.0);
+  assert "slerp shortest arc"
+    abs(angle_between(quat_identity(),
+                      quat_slerp(quat_identity(), long_way, 0.5)).angle
+        - pi / 36.0) < 0.0001;
+
+  // Log / exp: rotation vectors, shortest arc.
+  output quat_log(qy90);
+  assert "log of identity is zero"
+    length(quat_log(quat_identity())) < 0.00001;
+  assert "exp of zero is identity"
+    angle_between(quat_exp(vec3(0.0, 0.0, 0.0)),
+                  quat_identity()).angle < 0.00001;
+  let q = quat_axis_angle(normalize(vec3(1.0, 2.0, 3.0)), 2.0);
+  assert "exp(log(q)) == q"
+    angle_between(quat_exp(quat_log(q)), q).angle < 0.00001;
+  assert "log(exp(v)) == v within pi"
+    length(quat_log(quat_exp(vec3(0.3, -0.5, 0.8)))
+           - vec3(0.3, -0.5, 0.8)) < 0.00001;
+  // Beyond pi the log wraps to the shortest arc: 350 degrees
+  // about +Y logs as -10 degrees about +Y.
+  assert "log shortest arc"
+    length(quat_log(long_way)
+           - vec3(0.0, -pi / 18.0, 0.0)) < 0.0001;
+
+  // Conversions: extraction discards translation/scale and
+  // canonicalizes the sign to w >= 0; mat4_of / frame_of go
+  // back.
+  let m = mat4_translation(vec3(1.0, 2.0, 3.0))
+    * mat4_rotation_z(0.7)
+    * mat4_scale(vec3(2.0, 3.0, 4.0));
+  assert "quat_of_mat4 extracts rotation"
+    length(quat_log(quat_of_mat4(m))
+           - vec3(0.0, 0.0, 0.7)) < 0.0001;
+  assert "extraction sign canonical"
+    quat_of_mat4(mat4_rotation_y(pi * 1.5)).w >= 0.0;
+  assert "mat4_of round trip"
+    angle_between(quat_of_mat4(mat4_of(q)), q).angle < 0.00001;
+  assert "frame round trip"
+    angle_between(quat_of_frame(frame_of(q)), q).angle < 0.00001;
+  assert "frame_of is at the origin"
+    length(frame_origin(frame_of(q))) < 0.00001;
+  output frame_axis_z(frame_of(qy90));
+
+  // Fold integration: constant body-frame angular velocity,
+  // checkpointed quat state (serializable like vec3/mat4).
+  // 100 steps of exp(omega * dt) about +Y totals pi / 2.
+  let omega = vec3(0.0, pi * 0.5, 0.0);
+  let spun = fold i in range(100.0) from quat_identity() as state
+      checkpoint 10 {
+    state * quat_exp(omega * 0.01)
+  };
+  assert "fold integration reaches qy90"
+    angle_between(spun, qy90).angle < 0.0001;
+  assert "fold state stayed unit"
+    abs(spun.x * spun.x + spun.y * spun.y
+        + spun.z * spun.z + spun.w * spun.w - 1.0) < 0.00001;
+  output spun;
+}

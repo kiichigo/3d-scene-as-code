@@ -5,9 +5,10 @@ or of a glTF file (GLB / .gltf) with texture sampling.
 Usage: render.py <scene-file|.glb|.gltf> [-o out.png]
                  [--width N] [--height N]
                  [--azimuth DEG] [--elevation DEG] [--distance D]
-                 [--fov DEG] [--ss N] [--time T] [--gi N]
-                 [--bloom S [--bloom-threshold T] [--bloom-radius R]]
-                 [--no-ground] [--no-shadow]
+                 [--fov DEG] [--target X,Y,Z] [--ss N] [--time T]
+                 [--gi N] [--bloom S [--bloom-threshold T]
+                 [--bloom-radius R]] [--no-ground] [--no-shadow]
+                 [--no-view-notes]
 
 Unlike the isometric previews, this is a perspective ray tracer with
 one shadow-casting directional light, hemisphere ambient light, and
@@ -109,6 +110,14 @@ render but not the exported UVs. Scene (.scene) input
 is unchanged: UVs in the numeric output do not affect shading
 there -- the texture lives in the GLB, so render the GLB to
 see it. Untextured renders are byte-identical to before.
+
+Scene view notes (v1.23): a .scene may declare its recommended
+camera, sun and sky with reserved notes (view.camera / view.sun /
+view.sky, tools/view_notes.py). They fill in whatever the command
+line does not specify -- explicit flags always win, and
+--no-view-notes ignores the declaration entirely. Scenes without
+view notes render byte-identically to before. glTF input has no
+scene notes; the defaults (or flags) apply.
 """
 import argparse
 import base64
@@ -128,6 +137,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 from preview_iso import CORNERS, FACES, shape_color  # noqa: E402
 from export_usd import (parse_instanced_block,  # noqa: E402
                         prototype_face_materials)
+from view_notes import parse_view_notes, sun_direction  # noqa: E402
 
 # fixed lighting (world space): direction TO the light
 LIGHT_DIR = np.array([-0.45, 0.85, 0.35], dtype=np.float64)
@@ -137,6 +147,52 @@ SKY_COLOR = np.array([0.38, 0.44, 0.54])
 GROUND_AMBIENT = np.array([0.30, 0.27, 0.24])
 BG_TOP = np.array([0.62, 0.70, 0.80])
 BG_BOTTOM = np.array([0.42, 0.45, 0.49])
+
+
+class Lighting:
+    """Directional light + hemisphere ambient + background
+    gradient. The default is the fixed lighting every render
+    used before v1.23; a scene's view.sun / view.sky notes
+    override individual fields (see lighting_from_view)."""
+
+    def __init__(self, light_dir=LIGHT_DIR, light_color=LIGHT_COLOR,
+                 sky_color=SKY_COLOR, ground_ambient=GROUND_AMBIENT,
+                 bg_top=BG_TOP, bg_bottom=BG_BOTTOM):
+        self.light_dir = np.asarray(light_dir, dtype=np.float64)
+        self.light_color = np.asarray(light_color, dtype=np.float64)
+        self.sky_color = np.asarray(sky_color, dtype=np.float64)
+        self.ground_ambient = np.asarray(ground_ambient,
+                                          dtype=np.float64)
+        self.bg_top = np.asarray(bg_top, dtype=np.float64)
+        self.bg_bottom = np.asarray(bg_bottom, dtype=np.float64)
+
+
+DEFAULT_LIGHTING = Lighting()
+
+
+def lighting_from_view(view):
+    """Lighting with view.sun / view.sky fields applied over
+    the default. Undeclared fields keep the default values, so
+    a scene with no view notes gets DEFAULT_LIGHTING itself."""
+    sun = view.get("sun", {})
+    sky = view.get("sky", {})
+    if not sun and not sky:
+        return DEFAULT_LIGHTING
+    kw = {}
+    direction = sun_direction(sun)
+    if direction is not None:
+        kw["light_dir"] = direction
+    if "color" in sun:
+        kw["light_color"] = sun["color"]
+    if "ambient" in sun:
+        kw["sky_color"] = sun["ambient"]
+    if "ground" in sun:
+        kw["ground_ambient"] = sun["ground"]
+    if "top" in sky:
+        kw["bg_top"] = sky["top"]
+    if "bottom" in sky:
+        kw["bg_bottom"] = sky["bottom"]
+    return Lighting(**kw)
 GROUND_COLOR = np.array([0.52, 0.52, 0.50])
 SPEC_STRENGTH = 0.22
 SPEC_POWER = 42.0
@@ -739,23 +795,27 @@ class BVH:
 
 
 def shade(points, normals, colors, view_dirs, bvh, use_shadow,
-          spec=True, roughness=None, emissive=None, indirect=None):
+          spec=True, roughness=None, emissive=None, indirect=None,
+          lighting=DEFAULT_LIGHTING):
     """Lambert + hemisphere ambient + Blinn-Phong, optional
     shadows; emissive (v0.57) is added unshaded at the end.
     indirect (v0.71): incoming diffuse radiance per point from
     the one-bounce estimate; replaces the hemisphere ambient
     term when given."""
-    ndl = normals @ LIGHT_DIR
+    ndl = normals @ lighting.light_dir
     if indirect is not None:
         ambient = indirect
     else:
-        ambient = (0.5 + 0.5 * normals[:, 1])[:, None] * SKY_COLOR \
-            + (0.5 - 0.5 * normals[:, 1])[:, None] * GROUND_AMBIENT
-    diffuse = np.maximum(ndl, 0.0)[:, None] * LIGHT_COLOR
+        ambient = (0.5 + 0.5 * normals[:, 1])[:, None] \
+            * lighting.sky_color \
+            + (0.5 - 0.5 * normals[:, 1])[:, None] \
+            * lighting.ground_ambient
+    diffuse = np.maximum(ndl, 0.0)[:, None] * lighting.light_color
     if use_shadow:
         eps = 1e-4
         origins = points + normals * eps
-        dirs = np.repeat(LIGHT_DIR[None, :], len(points), axis=0)
+        dirs = np.repeat(lighting.light_dir[None, :],
+                         len(points), axis=0)
         blocked = bvh.occluded(origins, dirs,
                                np.full(len(points), np.inf))
         diffuse = diffuse * (~blocked)[:, None]
@@ -763,7 +823,7 @@ def shade(points, normals, colors, view_dirs, bvh, use_shadow,
         blocked = np.zeros(len(points), dtype=bool)
     out = colors * (ambient + diffuse)
     if spec:
-        half = LIGHT_DIR[None, :] - view_dirs
+        half = lighting.light_dir[None, :] - view_dirs
         half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-20)
         ndh = np.maximum(np.sum(normals * half, axis=1), 0.0)
         if roughness is None:
@@ -774,7 +834,7 @@ def shade(points, normals, colors, view_dirs, bvh, use_shadow,
             strength = SPEC_STRENGTH * (1.0 - roughness) / 0.4
         s = strength * ndh ** power * np.maximum(ndl, 0.0)
         s = s * (~blocked)
-        out = out + s[:, None] * LIGHT_COLOR
+        out = out + s[:, None] * lighting.light_color
     if emissive is not None:
         out = out + emissive
     return out
@@ -915,7 +975,7 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
                    texture_sets=(), tri_uvs=None, tri_tex=None,
                    tri_alpha_mode=None, tri_alpha_cutoff=None,
                    tri_opacity=None, tri_roughness=None,
-                   lights=None):
+                   lights=None, lighting=DEFAULT_LIGHTING):
     """One-bounce diffuse indirect radiance at each point (v0.71).
 
     Cosine-weighted hemisphere sampling makes the estimator a
@@ -999,8 +1059,10 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
             gt[(dirs[:, 1] >= -1e-12) | (gt <= 0)] = np.inf
             ground_t = gt
         # environment for misses
-        env = (0.5 + 0.5 * dirs[:, 1])[:, None] * SKY_COLOR \
-            + (0.5 - 0.5 * dirs[:, 1])[:, None] * GROUND_AMBIENT
+        env = (0.5 + 0.5 * dirs[:, 1])[:, None] \
+            * lighting.sky_color \
+            + (0.5 - 0.5 * dirs[:, 1])[:, None] \
+            * lighting.ground_ambient
         incoming = env.copy()
         hit_mesh = np.isfinite(t_hit) & (t_hit <= ground_t)
         hit_ground = np.isfinite(ground_t) & (ground_t < t_hit)
@@ -1029,7 +1091,8 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
             if lights is None:
                 incoming[sel] = shade(
                     p2, n2, colors2, dirs[sel], bvh, use_shadow,
-                    spec=False, emissive=emissive2)
+                    spec=False, emissive=emissive2,
+                    lighting=lighting)
             else:
                 # split the emissive component out for MIS
                 # (v0.93): the reflected part stays a plain
@@ -1041,7 +1104,7 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
                 # nothing), so only true light hits are scaled.
                 incoming[sel] = shade(
                     p2, n2, colors2, dirs[sel], bvh, use_shadow,
-                    spec=False)
+                    spec=False, lighting=lighting)
                 cos_x = np.sum(
                     dirs[sel] * normals[s:e][sel // samples],
                     axis=1)
@@ -1064,7 +1127,8 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
                 .astype(np.float64)
             gcol = GROUND_COLOR[None, :] * (0.94 + 0.10 * chk)[:, None]
             incoming[sel] = shade(p2, n2, gcol, dirs[sel], bvh,
-                                  use_shadow, spec=False)
+                                  use_shadow, spec=False,
+                                  lighting=lighting)
         chunk_total = incoming.reshape(m, samples, 3).mean(axis=1)
         if lights is not None:
             chunk_total = chunk_total + _emissive_direct(
@@ -1269,7 +1333,8 @@ def apply_bloom(img, strength, threshold=1.0, radius=16.0):
 def render(instances, geometries, width, height, ss, azimuth, elevation,
            distance, fov_deg, use_ground, use_shadow, gi_samples=0,
            bloom=0.0, bloom_threshold=1.0, bloom_radius=16.0,
-           texture_sets=(), texture_wrap_u=False):
+           texture_sets=(), texture_wrap_u=False, target=None,
+           lighting=DEFAULT_LIGHTING):
     (tris, tri_normals, tri_colors, tri_opacity,
      tri_roughness, tri_emissive, tri_uvs, tri_tex,
      tri_alpha_mode, tri_alpha_cutoff) = build_triangles(
@@ -1278,7 +1343,10 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         raise ValueError("no instances or geometry in scene output")
     pts = tris.reshape(-1, 3)
     lo, hi = pts.min(axis=0), pts.max(axis=0)
-    center = (lo + hi) / 2
+    # look-at point: scene bbox center unless a view.camera
+    # note (or --target) names one (v1.23)
+    center = (lo + hi) / 2 if target is None \
+        else np.asarray(target, dtype=np.float64)
     radius = max(np.linalg.norm(hi - lo) / 2, 1e-6)
     ground_y = min(0.0, lo[1])
 
@@ -1341,7 +1409,7 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
                               tri_alpha_cutoff=tri_alpha_cutoff,
                               tri_opacity=tri_opacity,
                               tri_roughness=tri_roughness,
-                              lights=gi_lights)
+                              lights=gi_lights, lighting=lighting)
 
     def shade_hits(sel, ti_global, u, v, d, o, t_hit):
         """Shade hits; returns (linear RGB, alpha per hit). The
@@ -1370,7 +1438,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         return shade(p, n, colors, d[sel], bvh,
                      use_shadow, roughness=roughnesses,
                      emissive=emissives,
-                     indirect=gi_at(p, n)), opacities
+                     indirect=gi_at(p, n),
+                     lighting=lighting), opacities
 
     def trace(fx, fy):
         """Trace rays through fractional pixel coords; return
@@ -1383,7 +1452,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
         origins = np.repeat(eye[None, :], len(dirs), axis=0)
         tgrad = (fy / height)[:, None]
-        img = BG_TOP[None, :] * (1 - tgrad) + BG_BOTTOM[None, :] * tgrad
+        img = lighting.bg_top[None, :] * (1 - tgrad) \
+            + lighting.bg_bottom[None, :] * tgrad
         img = img.copy()
         hit_id = np.full(len(dirs), -1, dtype=np.int64)
         chunk = 1 << 18
@@ -1414,7 +1484,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
                         + np.floor(p[:, 2] / cell)) % 2).astype(np.float64)
                 gcol = GROUND_COLOR[None, :] * (0.94 + 0.10 * chk)[:, None]
                 img[s + sel] = shade(p, n, gcol, d[sel], bvh, use_shadow,
-                                     spec=False, indirect=gi_at(p, n))
+                                     spec=False, indirect=gi_at(p, n),
+                                     lighting=lighting)
                 hit_id[s + sel] = -2
             if trans_bvh is not None:
                 # depth-peel transparent layers near-to-far, then
@@ -1810,14 +1881,21 @@ def main(argv):
                     "(default build/<scene>_render.png)")
     ap.add_argument("--width", type=int, default=800)
     ap.add_argument("--height", type=int, default=600)
-    ap.add_argument("--azimuth", type=float, default=35.0,
-                    help="camera azimuth in degrees (default 35)")
-    ap.add_argument("--elevation", type=float, default=24.0,
-                    help="camera elevation in degrees (default 24)")
+    ap.add_argument("--azimuth", type=float, default=None,
+                    help="camera azimuth in degrees (default: scene "
+                    "view.camera note, else 35)")
+    ap.add_argument("--elevation", type=float, default=None,
+                    help="camera elevation in degrees (default: "
+                    "scene view.camera note, else 24)")
     ap.add_argument("--distance", type=float, default=None,
-                    help="camera distance (default: fit bounding box)")
-    ap.add_argument("--fov", type=float, default=40.0,
-                    help="vertical field of view in degrees (default 40)")
+                    help="camera distance (default: scene "
+                    "view.camera note, else fit bounding box)")
+    ap.add_argument("--fov", type=float, default=None,
+                    help="vertical field of view in degrees "
+                    "(default: scene view.camera note, else 40)")
+    ap.add_argument("--target", default=None, metavar="X,Y,Z",
+                    help="look-at point (default: scene "
+                    "view.camera note, else bounding box center)")
     ap.add_argument("--ss", type=int, default=2,
                     help="supersampling factor (default 2, adaptive at edges)")
     ap.add_argument("--time", type=float, default=None,
@@ -1857,6 +1935,10 @@ def main(argv):
                     help="do not draw the ground plane")
     ap.add_argument("--no-shadow", action="store_true",
                     help="disable shadow rays")
+    ap.add_argument("--no-view-notes", action="store_true",
+                    help="ignore the scene's view.camera / view.sun "
+                    "/ view.sky notes (v1.23); fixed defaults "
+                    "apply unless flags say otherwise")
     args = ap.parse_args(argv[1:])
 
     if not os.path.exists(args.scene):
@@ -1880,8 +1962,20 @@ def main(argv):
         out = os.path.join(ROOT, "build", base + "_render.png")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
 
+    target = None
+    if args.target is not None:
+        try:
+            parts = [float(x) for x in args.target.split(",")]
+            if len(parts) != 3:
+                raise ValueError
+            target = tuple(parts)
+        except ValueError:
+            print(f"error: --target expects X,Y,Z, got "
+                  f"{args.target!r}", file=sys.stderr)
+            return 2
     is_gltf = args.scene.lower().endswith((".glb", ".gltf"))
     texture_sets = ()
+    view = {}
     if is_gltf:
         if args.time is not None or args.param:
             print("error: --time/--param apply to .scene "
@@ -1901,17 +1995,38 @@ def main(argv):
             print("error: --texture-wrap-u applies to glTF "
                   "input only", file=sys.stderr)
             return 2
-        instances, geometries = parse_output(
-            run_scene(args.scene, args.time, args.param))
+        text = run_scene(args.scene, args.time, args.param)
+        instances, geometries = parse_output(text)
+        if not args.no_view_notes:
+            try:
+                view = parse_view_notes(text)
+            except ValueError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
+            if view:
+                print("view notes applied: "
+                      + ", ".join(sorted(view))
+                      + " (flags override)", file=sys.stderr)
+    cam = view.get("camera", {})
+
+    def pick(flag, field, default):
+        return flag if flag is not None else cam.get(field, default)
+
     try:
         img = render(instances, geometries, args.width, args.height,
-                     args.ss, args.azimuth, args.elevation, args.distance,
-                     args.fov, not args.no_ground, not args.no_shadow,
+                     args.ss, pick(args.azimuth, "azimuth", 35.0),
+                     pick(args.elevation, "elevation", 24.0),
+                     pick(args.distance, "distance", None),
+                     pick(args.fov, "fov", 40.0),
+                     not args.no_ground, not args.no_shadow,
                      gi_samples=args.gi, bloom=args.bloom,
                      bloom_threshold=args.bloom_threshold,
                      bloom_radius=args.bloom_radius,
                      texture_sets=texture_sets,
-                     texture_wrap_u=args.texture_wrap_u)
+                     texture_wrap_u=args.texture_wrap_u,
+                     target=target if target is not None
+                     else cam.get("target"),
+                     lighting=lighting_from_view(view))
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

@@ -122,3 +122,28 @@ faces = iso.collect_faces(insts)
 assert any(len(f[1]) == 3 for f in faces), faces
 assert any(len(f[1]) == 4 for f in faces), faces
 print("preview geometry output ok")
+
+# view notes (v1.23): view.sun moves the shading light, view.sky
+# sets the flat background; no notes keeps the fixed defaults
+from view_notes import parse_view_notes  # noqa: E402
+view = parse_view_notes(
+    'note view.sun "azimuth=90 elevation=0"\n'
+    'note view.sky "top=0.1,0.2,0.3 bottom=0.5,0.25,0.125"\n')
+light, bg = iso.view_light_bg(view)
+assert abs(light[0] - 1.0) < 1e-9 and abs(light[1]) < 1e-9 \
+    and abs(light[2]) < 1e-9, light  # sun toward +X
+assert bg == iso.linear_to_srgb255((0.5, 0.25, 0.125)), bg
+assert iso.view_light_bg({}) == (None, None)
+# a +X-facing box face is brightest with the sun toward +X,
+# dimmer with the default light
+box = [("plain", IDENT, (0.5, 0.5, 0.5, 1.0, 0.6, 0, 0, 0), None)]
+lit = iso.collect_faces(box, light=light)
+default = iso.collect_faces(box)
+assert max(f[2][0] for f in lit) > max(f[2][0] for f in default), \
+    (lit, default)
+# background color reaches the rasterizer; default unchanged
+img = iso.render_raster([], [], lambda p: p, 4, 4, ss=1, bg=bg)
+assert img.getpixel((0, 0)) == bg, img.getpixel((0, 0))
+img = iso.render_raster([], [], lambda p: p, 4, 4, ss=1)
+assert img.getpixel((0, 0)) == iso.BG, img.getpixel((0, 0))
+print("preview view notes ok")

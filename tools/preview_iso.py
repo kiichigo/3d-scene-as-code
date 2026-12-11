@@ -2,6 +2,7 @@
 """Isometric box preview of instance placement (SVG or PNG).
 
 Usage: preview_iso.py <scene-file> [-o out.png|out.svg] [--width N]
+                      [--hide name,name] [--no-view-notes]
 
 Each instance is drawn as a unit box transformed by its matrix, so part
 sets built from scaled boxes (chair, desk, ...) read as solid shapes.
@@ -24,6 +25,14 @@ just because its face center is nearer; SVG output keeps the simpler
 painter's-algorithm ordering and can still misorder such overlaps.
 This is a verification view: the numeric instance output remains the
 source of truth.
+
+Scene view notes (v1.23): view.sun sets the face-shading light
+direction and view.sky the background color (flat: the horizon
+``bottom`` color, else ``top``). view.camera does not apply --
+the isometric projection is the fixed verification view, and
+moving it per scene would make previews incomparable. Scenes
+without view notes render byte-identically to before;
+--no-view-notes ignores the declaration.
 """
 import colorsys
 import hashlib
@@ -36,6 +45,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from export_usd import (parse_instanced_block,  # noqa: E402
                         prototype_face_materials)
+from view_notes import parse_view_notes, sun_direction  # noqa: E402
 
 # base colors (RGB 0-255) for known shape names; others get a hashed hue
 PALETTE = {
@@ -189,9 +199,9 @@ def _emit_face(faces, pts, base, glow, alpha, view, light):
                   vdepths, alpha))
 
 
-def collect_faces(instances):
+def collect_faces(instances, light=None):
     view = normalize(VIEW)
-    light = normalize(LIGHT)
+    light = normalize(LIGHT if light is None else light)
     faces = []  # (center depth, [screen pts], rgb, [vertex depths],
     #             alpha); pts are a quad (box) or triangle
     #             (expanded prototype, v1.14)
@@ -269,11 +279,27 @@ def layout(faces, grid, width):
     return height, px
 
 
-def write_svg(path, faces, grid, width):
+BG = (24, 26, 30)  # #181a1e, the fixed preview background
+
+
+def view_light_bg(view):
+    """(light direction or None, background rgb255 or None)
+    from parsed view notes (v1.23)."""
+    light = sun_direction(view.get("sun", {}))
+    sky = view.get("sky", {})
+    bg = None
+    if "bottom" in sky or "top" in sky:
+        bg = linear_to_srgb255(sky.get("bottom", sky.get("top")))
+    return light, bg
+
+
+def write_svg(path, faces, grid, width, bg=None):
     height, px = layout(faces, grid, width)
+    bg = BG if bg is None else bg
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
            f'height="{height}" viewBox="0 0 {width} {height}">',
-           f'<rect width="{width}" height="{height}" fill="#181a1e"/>']
+           f'<rect width="{width}" height="{height}" '
+           f'fill="#{bg[0]:02x}{bg[1]:02x}{bg[2]:02x}"/>']
     for line in grid:
         (x1, y1), (x2, y2) = px(line[0]), px(line[1])
         out.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
@@ -294,7 +320,7 @@ def write_svg(path, faces, grid, width):
         f.write("\n".join(out))
 
 
-def render_raster(faces, grid, px, width, height, ss=1):
+def render_raster(faces, grid, px, width, height, ss=1, bg=None):
     """Rasterize faces with a per-pixel z-buffer; returns a PIL Image.
 
     Depth is interpolated barycentrically across each face (larger =
@@ -305,7 +331,7 @@ def render_raster(faces, grid, px, width, height, ss=1):
     import numpy as np
     from PIL import Image, ImageDraw
     w, h = width * ss, height * ss
-    img = Image.new("RGB", (w, h), (24, 26, 30))
+    img = Image.new("RGB", (w, h), BG if bg is None else bg)
     d = ImageDraw.Draw(img)
     for line in grid:
         d.line([tuple(c * ss for c in px(line[0])),
@@ -397,11 +423,11 @@ def render_raster(faces, grid, px, width, height, ss=1):
     return Image.fromarray(color, "RGB")
 
 
-def write_png(path, faces, grid, width):
+def write_png(path, faces, grid, width, bg=None):
     from PIL import Image
     ss = 2  # supersampling for antialiasing
     height, px = layout(faces, grid, width)
-    img = render_raster(faces, grid, px, width, height, ss=ss)
+    img = render_raster(faces, grid, px, width, height, ss=ss, bg=bg)
     img = img.resize((width, height), Image.LANCZOS)
     img.save(path)
 
@@ -490,13 +516,14 @@ def run_scene(scene):
         print(r.stdout, r.stderr, file=sys.stderr)
         raise SystemExit(1)
     r = subprocess.run([exe], capture_output=True, text=True)
-    return parse_instances_text(r.stdout)
+    return parse_instances_text(r.stdout), r.stdout
 
 
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print("usage: preview_iso.py <scene-file> [-o out.png|out.svg] "
-              "[--width N] [--hide name,name]", file=sys.stderr)
+              "[--width N] [--hide name,name] [--no-view-notes]",
+              file=sys.stderr)
         return 0 if len(argv) >= 2 else 2
     scene = argv[1]
     if not os.path.exists(scene):
@@ -508,7 +535,15 @@ def main(argv):
     else:
         base = os.path.splitext(os.path.basename(scene))[0]
         out = os.path.join(ROOT, "build", base + "_iso.png")
-    instances = run_scene(scene)
+    instances, text = run_scene(scene)
+    view = {}
+    if "--no-view-notes" not in argv:
+        try:
+            view = parse_view_notes(text)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+    light, bg = view_light_bg(view)
     if "--hide" in argv:
         hide = set(argv[argv.index("--hide") + 1].split(","))
         instances = [inst for inst in instances
@@ -517,16 +552,16 @@ def main(argv):
     if not instances:
         print("no instances in scene output", file=sys.stderr)
         return 1
-    faces = collect_faces(instances)
+    faces = collect_faces(instances, light=light)
     if not faces:
         print("no visible faces in scene output (all elements "
               "suppressed by empty prototypes?)", file=sys.stderr)
         return 1
     grid = ground_grid(instances)
     if out.endswith(".svg"):
-        write_svg(out, faces, grid, width)
+        write_svg(out, faces, grid, width, bg=bg)
     else:
-        write_png(out, faces, grid, width)
+        write_png(out, faces, grid, width, bg=bg)
     shapes = sorted({shape_kind(inst[0]) for inst in instances
                      if inst[0]})
     bound = sum(1 for inst in instances

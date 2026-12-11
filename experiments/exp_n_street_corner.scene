@@ -828,6 +828,12 @@ scene {
   note "crossing" "zebra crossings on all four arms with stop lines; dashes stop clear of the zebras";
   note "diorama" "the block is cut at x/z = +-14 m; road ends are a deliberate slice, not a horizon";
   note "lights/lamp1" "role" "emissive bulb over the crossing corner";
+  // presentation intent (v1.23 view notes; added after the
+  // experiment, whose render used these camera values as flags):
+  // late-afternoon sun so the emissive lamps/sign read
+  note "view.camera" "azimuth=30 elevation=19 distance=36 target=0,2.5,0";
+  note "view.sun" "azimuth=-55 elevation=32 color=1.25,1.0,0.78 ambient=0.32,0.38,0.5 ground=0.28,0.25,0.22";
+  note "view.sky" "top=0.3,0.45,0.7 bottom=0.72,0.74,0.76";
 
   // --- dimensions ---
   assert "EW road length 28 m"

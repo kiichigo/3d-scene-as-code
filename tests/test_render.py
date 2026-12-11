@@ -29,7 +29,11 @@ checks, and end to end a baked GLB (base + roughness +
 emissive channels) renders close to the face-material render
 of the same scene, deterministically; --time on glTF input,
 --texture-wrap-u on scene input, and a truncated GLB are
-clean errors.
+clean errors. View notes (v1.23): reserved note keys declare
+the recommended camera / sun / sky; a camera note renders
+byte-identically to the equivalent flags, explicit flags win,
+--no-view-notes restores the fixed defaults, and a malformed
+view note is a clean error.
 
 Run: python3 tests/test_render.py
 """
@@ -617,6 +621,103 @@ scene {
                        (0.72, 0.64, 0.47)], eff
         checks += 1
 
+        # view notes (v1.23): reserved note keys declare the
+        # recommended camera / sun / sky; flags override, and
+        # --no-view-notes restores the fixed defaults
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        from view_notes import parse_view_notes
+        view = parse_view_notes(
+            'note view.camera "azimuth=90 elevation=10 '
+            'distance=6 target=0,1,0"\n'
+            'note view.camera "azimuth=90 elevation=10 '
+            'distance=6 target=0,1,0"\n'  # identical repeat folds
+            'note room view.camera "azimuth=1"\n'  # targeted: ignored
+            'note view.sky "top=0.1,0.2,0.3"\n')
+        assert view["camera"]["azimuth"] == 90.0
+        assert view["camera"]["target"] == (0.0, 1.0, 0.0)
+        assert view["sky"]["top"] == (0.1, 0.2, 0.3)
+        checks += 1
+        for bad in ('note view.camer "azimuth=1"',
+                    'note view.camera "azimth=1"',
+                    'note view.camera "distance=-3"',
+                    'note view.sun "elevation=120"',
+                    'note view.sky "top=1,2"',
+                    'note view.camera "azimuth=1"\n'
+                    'note view.camera "azimuth=2"'):
+            try:
+                parse_view_notes(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"no error for {bad!r}")
+        checks += 1
+        assert dcc_render.lighting_from_view({}) \
+            is dcc_render.DEFAULT_LIGHTING
+        checks += 1
+
+        def render_raw(scene_path, out, extra=()):
+            r = subprocess.run(
+                [sys.executable,
+                 os.path.join(ROOT, "tools", "render.py"),
+                 scene_path, "-o", out, "--width", "120",
+                 "--height", "90", "--ss", "1"] + list(extra),
+                capture_output=True, text=True, cwd=ROOT)
+            assert r.returncode == 0, r.stdout + r.stderr
+            return open(out, "rb").read()
+
+        cam_scene = os.path.join(td, "viewcam.scene")
+        with open(cam_scene, "w") as f:
+            f.write(SCENE.replace("}", '  note "view.camera" '
+                    '"azimuth=90 elevation=10 distance=6 '
+                    'target=0,1,0";\n}'))
+        by_note = render_raw(cam_scene, os.path.join(td, "vn.png"))
+        by_flag = render_raw(
+            cam_scene, os.path.join(td, "vf.png"),
+            ["--no-view-notes", "--azimuth", "90",
+             "--elevation", "10", "--distance", "6",
+             "--target", "0,1,0"])
+        assert by_note == by_flag  # note == explicit flags
+        checks += 1
+        # explicit flag wins over the note
+        override = render_raw(cam_scene, os.path.join(td, "vo.png"),
+                              ["--azimuth", "0"])
+        plain = render_raw(
+            cam_scene, os.path.join(td, "vp.png"),
+            ["--no-view-notes", "--azimuth", "0",
+             "--elevation", "10", "--distance", "6",
+             "--target", "0,1,0"])
+        assert override == plain and override != by_note
+        checks += 1
+
+        sun_scene = os.path.join(td, "viewsun.scene")
+        with open(sun_scene, "w") as f:
+            f.write(SCENE.replace("}", '  note "view.sun" '
+                    '"azimuth=90 elevation=80 color=1.4,0.7,0.4 '
+                    'ambient=0.1,0.1,0.2";\n'
+                    '  note "view.sky" '
+                    '"top=0.5,0.1,0.1 bottom=0.6,0.2,0.1";\n}'))
+        lit = render_raw(sun_scene, os.path.join(td, "vs.png"),
+                         ["--azimuth", "0", "--elevation", "10"])
+        unlit = render_raw(sun_scene, os.path.join(td, "vu.png"),
+                           ["--azimuth", "0", "--elevation", "10",
+                            "--no-view-notes"])
+        assert lit != unlit
+        corner = np.asarray(Image.open(
+            os.path.join(td, "vs.png")).convert("RGB")).astype(int)
+        assert corner[2, 2][0] > corner[2, 2][2] + 30, corner[2, 2]
+        checks += 1
+        # malformed view note: clean error, no traceback
+        bad_scene = os.path.join(td, "viewbad.scene")
+        with open(bad_scene, "w") as f:
+            f.write(SCENE.replace(
+                "}", '  note "view.camera" "distance=-3";\n}'))
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tools", "render.py"),
+             bad_scene], capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode != 0 and "Traceback" not in r.stderr \
+            and "view.camera" in r.stderr, r.stderr
+        checks += 1
+
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
           "geometry materials merged/transparent, emissive, "
@@ -624,7 +725,8 @@ scene {
           "emissive direct sampling MIS units + gi4 warmth, "
           "bloom spill/deterministic/opt-in/no-op, "
           "texture sampling units + baked GLB vs face render, "
-          "instanced expansion + partial paint")
+          "instanced expansion + partial paint, "
+          "view notes parse/camera/sun-sky/override/error")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

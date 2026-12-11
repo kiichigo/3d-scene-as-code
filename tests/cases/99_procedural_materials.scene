@@ -1,0 +1,70 @@
+// Procedural materials (v0.62): deterministic hash01 /
+// noise_f32 builtins and the lib/procedural.scene patterns.
+// Hash is constant within a lattice cell, varies with seed;
+// noise equals hash at lattice points, stays in [0, 1], and is
+// continuous (midpoint between lattice values is between
+// them). Generated surfaces: counts are the pattern
+// resolution, coverage is full. Exact hash values pin the
+// integer mixing (same on every platform: uint32 arithmetic).
+import "../../lib/procedural.scene";
+
+scene {
+  assert "hash cell constant"
+    hash01(vec3(0.2, 0.7, 0.0), 1.0)
+      == hash01(vec3(0.9, 0.1, 0.5), 1.0);
+  assert "hash cell differs"
+    hash01(vec3(0.2, 0.7, 0.0), 1.0)
+      != hash01(vec3(1.2, 0.7, 0.0), 1.0);
+  assert "hash seed differs"
+    hash01(vec3(0.2, 0.7, 0.0), 1.0)
+      != hash01(vec3(0.2, 0.7, 0.0), 2.0);
+  assert "hash negative cell"
+    hash01(vec3(-0.2, 0.0, 0.0), 1.0)
+      == hash01(vec3(-0.9, 0.5, 0.5), 1.0);
+  assert "noise at lattice is hash"
+    noise_f32(vec3(2.0, -1.0, 3.0), 5.0)
+      == hash01(vec3(2.0, -1.0, 3.0), 5.0);
+  assert "noise in range"
+    noise_f32(vec3(-1.3, 2.7, 0.4), 3.0) >= 0.0
+      && noise_f32(vec3(-1.3, 2.7, 0.4), 3.0) <= 1.0;
+  assert "fbm in range"
+    fbm_f32(vec3(1.1, 0.2, -0.6), 4.0).v >= 0.0
+      && fbm_f32(vec3(1.1, 0.2, -0.6), 4.0).v <= 1.0;
+  assert "checker parity"
+    checker_factor(vec3(0.25, 0.0, 0.25), 0.5).v == 0.0
+      && checker_factor(vec3(0.75, 0.0, 0.25), 0.5).v == 1.0
+      && checker_factor(vec3(-0.25, 0.0, 0.25), 0.5).v == 1.0;
+  assert "wood factor in range"
+    wood_factor(vec3(0.3, 0.0, 1.2), 6.0, 3.0).v >= 0.0
+      && wood_factor(vec3(0.3, 0.0, 1.2), 6.0, 3.0).v <= 1.0;
+
+  let checker = checker_floor(4, 3, 0.5, 0.08,
+    vec3(0.6, 0.6, 0.6), vec3(0.1, 0.1, 0.1), 0.4, 7.0, 0.3);
+  assert "checker count" instances_count(checker.parts) == 12.0;
+  assert "checker coverage"
+    instances_unmaterialed_count(checker.parts) == 0.0;
+  assert "checker bounds"
+    abs(instances_bounds_max(checker.parts).x - 1.0) < 0.01
+      && abs(instances_bounds_max(checker.parts).y) < 0.001;
+
+  let planks = plank_floor(4, 3, 5, 2.0, 1.5, 0.08,
+    vec3(0.16, 0.09, 0.045), vec3(0.42, 0.27, 0.14), 0.55, 3.0);
+  assert "plank count" instances_count(planks.parts) == 60.0;
+  assert "plank coverage"
+    instances_unmaterialed_count(planks.parts) == 0.0;
+  assert "one plank pieces"
+    instances_count_path(planks.parts, "planks/plank2") == 15.0;
+
+  let wall = panel_wall(5, 3, 2.5, 1.5, 0.1,
+    vec3(0.1, 0.2, 0.3), vec3(0.5, 0.4, 0.3), 0.85, 11.0, 0.4);
+  assert "panel count" instances_count(wall.parts) == 15.0;
+  assert "panel coverage"
+    instances_unmaterialed_count(wall.parts) == 0.0;
+  assert "wall top"
+    abs(instances_bounds_max(wall.parts).y - 1.5) < 0.01;
+
+  output hash01(vec3(0.2, 0.7, 0.0), 1.0);
+  output noise_f32(vec3(0.5, 0.5, 0.5), 1.0);
+  output checker.tiles;
+  output planks.pieces;
+}

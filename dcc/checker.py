@@ -153,6 +153,20 @@ BUILTINS = {
     "clamp": [(["f32", "f32", "f32"], "f32"),
               (["i32", "i32", "i32"], "i32")],
     "lerp": [(["f32", "f32", "f32"], "f32")],
+    # Deterministic hash / value noise (v0.62): the variation
+    # source for procedural (position-based) materials, evaluated
+    # at generation time. hash01(p, seed) hashes the integer
+    # lattice cell containing p (floor per component) and the seed
+    # (rounded), in [0, 1), piecewise constant per unit cell --
+    # scale p for finer cells, or pass element indices as
+    # coordinates for per-element tints. noise_f32(p, seed) is
+    # value noise: smoothstep-trilinear interpolation of the hash
+    # at the cell corners, in [0, 1], continuous; the author
+    # scales p to set the feature size. No state, no randomness:
+    # same (p, seed) is the same value every run. Non-finite
+    # inputs yield 0.
+    "hash01": [(["vec3", "f32"], "f32")],
+    "noise_f32": [(["vec3", "f32"], "f32")],
     "mod": [(["f32", "f32"], "f32"), (["i32", "i32"], "i32")],
     # Explicit numeric conversion (v0.34); no implicit conversion.
     # i32(x) truncates toward zero and is a runtime error for

@@ -8,16 +8,16 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.61、2026-12-11）
+## 現在地（v0.62、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン61件（v0.1〜v0.61）を積んだ時点の整理。
+マイルストーン62件（v0.1〜v0.62）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み151本（全一覧は SPEC.md）。
+  組み込み153本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パス（番号セグメント形と、読みやすい
   `chair1` 形の番号付き命名 v0.55）と部分差し替え、構造的差分、干渉チェック、接続座標系（接続口の `frame` 型付け v0.60）、
@@ -28,7 +28,9 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   （6DOF含む）・スキニング・クランク機構・布シミュレーション・
   地面パッチと接地の定型（v0.58）、箱部品の geometry 化
   （instances_to_geometry、v0.59）、フラクタル図形の反復展開
-  （木・シェルピンスキー四面体・Menger スポンジ、v0.61）等。
+  （木・シェルピンスキー四面体・Menger スポンジ、v0.61）、
+  プロシージャルマテリアル（位置ベースの色、決定的
+  hash01 / noise_f32、v0.62）等。
 - 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
   glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
   PLY（3DGS形式）。プロシージャルはベイク前提で、
@@ -42,7 +44,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修、未踏ドメインの新規制作＝日本庭園）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト244ケース全合格＋ツール検証群
+- 規模：言語テスト246ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -360,12 +362,14 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全151本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全153本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
   sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
-  mod/floor/ceil/round、定数 pi/tau、
+  mod/floor/ceil/round、hash01/noise_f32（決定的ハッシュと
+  値ノイズ、プロシージャルマテリアルのばらつき源、v0.62）、
+  定数 pi/tau、
   instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max/
   one_material/material/color/emissive（色・不透明度・粗さ・発光、
   v0.37/v0.57）、
@@ -458,7 +462,8 @@ scene {
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / room / wall / mechanism /
   pendulum / splats / double_pendulum / geometry / field / ik /
-  skinning / cloth / paint / exp4_counter / exp4_table_set）。
+  skinning / cloth / paint / ground / fractal / procedural /
+  exp4_counter / exp4_table_set）。
   importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験1〜6の成果物（本棚と椅子への

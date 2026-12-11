@@ -6,8 +6,9 @@
 // like segment; no quaternion type is needed for construction.
 
 compound splat_hash01(k: f32, seed: f32) -> (v: f32) {
-  // Deterministic pseudo-random in [0, 1). Not a language builtin
-  // (hash01 is still a candidate); good enough for jittering splats.
+  // Deterministic pseudo-random in [0, 1). Sin-based; kept for
+  // output compatibility. New code should use the hash01
+  // builtin (v0.62, integer mixing, platform-identical).
   let x = sin(k * 12.9898 + seed * 78.233) * 43758.5453;
   return x - floor(x);
 }

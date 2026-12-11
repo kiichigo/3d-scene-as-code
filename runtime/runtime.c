@@ -156,6 +156,7 @@
  */
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -430,6 +431,100 @@ int rt_f32_to_i32(float v) {
         exit(1);
     }
     return (int)v; /* truncates toward zero */
+}
+
+/* Deterministic hash / value noise (v0.62), the randomness-free
+ * variation source for procedural materials: color as a function
+ * of position, evaluated at generation time (collect over tiles /
+ * planks / panels / lathe bands). Integer mixing only -- no rand,
+ * no state -- so the same (position, seed) always yields the same
+ * value, on every run and every frame.
+ *
+ * rt_hash01(x, y, z, seed): hash of the integer lattice cell
+ * containing (x, y, z) (component-wise floor) and the seed
+ * (rounded to the nearest integer), in [0, 1). Piecewise constant
+ * per unit cell; scale the position for finer cells, e.g.
+ * hash01(center * 4.0, seed) varies per quarter-metre cell.
+ * Per-element tints pass the element index as a coordinate:
+ * hash01(vec3(f32(i), f32(j), 0.0), seed).
+ *
+ * rt_noise_f32(x, y, z, seed): value noise -- trilinear
+ * interpolation with smoothstep weights of the hash values at the
+ * 8 lattice corners of the containing cell, in [0, 1]. Continuous
+ * everywhere; at lattice points it equals rt_hash01 there. The
+ * author scales the position to set the feature size
+ * (noise_f32(p * 3.0, seed) has ~1/3 m features). Octaves (fbm)
+ * are an author-side sum of scaled calls (lib/procedural.scene),
+ * not a builtin mode.
+ *
+ * Non-finite coordinates or seed yield 0 (deterministic fallback,
+ * never NaN into a color). Coordinates clamp to +-2^30 cells. */
+static uint32_t rt_hash_mix(uint32_t h) {
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+static int64_t rt_lattice_coord(float v) {
+    double d = floor((double)v);
+    if (!(d >= -1073741824.0)) return -1073741824;
+    if (d > 1073741824.0) return 1073741824;
+    return (int64_t)d;
+}
+static float rt_hash_cell(int64_t ix, int64_t iy, int64_t iz,
+                          int64_t seed) {
+    uint32_t h = (uint32_t)seed * 0x9e3779b9u;
+    h ^= (uint32_t)ix * 0x85ebca6bu;
+    h = rt_hash_mix(h);
+    h ^= (uint32_t)iy * 0xc2b2ae35u;
+    h = rt_hash_mix(h);
+    h ^= (uint32_t)iz * 0x27d4eb2fu;
+    h = rt_hash_mix(h);
+    /* top 24 bits -> [0, 1), exact in f32 */
+    return (float)(h >> 8) * (1.0f / 16777216.0f);
+}
+static int64_t rt_hash_seed(float seed) {
+    double d = floor((double)seed + 0.5);
+    if (!(d >= -1073741824.0)) return -1073741824;
+    if (d > 1073741824.0) return 1073741824;
+    return (int64_t)d;
+}
+float rt_hash01(float x, float y, float z, float seed) {
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)
+        || !isfinite(seed))
+        return 0.0f;
+    return rt_hash_cell(rt_lattice_coord(x), rt_lattice_coord(y),
+                        rt_lattice_coord(z), rt_hash_seed(seed));
+}
+static float rt_smooth01(float t) { return t * t * (3.0f - 2.0f * t); }
+float rt_noise_f32(float x, float y, float z, float seed) {
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)
+        || !isfinite(seed))
+        return 0.0f;
+    int64_t ix = rt_lattice_coord(x);
+    int64_t iy = rt_lattice_coord(y);
+    int64_t iz = rt_lattice_coord(z);
+    int64_t s = rt_hash_seed(seed);
+    float fx = rt_smooth01(x - (float)ix);
+    float fy = rt_smooth01(y - (float)iy);
+    float fz = rt_smooth01(z - (float)iz);
+    float c000 = rt_hash_cell(ix, iy, iz, s);
+    float c100 = rt_hash_cell(ix + 1, iy, iz, s);
+    float c010 = rt_hash_cell(ix, iy + 1, iz, s);
+    float c110 = rt_hash_cell(ix + 1, iy + 1, iz, s);
+    float c001 = rt_hash_cell(ix, iy, iz + 1, s);
+    float c101 = rt_hash_cell(ix + 1, iy, iz + 1, s);
+    float c011 = rt_hash_cell(ix, iy + 1, iz + 1, s);
+    float c111 = rt_hash_cell(ix + 1, iy + 1, iz + 1, s);
+    float x00 = c000 + (c100 - c000) * fx;
+    float x10 = c010 + (c110 - c010) * fx;
+    float x01 = c001 + (c101 - c001) * fx;
+    float x11 = c011 + (c111 - c011) * fx;
+    float y0 = x00 + (x10 - x00) * fy;
+    float y1 = x01 + (x11 - x01) * fy;
+    return y0 + (y1 - y0) * fz;
 }
 void rt_output_bool(int v) { printf("output bool %d\n", v ? 1 : 0); }
 void rt_output_vec3(float x, float y, float z) {

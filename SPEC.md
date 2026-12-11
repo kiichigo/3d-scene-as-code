@@ -531,6 +531,47 @@ let leaves = instances_color(plant_parts, vec3(0.07, 0.35, 0.10));
 緑の椅子と葉、光沢のある赤いカウンター、壁の窓ガラス）と
 `examples/emissive.scene`（石灯籠の火袋と紙ランプの発光）。
 
+### プロシージャルマテリアル（位置ベース、v0.62）
+
+材質の色を位置の関数として決める形。言語に関数値が無いため、
+既存の部品集合を著者の位置関数で後から塗り替えることは
+できない。代わりに**生成時に評価する**：面を多数の要素
+（タイル、板の断片、壁パネル、回転体の帯）として collect で
+生成し、各要素の色をその中心位置の式で決める。形状も生成で
+書くのと同じ流儀。要素の大きさがそのまま模様の解像度
+（テクセル）になり、細かい模様は要素数の増加として
+assert できる形で現れる。
+
+ばらつきの源は決定的な組み込み2本：
+
+- `hash01(p, seed)`：p を含む整数格子セルと seed のハッシュ、
+  [0, 1)。セル内定数。要素ごとの色むらには添字を座標に渡す。
+- `noise_f32(p, seed)`：値ノイズ。セル隅の hash01 の
+  smoothstep 三線形補間で連続、[0, 1]。特徴の大きさは
+  p の拡大率で決める。
+
+`lib/procedural.scene` に定型がある：`color_lerp(a, b, t)`、
+`fbm_f32(p, seed)`（4オクターブの値ノイズ和）、
+`checker_factor(p, cell)`（XZ 平面の市松の偶奇）、
+`wood_factor(p, freq, seed)`（X 横断の年輪、ノイズで歪ませる）、
+生成面3種 `checker_floor` / `plank_floor` / `panel_wall`
+（署名は lib 一覧）。geometry 側も同じ流儀で、回転体の帯ごとに
+高さの関数で色を付けてマージする（実例の花瓶）。
+
+```text
+let floor = checker_floor(8, 6, 0.5, 0.08,
+  vec3(0.62, 0.58, 0.50), vec3(0.10, 0.11, 0.13),
+  0.35, 7.0, 0.35);
+assert "coverage" instances_unmaterialed_count(floor.parts) == 0.0;
+```
+
+実例は `examples/procedural_materials.scene`（市松タイル床、
+木目の板張り床、グラデーション＋むらのパネル壁、
+帯グラデーションの花瓶）。同じパラメータでは毎回同じ色になる
+（乱数・状態なし）。出口では要素・面ごとの単色材質として
+そのまま出るため、細かい模様ほど材質数が増える
+（テクスチャベイクは将来課題。DESIGN v0.62）。
+
 ### instances への問い合わせ
 
 部品集合を調べるための組み込み。形状名の引数は文字列リテラル
@@ -1411,6 +1452,17 @@ atan2(y, x) pow(a, b) mod(a, b) min(a, b) max(a, b) : (f32, f32) -> f32
     // mod は剰余（frem）：符号は被除数に従う。mod(-1.0, 2.0) = -1.0。
     // 非負の剰余が要る場合は入力を非負に保つこと
 clamp(x, lo, hi) lerp(a, b, t) : (f32, f32, f32) -> f32
+hash01(p: vec3, seed: f32) -> f32
+    // 決定的ハッシュ（v0.62）。p を含む整数格子セル（成分ごと
+    // floor）と seed（最近整数に丸め）のハッシュで [0, 1)。
+    // 単位セル内では定数。細かいセルは p を拡大する。要素ごとの
+    // 色むらには添字を座標として渡す：hash01(vec3(f32(i), 0, 0), seed)
+noise_f32(p: vec3, seed: f32) -> f32
+    // 値ノイズ（v0.62）。セルの8隅の hash01 を smoothstep 重みで
+    // 三線形補間した連続関数で [0, 1]。格子点では hash01 と一致。
+    // 特徴の大きさは p の拡大率で決める（p * 3 なら約 1/3 m）。
+    // どちらも状態・乱数なしで、同じ (p, seed) は毎回同じ値。
+    // 非有限入力は 0
 i32(x: f32) -> i32    // 0方向切り捨て。NaN/inf/範囲外は実行時エラー
 f32(x: i32) -> f32    // 2^24 まで正確、それ以上は丸まる
 abs(x) min(a, b) max(a, b) mod(a, b) clamp(x, lo, hi) : i32版もある
@@ -2015,6 +2067,41 @@ compound menger_sponge(depth: i32, size: f32)
     // (20/27)^depth。抽出は field_to_geometry で。
     // require: 0 <= depth <= 3（式木が 3*(1+20+400+...) 本の
     // トンネル箱に育ち、抽出費用が跳ねるため）
+
+// lib/procedural.scene — プロシージャルマテリアル（v0.62）。
+// 色を位置の関数として生成時に評価する定型。ばらつきは
+// hash01 / noise_f32（決定的、乱数なし）。要素の大きさが
+// 模様の解像度になる
+compound color_lerp(a: vec3, b: vec3, t: f32) -> (color: vec3)
+compound fbm_f32(p: vec3, seed: f32) -> (v: f32)
+    // 4オクターブの値ノイズ和、[0, 1] に正規化
+compound checker_factor(p: vec3, cell: f32) -> (v: f32)
+    // XZ 平面の市松の偶奇（0 / 1）。require: cell > 0
+compound wood_factor(p: vec3, freq: f32, seed: f32) -> (v: f32)
+    // 木目：X 横断の年輪（freq は1mあたりの輪数）をノイズで
+    // 歪ませた [0, 1]。木目は Z 方向に流れる
+compound checker_floor(cols: i32, rows: i32, tile: f32,
+                       thickness: f32, color_a: vec3,
+                       color_b: vec3, roughness: f32,
+                       seed: f32, mottle: f32)
+    -> (parts: instances, tiles: f32)
+    // 市松タイル床。原点中心、上面 y = 0。色は偶奇＋fbm むら
+    // （mottle 0 で平坦な2色）。path は tiles/tile<n>
+compound plank_floor(planks: i32, strips: i32, segments: i32,
+                     width: f32, length: f32, thickness: f32,
+                     color_dark: vec3, color_light: vec3,
+                     roughness: f32, seed: f32)
+    -> (parts: instances, pieces: f32)
+    // 木の板張り床。板は幅方向 strips × 長さ方向 segments に
+    // 分割して木目を標本化。板ごとのハッシュ色むら付き。
+    // 原点中心、上面 y = 0。path は planks/plank<n>
+compound panel_wall(cols: i32, rows: i32, width: f32,
+                    height: f32, thickness: f32,
+                    color_bottom: vec3, color_top: vec3,
+                    roughness: f32, seed: f32, mottle: f32)
+    -> (parts: instances, panels: f32)
+    // グラデーション＋むらのパネル壁。XY 平面、底辺 y = 0、
+    // x 中心、前面 +Z。path は panels/panel<n>
 
 ## 最小の実例
 

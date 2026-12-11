@@ -1,0 +1,133 @@
+// Procedural (position-based) materials (v0.62).
+//
+// Color as a function of position, evaluated at generation
+// time: each surface is generated as many elements in a
+// collect, and each element's material color is an expression
+// of its center (lib/procedural.scene). Variation comes from
+// the deterministic hash01 / noise_f32 builtins -- no
+// randomness, so this scene renders identically every run.
+//
+// Three patterns on instances, one on geometry:
+//   left   checker tile floor (parity + fbm mottle)
+//   right  wood plank floor (grain rings warped by noise,
+//          per-plank hash tint, subdivided along the grain)
+//   back   panel wall (vertical gradient + fbm mottle)
+//   front  lathed vase whose bands are colored by height
+//          gradient + noise, merged as one geometry -- the
+//          geometry-side form of the same idiom (collect over
+//          bands, geometry_color per band).
+// Element size is the texel size: counts below are the cost
+// of the pattern resolution, asserted like any other count.
+
+import "../lib/procedural.scene";
+import "../lib/geometry.scene";
+
+scene {
+  note "checker_side" "left floor is checker tile, right is wood plank";
+  note "vase" "band colors are a height gradient plus noise";
+
+  // Checker floor, 8 x 6 tiles of 0.5 m (4 x 3 m), top y = 0.
+  let checker = checker_floor(8, 6, 0.5, 0.08,
+    vec3(0.62, 0.58, 0.50), vec3(0.10, 0.11, 0.13),
+    0.35, 7.0, 0.35);
+  let checker_g = instances_prefix(
+    mat4_translation(vec3(-2.05, 0.0, 0.0)) * checker.parts,
+    "floor/checker");
+
+  // Wood plank floor: 8 planks, each 6 strips across x 16
+  // segments along, over 4 x 3 m (768 pieces -- the grain
+  // resolution is the piece count).
+  let planks = plank_floor(8, 6, 16, 4.0, 3.0, 0.08,
+    vec3(0.16, 0.09, 0.045), vec3(0.42, 0.27, 0.14),
+    0.55, 3.0);
+  let planks_g = instances_prefix(
+    mat4_translation(vec3(2.05, 0.0, 0.0)) * planks.parts,
+    "floor/planks");
+
+  // Gradient panel wall behind both floors.
+  let wall = panel_wall(14, 6, 8.4, 2.7, 0.1,
+    vec3(0.08, 0.16, 0.20), vec3(0.55, 0.48, 0.34),
+    0.85, 11.0, 0.4);
+  let wall_g = instances_prefix(
+    mat4_translation(vec3(0.0, 0.0, -1.55)) * wall.parts,
+    "wall");
+
+  let parts = checker_g + planks_g + wall_g;
+
+  // Counts are the pattern resolution, and every element
+  // carries an explicit material (no shape-name colors).
+  assert "checker tiles" checker.tiles == 48.0;
+  assert "plank pieces" planks.pieces == 768.0;
+  assert "wall panels" wall.panels == 84.0;
+  assert "total parts" instances_count(parts) == 900.0;
+  assert "material coverage"
+    instances_unmaterialed_count(parts) == 0.0;
+  assert "checker group"
+    instances_count_path(parts, "floor/checker") == 48.0;
+  assert "one plank pieces"
+    instances_count_path(parts, "floor/planks/planks/plank3")
+      == 96.0;
+
+  // Pattern primitives behave as specified: checker parity at
+  // tile centers, hash constant within a cell and seed-varying,
+  // noise equals hash at lattice points and stays in [0, 1].
+  assert "checker parity even"
+    checker_factor(vec3(0.25, 0.0, 0.25), 0.5).v == 0.0;
+  assert "checker parity odd"
+    checker_factor(vec3(0.75, 0.0, 0.25), 0.5).v == 1.0;
+  assert "checker parity negative"
+    checker_factor(vec3(-0.25, 0.0, 0.25), 0.5).v == 1.0;
+  assert "hash cell constant"
+    hash01(vec3(0.2, 0.7, 0.0), 1.0)
+      == hash01(vec3(0.9, 0.1, 0.5), 1.0);
+  assert "hash seed varies"
+    hash01(vec3(0.2, 0.7, 0.0), 1.0)
+      != hash01(vec3(0.2, 0.7, 0.0), 2.0);
+  assert "noise at lattice is hash"
+    noise_f32(vec3(2.0, -1.0, 3.0), 5.0)
+      == hash01(vec3(2.0, -1.0, 3.0), 5.0);
+  assert "noise in range"
+    noise_f32(vec3(-1.3, 2.7, 0.4), 3.0) >= 0.0
+      && noise_f32(vec3(-1.3, 2.7, 0.4), 3.0) <= 1.0;
+  assert "fbm in range"
+    fbm_f32(vec3(1.1, 0.2, -0.6), 4.0).v >= 0.0
+      && fbm_f32(vec3(1.1, 0.2, -0.6), 4.0).v <= 1.0;
+  assert "wood factor in range"
+    wood_factor(vec3(0.3, 0.0, 1.2), 6.0, 3.0).v >= 0.0
+      && wood_factor(vec3(0.3, 0.0, 1.2), 6.0, 3.0).v <= 1.0;
+
+  // Vase: lathe bands colored by height gradient + noise,
+  // merged into one geometry (face materials per band).
+  let bands = 28.0;
+  let vase_wall = collect i in range(bands) {
+    let t0 = i / bands;
+    let t1 = (i + 1.0) / bands;
+    let tm = (t0 + t1) * 0.5;
+    let band = geometry_lathe_band(
+      vase_radius(t0, 0.20, 0.34, 0.15).r,
+      vase_radius(t1, 0.20, 0.34, 0.15).r,
+      1.05 * t0, 1.05 * t1, 48.0);
+    let base = color_lerp(vec3(0.05, 0.14, 0.24),
+                          vec3(0.55, 0.30, 0.12), tm).color;
+    let shade = 0.8 + 0.4 * fbm_f32(
+      vec3(0.0, tm * 3.0, 0.0), 9.0).v;
+    geometry_material(band, base * shade, 1.0, 0.25)
+  };
+  let vase_bottom = geometry_material(
+    mat4_rotation_x(pi) * geometry_disc(0.20, 48.0),
+    vec3(0.05, 0.14, 0.24), 1.0, 0.25);
+  let vase_top = geometry_material(
+    mat4_translation(vec3(0.0, 1.05, 0.0))
+      * geometry_disc(0.15, 48.0),
+    vec3(0.55, 0.30, 0.12), 1.0, 0.25);
+  let vase = geometry_weld(vase_wall + vase_bottom + vase_top,
+                           0.0001);
+  assert "vase closed" geometry_closed(vase);
+  assert "vase material coverage"
+    geometry_unmaterialed_face_count(vase) == 0.0;
+  assert "vase faces"
+    geometry_face_count(vase) == 2.0 * 48.0 * 29.0;
+
+  instance parts;
+  geometry "vase" mat4_translation(vec3(0.0, 0.0, 0.55)) * vase;
+}

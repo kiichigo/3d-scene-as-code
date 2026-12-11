@@ -176,6 +176,8 @@ class Codegen:
             "declare i32 @rt_i32_div(i32, i32)",
             "declare i32 @rt_i32_rem(i32, i32)",
             "declare i32 @rt_f32_to_i32(float)",
+            "declare float @rt_hash01(float, float, float, float)",
+            "declare float @rt_noise_f32(float, float, float, float)",
             "declare i32 @llvm.abs.i32(i32, i1)",
             "declare void @rt_output_bool(i32)",
             "declare void @rt_output_vec3(float, float, float)",
@@ -1691,6 +1693,14 @@ class Codegen:
             t = fb.fresh(name)
             fb.emit(f"{t} = call float @{name}f(float {args[0]}, "
                     f"float {args[1]})")
+            return t
+        if name in ("hash01", "noise_f32"):
+            comps = [self.extract_n(fb, args[0], i, 3)
+                     for i in range(3)]
+            t = fb.fresh(name)
+            fb.emit(f"{t} = call float @rt_{name}"
+                    f"(float {comps[0]}, float {comps[1]}, "
+                    f"float {comps[2]}, float {args[1]})")
             return t
         if name in ("frame_identity", "frame_translation",
                     "frame_rotation_x", "frame_rotation_y",

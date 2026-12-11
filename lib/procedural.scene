@@ -1,0 +1,197 @@
+// Library: procedural (position-based) materials (v0.62).
+//
+// Until now a material was one flat color per element / face.
+// A procedural material is color as a function of position,
+// evaluated at generation time: the author generates the surface
+// as many elements (tiles, plank segments, wall panels, lathe
+// bands) in a collect, and each element's color is an ordinary
+// expression of its center position. There are no function
+// values in the language, so an existing part set cannot be
+// recolored by an author-supplied position function after the
+// fact; generation-time evaluation is the idiom, the same way
+// shape is generated rather than edited. The variation source
+// is the deterministic hash01 / noise_f32 builtins (v0.62):
+// no randomness, no state, same parameters -> same colors.
+//
+// The compounds here are the reusable patterns (checker, wood
+// grain, gradient + mottle) and three generated surfaces built
+// from them. Resolution is explicit: the element size is the
+// texel size. Finer pattern detail means more, smaller elements
+// (asserted counts make the cost visible), which is also the
+// seam for later work -- the same position -> color expression
+// is what a GLSL/WGSL shader or a baked texture would evaluate
+// per fragment / texel instead of per element (DESIGN v0.62).
+
+// Linear color interpolation; t is not clamped (material
+// clamping to [0, 1] happens in the material setters).
+compound color_lerp(a: vec3, b: vec3, t: f32) -> (color: vec3) {
+  return a * (1.0 - t) + b * t;
+}
+
+// Fractal value noise: 4 octaves of noise_f32, amplitude
+// halving, frequency doubling, normalized to [0, 1]. The author
+// scales p to set the base feature size. Fixed octave count --
+// a mode/parameter would hide cost; write a different sum if a
+// different spectrum is wanted.
+compound fbm_f32(p: vec3, seed: f32) -> (v: f32) {
+  let n = noise_f32(p, seed)
+    + 0.5 * noise_f32(p * 2.0, seed + 1.0)
+    + 0.25 * noise_f32(p * 4.0, seed + 2.0)
+    + 0.125 * noise_f32(p * 8.0, seed + 3.0);
+  return n / 1.875;
+}
+
+// Checkerboard factor in the XZ plane: 0 or 1 by the parity of
+// the cell (of side `cell`) containing p. Floor-based, so
+// negative coordinates checker consistently. Evaluate at tile
+// centers: with centers on (i + 0.5) * cell the factor is the
+// parity of i + j exactly.
+compound checker_factor(p: vec3, cell: f32) -> (v: f32) {
+  require "cell > 0" cell > 0.0;
+  let ix = floor(p.x / cell);
+  let iz = floor(p.z / cell);
+  let m = mod(ix + iz, 2.0);
+  return if m == 0.0 { 0.0 } else { 1.0 };
+}
+
+// Wood-grain factor in [0, 1]: rings across X (grain runs
+// along Z), ring coordinate warped by anisotropic fbm so the
+// lines wander instead of running ruler-straight. `freq` is
+// rings per metre across X. 1 at ring centers, 0 between;
+// lerp dark/light wood colors by it. Evaluate at piece centers
+// (plank_floor subdivides along Z so the wander is sampled).
+compound wood_factor(p: vec3, freq: f32, seed: f32) -> (v: f32) {
+  require "freq > 0" freq > 0.0;
+  let warp = fbm_f32(vec3(p.x * 1.5, p.y * 1.5, p.z * 0.35),
+                     seed).v;
+  let u = p.x * freq + (warp - 0.5) * 1.6;
+  let frac = u - floor(u);
+  return 1.0 - abs(2.0 * frac - 1.0);
+}
+
+// Checker tile floor: cols x rows square tiles, centered on
+// the origin, top surface at y = 0 (thickness below). Each
+// tile is one element (shape "tile", path tiles/tile<n>),
+// colored color_a / color_b by checker parity of its center,
+// shaded by fbm mottle: color scaled by
+// 1 - mottle / 2 + mottle * fbm(center * 3, seed), so
+// mottle = 0 is the flat two-color checker.
+compound checker_floor(cols: i32, rows: i32, tile: f32,
+                       thickness: f32, color_a: vec3,
+                       color_b: vec3, roughness: f32,
+                       seed: f32, mottle: f32)
+    -> (parts: instances, tiles: f32) {
+  require "cols >= 1" cols >= 1;
+  require "rows >= 1" rows >= 1;
+  require "tile > 0" tile > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  require "0 <= mottle <= 1" mottle >= 0.0 && mottle <= 1.0;
+  let parts = collect k in range(cols * rows) {
+    let i = k % cols;
+    let j = k / cols;
+    let cx = (f32(i) + 0.5 - f32(cols) * 0.5) * tile;
+    let cz = (f32(j) + 0.5 - f32(rows) * 0.5) * tile;
+    let center = vec3(cx, 0.0, cz);
+    let base = color_lerp(color_a, color_b,
+                          checker_factor(center, tile).v).color;
+    let shade = 1.0 - mottle * 0.5
+      + mottle * fbm_f32(center * 3.0, seed).v;
+    instances_prefix_numbered(
+      instances_one_material("tile",
+        mat4_translation(vec3(cx, -thickness * 0.5, cz))
+          * mat4_scale(vec3(tile - 0.012, thickness,
+                            tile - 0.012)),
+        base * shade, 1.0, roughness),
+      "tiles/tile", k + 1)
+  };
+  return (parts: parts, tiles: f32(cols * rows));
+}
+
+// Wood plank floor: `planks` planks across `width` (X), each
+// running `length` along Z. A plank is subdivided into
+// `strips` across its width and `segments` along its length,
+// because the grain varies across the width: sampling only at
+// plank centers would alias the rings away. Centered on the
+// origin, top at y = 0. Piece color lerps color_dark /
+// color_light by wood_factor at the piece center (grain
+// across each plank, freq set so ~3 rings cross a plank),
+// scaled by a per-plank hash tint (0.85..1.15) so planks read
+// as separate boards. Shape "plank", path planks/plank<n>
+// (pieces of one plank share the path).
+compound plank_floor(planks: i32, strips: i32, segments: i32,
+                     width: f32, length: f32, thickness: f32,
+                     color_dark: vec3, color_light: vec3,
+                     roughness: f32, seed: f32)
+    -> (parts: instances, pieces: f32) {
+  require "planks >= 1" planks >= 1;
+  require "strips >= 1" strips >= 1;
+  require "segments >= 1" segments >= 1;
+  require "width > 0" width > 0.0;
+  require "length > 0" length > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  let plank_w = width / f32(planks);
+  let strip_w = plank_w / f32(strips);
+  let seg_len = length / f32(segments);
+  let parts = collect k in range(planks * strips * segments) {
+    let i = k % planks;
+    let s = (k / planks) % strips;
+    let j = k / (planks * strips);
+    let cx = (f32(i) - f32(planks) * 0.5) * plank_w
+      + (f32(s) + 0.5) * strip_w;
+    let cz = (f32(j) + 0.5 - f32(segments) * 0.5) * seg_len;
+    let center = vec3(cx, 0.0, cz);
+    let grain = wood_factor(center, 3.0 / plank_w,
+                            seed + f32(i) * 17.0).v;
+    let tint = 0.85 + 0.3 * hash01(vec3(f32(i), 0.0, 0.0), seed);
+    let color = color_lerp(color_dark, color_light,
+                           grain).color * tint;
+    instances_prefix_numbered(
+      instances_one_material("plank",
+        mat4_translation(vec3(cx, -thickness * 0.5, cz))
+          * mat4_scale(vec3(strip_w, thickness,
+                            seg_len - 0.01)),
+        color, 1.0, roughness),
+      "planks/plank", i + 1)
+  };
+  return (parts: parts,
+          pieces: f32(planks * strips * segments));
+}
+
+// Gradient panel wall: cols x rows panels in the XY plane,
+// base at y = 0, centered on x = 0, front face toward +Z
+// (thickness extends to -Z). Panel color lerps color_bottom /
+// color_top by the panel center height, shaded by fbm mottle
+// like checker_floor. Shape "panel", path panels/panel<n>.
+compound panel_wall(cols: i32, rows: i32, width: f32,
+                    height: f32, thickness: f32,
+                    color_bottom: vec3, color_top: vec3,
+                    roughness: f32, seed: f32, mottle: f32)
+    -> (parts: instances, panels: f32) {
+  require "cols >= 1" cols >= 1;
+  require "rows >= 1" rows >= 1;
+  require "width > 0" width > 0.0;
+  require "height > 0" height > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  require "0 <= mottle <= 1" mottle >= 0.0 && mottle <= 1.0;
+  let panel_w = width / f32(cols);
+  let panel_h = height / f32(rows);
+  let parts = collect k in range(cols * rows) {
+    let i = k % cols;
+    let j = k / cols;
+    let cx = (f32(i) + 0.5 - f32(cols) * 0.5) * panel_w;
+    let cy = (f32(j) + 0.5) * panel_h;
+    let center = vec3(cx, cy, 0.0);
+    let base = color_lerp(color_bottom, color_top,
+                          cy / height).color;
+    let shade = 1.0 - mottle * 0.5
+      + mottle * fbm_f32(center * 2.5, seed).v;
+    instances_prefix_numbered(
+      instances_one_material("panel",
+        mat4_translation(vec3(cx, cy, -thickness * 0.5))
+          * mat4_scale(vec3(panel_w - 0.015, panel_h - 0.015,
+                            thickness)),
+        base * shade, 1.0, roughness),
+      "panels/panel", k + 1)
+  };
+  return (parts: parts, panels: f32(cols * rows));
+}

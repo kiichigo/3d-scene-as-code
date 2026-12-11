@@ -268,6 +268,29 @@ assert "third chair replaced, identity kept"
   場合、上書き側はライブラリのソースから数値を写すしかなく、
   ライブラリ側の変更で静かにずれる。
 
+**配置フレームと元パラメータの公開（慣習、v0.24）**：部品を
+配置するコンパウンドは、配置した部品ごとに、配置フレーム
+（部品の局所座標系を親座標系へ写す mat4）と、その部品を
+構築した主要パラメータを出力ポートとして公開する。差し替え側は
+`frame * compound(params...).parts` の形で、配置を再計算せずに
+パラメータだけ変えて作り直せる。実例は `lib/room.scene` の
+`room()`（`desk_frame` / `chair1_frame` / `chair2_frame` /
+`shelf_frame` と `shelf_w/d/h/rows` 等）と、それを使った
+`experiments/exp_c_room_edit.scene`。
+
+- 配置フレームは接続口フレーム（下記「接続座標系」）の一種で
+  ある。接続口が「次に何かを繋ぐための口」なのに対し、配置
+  フレームは「この部品がどこに置かれたか」の記録。どちらも
+  mat4 ポートで、原点は部品の局所原点（家具なら床中心）、
+  軸は部品の局所軸。`mat4_align` で別の場所へ移すこともできる。
+- フレーム／パラメータポートは**元の配置の記録**であり、上書き
+  後の現在の内容ではない。差し替え後に「今どうなっているか」を
+  検証するときは、最終 `parts` から
+  `instances_filter_path(parts, "shelf")` のように取り直すこと
+  （上記の旧ポート注意と同じ定型）。
+- 公開するパラメータは「作り直しに必要なもの」に限る。内部の
+  派生値（板厚など部品コンパウンド内部の定数）は公開しない。
+
 ### 干渉チェック（v0.17）
 
 2つの instances 集合の間で、部品ペア単位のAABB重なりを調べる。
@@ -825,13 +848,24 @@ compound crank_slider(angle: f32, center: vec3,
 // 本棚を配置し、家具集合をポートごとに分けて返す（干渉assert用）。
 // chair1_shift は1脚目を +Z へずらす量（負で机へ押し込む）。
 // 由来パス（v0.20）: chairs/chair1, chairs/chair2, desk, shelf、
-// 本は shelf/row/<段>/book。床・ラグ・壁は形状名のみ
+// 本は shelf/row/<段>/book。床・ラグ・壁は形状名のみ。
+// 配置フレームと元パラメータ（v0.24）: 家具ごとの *_frame（mat4）と
+// 構築パラメータを公開し、差し替え側がマジックナンバーなしで
+// 作り直せる。フレーム／パラメータは元の配置の記録であり、
+// 上書き後の現在値ではない（検証は最終 parts から取り直す）
 compound bookshelf(w: f32, d: f32, h: f32, rows: f32)
     -> (parts: instances)
 compound room(chair1_shift: f32)
     -> (parts: instances, floor: instances, walls: instances,
         desk_parts: instances, chair_parts: instances,
-        shelf_parts: instances)
+        shelf_parts: instances,
+        desk_frame: mat4, chair1_frame: mat4, chair2_frame: mat4,
+        shelf_frame: mat4,
+        desk_w: f32, desk_d: f32, desk_h: f32,
+        chair_seat_w: f32, chair_seat_d: f32, chair_seat_h: f32,
+        chair_back_h: f32,
+        shelf_w: f32, shelf_d: f32, shelf_h: f32,
+        shelf_rows: f32)
 ```
 
 ## 最小の実例

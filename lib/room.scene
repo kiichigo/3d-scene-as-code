@@ -15,6 +15,19 @@
 // (instances_without_path(parts, "chairs")) without enumerating
 // shape names. Floor/rug/walls are singletons identified by their
 // shape name alone. Books carry their row: shelf/row/<r>/book.
+//
+// Placement frames and source parameters (v0.24): provenance paths
+// say what to remove, but not how to rebuild it in place. So room()
+// also publishes, for each furniture item it places, the placement
+// frame (the mat4 that maps the item's local frame into the room)
+// and the parameters the item was built with. An override can then
+// rebuild e.g. the bookshelf with one parameter changed and put it
+// back with `shelf_frame * bookshelf(shelf_w, shelf_d, shelf_h,
+// shelf_rows + 1.0).parts` without copying magic numbers out of
+// this file. The frames/params are a record of the original
+// placement: after an override they describe what was replaced,
+// not the current contents of `parts` -- re-derive current sets
+// from the final parts with instances_filter_path.
 
 import "chair.scene";
 import "desk.scene";
@@ -60,10 +73,19 @@ compound bookshelf(w: f32, d: f32, h: f32, rows: f32)
 // desk is -Z, so a negative shift pushes it into the desk -- the
 // clash example uses that). Ports expose each set separately for
 // interference asserts; `parts` is everything merged for emission.
+// The *_frame / parameter ports (v0.24) record where each item was
+// placed and what it was built with, for in-place replacement.
 compound room(chair1_shift: f32)
     -> (parts: instances, floor: instances, walls: instances,
         desk_parts: instances, chair_parts: instances,
-        shelf_parts: instances) {
+        shelf_parts: instances,
+        desk_frame: mat4, chair1_frame: mat4, chair2_frame: mat4,
+        shelf_frame: mat4,
+        desk_w: f32, desk_d: f32, desk_h: f32,
+        chair_seat_w: f32, chair_seat_d: f32, chair_seat_h: f32,
+        chair_back_h: f32,
+        shelf_w: f32, shelf_d: f32, shelf_h: f32,
+        shelf_rows: f32) {
   let floor = instances_one("floor",
     mat4_translation(vec3(0.0, -0.05, 0.0))
       * mat4_scale(vec3(5.0, 0.1, 4.0)));
@@ -77,32 +99,49 @@ compound room(chair1_shift: f32)
       mat4_translation(vec3(-2.55, 1.5, 0.0))
         * mat4_scale(vec3(0.1, 3.0, 4.2)));
 
-  let desk_c = desk(1.4, 0.7, 0.72);
-  let desk_parts = instances_prefix(
-    mat4_translation(vec3(-0.9, 0.0, -1.55)) * desk_c.parts,
-    "desk");
+  let desk_w = 1.4;
+  let desk_d = 0.7;
+  let desk_h = 0.72;
+  let desk_frame = mat4_translation(vec3(-0.9, 0.0, -1.55));
+  let desk_c = desk(desk_w, desk_d, desk_h);
+  let desk_parts = instances_prefix(desk_frame * desk_c.parts,
+                                    "desk");
 
   // two chairs facing the desk (front +Z rotated to -Z)
-  let chair_c = chair(0.45, 0.45, 0.45, 0.45);
-  let chair1 = instances_prefix(
-    mat4_translation(vec3(-0.9, 0.0, -0.75 + chair1_shift))
-      * mat4_rotation_y(pi) * chair_c.parts,
-    "chairs/chair1");
-  let chair2 = instances_prefix(
-    mat4_translation(vec3(0.35, 0.0, -0.75))
-      * mat4_rotation_y(pi) * chair_c.parts,
-    "chairs/chair2");
+  let chair_seat_w = 0.45;
+  let chair_seat_d = 0.45;
+  let chair_seat_h = 0.45;
+  let chair_back_h = 0.45;
+  let chair_c = chair(chair_seat_w, chair_seat_d, chair_seat_h,
+                      chair_back_h);
+  let chair1_frame = mat4_translation(
+        vec3(-0.9, 0.0, -0.75 + chair1_shift))
+      * mat4_rotation_y(pi);
+  let chair1 = instances_prefix(chair1_frame * chair_c.parts,
+                                "chairs/chair1");
+  let chair2_frame = mat4_translation(vec3(0.35, 0.0, -0.75))
+      * mat4_rotation_y(pi);
+  let chair2 = instances_prefix(chair2_frame * chair_c.parts,
+                                "chairs/chair2");
   let chair_parts = chair1 + chair2;
 
   // bookshelf against the side wall, front facing +X
-  let shelf_c = bookshelf(1.2, 0.32, 1.8, 4.0);
-  let shelf_parts = instances_prefix(
-    mat4_translation(vec3(-2.3, 0.0, 0.6))
-      * mat4_rotation_y(pi * 0.5) * shelf_c.parts,
-    "shelf");
+  let shelf_w = 1.2;
+  let shelf_d = 0.32;
+  let shelf_h = 1.8;
+  let shelf_rows = 4.0;
+  let shelf_frame = mat4_translation(vec3(-2.3, 0.0, 0.6))
+      * mat4_rotation_y(pi * 0.5);
+  let shelf_c = bookshelf(shelf_w, shelf_d, shelf_h, shelf_rows);
+  let shelf_parts = instances_prefix(shelf_frame * shelf_c.parts,
+                                     "shelf");
 
   let parts = floor + rug + walls + desk_parts + chair_parts
     + shelf_parts;
   return (parts, floor + rug, walls, desk_parts, chair_parts,
-          shelf_parts);
+          shelf_parts,
+          desk_frame, chair1_frame, chair2_frame, shelf_frame,
+          desk_w, desk_d, desk_h,
+          chair_seat_w, chair_seat_d, chair_seat_h, chair_back_h,
+          shelf_w, shelf_d, shelf_h, shelf_rows);
 }

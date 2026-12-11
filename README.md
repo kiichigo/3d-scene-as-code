@@ -67,6 +67,11 @@ python3 tools/diff_scenes.py examples/override_base.scene \
 python3 tools/diff_scenes.py examples/room.scene \
   experiments/exp_c_room_edit.scene --by-name
 
+# 配置フレームと元パラメータの公開（v0.24）: room() が家具ごとの
+# 配置フレーム（*_frame）と構築パラメータをポート公開するので、
+# 差し替え側はマジックナンバーなしで同じ場所に作り直せる
+# （experiments/exp_c_room_edit.scene が実例）
+
 # クランク機構（v0.22）: スライダクランクを閉形式で解き、拘束を
 # 全フレームでassert検証。部品は由来パス付き
 python3 dcc.py run examples/crank.scene --frames 96 --dt 0.0416667

@@ -1,0 +1,44 @@
+// Placement frames + source parameters (v0.24): room() publishes
+// where each furniture item was placed and what it was built
+// with, so an override can rebuild an item in place without
+// copying magic numbers from lib/room.scene. Rebuilding the
+// bookshelf and chair1 from the published ports must reproduce
+// the original sets (same count, same bounds), and the frame
+// origins must match the layout.
+import "../../lib/room.scene";
+
+scene {
+  let r = room(0.0);
+
+  let shelf_rebuilt = instances_prefix(
+    r.shelf_frame
+      * bookshelf(r.shelf_w, r.shelf_d, r.shelf_h,
+                  r.shelf_rows).parts,
+    "shelf");
+  assert "rebuilt shelf count matches"
+    instances_count(shelf_rebuilt)
+      == instances_count(r.shelf_parts);
+  assert "rebuilt shelf bounds min matches"
+    length(instances_bounds_min(shelf_rebuilt)
+           - instances_bounds_min(r.shelf_parts)) < 0.0001;
+  assert "rebuilt shelf bounds max matches"
+    length(instances_bounds_max(shelf_rebuilt)
+           - instances_bounds_max(r.shelf_parts)) < 0.0001;
+
+  let chair1_rebuilt = instances_prefix(
+    r.chair1_frame
+      * chair(r.chair_seat_w, r.chair_seat_d, r.chair_seat_h,
+              r.chair_back_h).parts,
+    "chairs/chair1");
+  assert "rebuilt chair1 bounds match"
+    length(instances_bounds_min(chair1_rebuilt)
+           - instances_bounds_min(
+               instances_filter_path(r.parts, "chairs/chair1")))
+      < 0.0001;
+
+  output r.shelf_rows;
+  output r.shelf_h;
+  output translation_of(r.shelf_frame);
+  output translation_of(r.chair1_frame);
+  output translation_of(r.desk_frame);
+}

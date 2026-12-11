@@ -8,13 +8,14 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.50、2026-12-11）
+## 現在地（v0.51、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン50件（v0.1〜v0.50）を積んだ時点の整理。
+マイルストーン51件（v0.1〜v0.51）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
-  `splats` / `geometry` / `field` / 配列（`f32[]` 等）。
+  `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
+  配列（`f32[]` 等）。
   組み込み131本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パスと
@@ -32,9 +33,9 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修）。記録は EXPERIMENTS.md。
-- 規模：言語テスト214ケース全合格＋ツール検証群
+- 規模：言語テスト220ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
-  キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,400行、
+  キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
 
 ## 実行方法
@@ -294,7 +295,10 @@ scene {
   `geometry`（インデックス付き三角形メッシュの不変値。生成操作を
   合成して作り、生の頂点列は書かない）、
   `field`（符号付き距離場の不変な式木。CSG・滑らかなブレンド・
-  繰り返しで形を書き、field_to_geometry でメッシュ抽出する）
+  繰り返しで形を書き、field_to_geometry でメッシュ抽出する）、
+  `shape`（形状名の値、v0.51。リテラルでのみ構築し、ポートで
+  受け渡し・`==` 比較だけができる。文字列型ではない。
+  形状ごとの塗り分けは lib/paint.scene の paint_shape）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   色・材質は `instances_one_material("glass", m, color, opacity,
   roughness)` / `instances_material(parts, ...)` /
@@ -403,7 +407,7 @@ scene {
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / room / wall / mechanism /
   pendulum / splats / double_pendulum / geometry / field / ik /
-  skinning / cloth / exp4_counter / exp4_table_set）。
+  skinning / cloth / paint / exp4_counter / exp4_table_set）。
   importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験1〜5の成果物（本棚と椅子への

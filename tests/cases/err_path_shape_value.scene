@@ -1,0 +1,4 @@
+scene {
+  let s = "leg";
+  let a = instances_filter_path(instances_empty(), s);
+}

@@ -8,6 +8,7 @@ Case format: tests/cases/<name>.scene plus <name>.json:
    "outputs":   [{"kind": "f32", "v": 1.5},
                  {"kind": "vec3", "v": [x, y, z]},
                  {"kind": "bool", "v": 1},
+                 {"kind": "shape", "v": "leg"},
                  {"kind": "mat4", "v": [16 floats]}]}
 or for compile-error cases:
   {"error_contains": "substring of the expected error message"}
@@ -167,9 +168,13 @@ def parse_output(text):
                 frames[-1]["instances"] += 1
         elif parts[0] == "output":
             kind = parts[1]
-            vals = [float(x) for x in parts[2:]]
-            outputs.append({"kind": kind,
-                            "v": vals[0] if kind in ("f32", "bool") else vals})
+            if kind == "shape":  # output shape <name> (v0.51)
+                outputs.append({"kind": kind, "v": parts[2]})
+            else:
+                vals = [float(x) for x in parts[2:]]
+                outputs.append({"kind": kind,
+                                "v": vals[0] if kind in ("f32", "bool")
+                                else vals})
         elif parts[0] == "assert":
             asserts.append(line)
         elif parts[0] == "require":
@@ -348,7 +353,10 @@ def check_case(name, src, expected, workdir):
         ev = exp["v"] if isinstance(exp["v"], list) else [exp["v"]]
         assert len(gv) == len(ev)
         for g, e in zip(gv, ev):
-            assert close(g, e), f"output {got['kind']} {g} != {e}"
+            if isinstance(e, str):  # shape output: exact name
+                assert g == e, f"output {got['kind']} {g} != {e}"
+            else:
+                assert close(g, e), f"output {got['kind']} {g} != {e}"
     return f"{len(instances)} instance(s), {len(splats)} splat(s), " \
            f"{len(geometries)} geometr(ies), " \
            f"{len(outputs)} output(s), {len(asserts)} assert(s)"

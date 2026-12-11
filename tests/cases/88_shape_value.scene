@@ -1,0 +1,29 @@
+// Shape names as values (v0.51): type 'shape'. A string literal
+// in expression position is a shape value -- let-bound, passed
+// through compound ports, selected by if, compared with == / !=,
+// and accepted by the shape-name builtins in place of the
+// literal. Not a string type: no operations, paths stay literal.
+compound pick(warm: bool) -> (name: shape) {
+  return if warm { "seat" } else { "back_slat" };
+}
+compound count_kind(parts: instances, name: shape) -> (n: f32) {
+  return instances_count_shape(parts, name);
+}
+scene {
+  let leg = "leg";
+  let parts = instances_one(leg, mat4_identity())
+    + instances_one("leg", mat4_translation(vec3(1.0, 0.0, 0.0)))
+    + instances_one_material(pick(true).name,
+                             mat4_translation(vec3(0.0, 1.0, 0.0)),
+                             vec3(0.5, 0.25, 0.125), 1.0, 0.5);
+  output count_kind(parts, leg).n;                  // 2
+  output instances_count(instances_filter(parts, leg));   // 2
+  output instances_count(instances_without(parts, leg));  // 1
+  let renamed = instances_rename(parts, leg, "foot");
+  output instances_count_shape(renamed, "foot");    // 2
+  output instances_count_shape(renamed, leg);       // 0
+  assert "shape equality" leg == "leg" && leg != pick(true).name;
+  assert "if-selected shape" pick(false).name == "back_slat";
+  output pick(false).name;
+  instance renamed;
+}

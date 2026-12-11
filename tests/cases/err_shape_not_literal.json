@@ -1,1 +1,1 @@
-{"error_contains": "shape name string literal"}
+{"error_contains": "expects a shape name (a string literal or a shape value)"}

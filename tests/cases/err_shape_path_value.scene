@@ -1,0 +1,3 @@
+scene {
+  let s = "room/chair1";
+}

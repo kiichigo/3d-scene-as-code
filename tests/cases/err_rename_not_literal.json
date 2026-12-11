@@ -1,1 +1,1 @@
-{"error_contains": "instances_rename expects a shape name string literal"}
+{"error_contains": "instances_rename expects a shape name (a string literal or a shape value)"}

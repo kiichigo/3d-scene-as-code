@@ -7,7 +7,10 @@ Grammar (v0.6):
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
   type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
-              | 'splats' | 'geometry' | 'field'
+              | 'splats' | 'geometry' | 'field' | 'shape'
+                -- shape (v0.51): a shape name as a value; built only
+                   from a string literal, passed through ports,
+                   compared with == / !=; no string operations
               | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'
                 -- array of scalars/vectors/matrices (v0.27, i32
                    element v0.34); element types are numeric only
@@ -65,7 +68,8 @@ Grammar (v0.6):
               | '[' (expr (',' expr)* ','?)? ']'
                 -- array literal (v0.27); [] is a checker error (no
                    element type to infer -- use array_empty_f32())
-              | STRING   (only as shape name in instances_one("leg", m))
+              | STRING   (a shape literal: type 'shape', v0.51;
+                          e.g. instances_one("leg", m), let s = "leg")
   postfix    := primary ('.' IDENT | '[' expr ']')*
                 -- field/port access and array indexing a[i]
   block_body := ('let' ... ';')* expr
@@ -74,7 +78,7 @@ from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
 TYPES = {"f32", "i32", "bool", "vec3", "mat4", "instances", "splats",
-         "geometry", "field"}
+         "geometry", "field", "shape"}
 ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4"}
 
 
@@ -174,8 +178,8 @@ class Parser:
             if tt.kind != "ident" or tt.text not in TYPES:
                 self.error(
                     f"expected a type (f32, i32, bool, vec3, mat4, instances, "
-                    "splats, geometry, field, or f32[] / i32[] / vec3[] / "
-                    "mat4[]), "
+                    "splats, geometry, field, shape, or f32[] / i32[] / "
+                    "vec3[] / mat4[]), "
                     f"got '{tt.text}'", tt)
             ty = tt.text
             if self.peek().kind == "sym" and self.peek().text == "[":

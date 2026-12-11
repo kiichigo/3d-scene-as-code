@@ -1,0 +1,43 @@
+// Shape names as values (v0.51): type 'shape'.
+//
+// Motivation (experiment 5, cafe renovation): giving every shape
+// kind an explicit material meant writing the without+filter
+// idiom once per shape -- six compounds, ~185 lines -- because a
+// shape name could not be a compound parameter. Now a string
+// literal in expression position is a shape value: it can be
+// let-bound, passed through ports, selected by if, and compared
+// with == / !=, and the shape-name builtins (instances_one /
+// instances_one_material / instances_filter / instances_without /
+// instances_rename / instances_count_shape) accept it wherever
+// they accepted the literal. It is not a string type: literals
+// are the only way to build one and there are no string
+// operations; provenance paths stay literal-only.
+//
+// The paint-by-shape helper is lib/paint.scene (paint_shape /
+// tint_shape). Below, a chair is painted kind by kind through
+// it, one shape is renamed through a value, and a shape is
+// picked by if -- each a one-liner now.
+import "../lib/chair.scene";
+import "../lib/paint.scene";
+
+compound accent_name(warm: bool) -> (name: shape) {
+  return if warm { "seat" } else { "back_slat" };
+}
+
+scene {
+  let chair_parts = chair(0.45, 0.45, 0.45, 0.45).parts;
+  let walnut = vec3(0.23, 0.13, 0.07);
+  let painted = paint_shape(chair_parts, "leg", walnut, 1.0, 0.35).parts;
+  let painted2 = paint_shape(painted, "seat", walnut, 1.0, 0.35).parts;
+  let painted3 = tint_shape(painted2, accent_name(false).name,
+                            vec3(0.07, 0.35, 0.10)).parts;
+  let renamed = instances_rename(painted3, "stretcher", "rail");
+  let rail = "rail";
+  assert "rails renamed" instances_count_shape(renamed, rail) == 3.0;
+  assert "shape equality" rail == "rail" && rail != "leg";
+  assert "accent picked" accent_name(true).name == "seat";
+  assert "all painted or renamed"
+    instances_unmaterialed_count(renamed) == 5.0;
+  output rail;
+  instance renamed;
+}

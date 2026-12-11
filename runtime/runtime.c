@@ -426,6 +426,19 @@ void rt_output_mat4(const float *m) {
     printf("\n");
 }
 
+/* Shape values (v0.51): a shape name passed as a value. The
+ * pointer is an interned name string (a string global), so it
+ * outlives arena generations and frame resets. Equality is
+ * strcmp, not pointer identity, so it does not depend on the
+ * interning invariant. */
+void rt_output_shape(const char *name) {
+    printf("output shape %s\n", name);
+}
+
+int rt_shape_equal(const char *a, const char *b) {
+    return strcmp(a, b) == 0;
+}
+
 /* Labeled asserts print the label instead of the line number: the label
  * is stable under edits (no diff noise) and searchable in the source. */
 static void print_assert_head(int ok, int line, const char *label) {

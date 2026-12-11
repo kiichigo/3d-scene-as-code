@@ -1,8 +1,21 @@
 """Type checker. Annotates every expression node with .ty.
 
 Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
-| 'splats' | 'geometry' | 'field' | ('struct', compound_name)
-| ('array', elem) with elem in 'f32' | 'i32' | 'vec3' | 'mat4'.
+| 'splats' | 'geometry' | 'field' | 'shape'
+| ('struct', compound_name) | ('array', elem) with elem in
+'f32' | 'i32' | 'vec3' | 'mat4'.
+'shape' (v0.51) is a shape name as a value: a string literal in
+expression position, validated as one name segment, that can be
+bound with let, passed through compound ports, selected by if,
+compared with == / !=, and given to the shape-name builtins
+(instances_one / filter / without / rename / count_shape) in
+place of the literal. It is deliberately not a string type:
+literals are the only way to build one, there are no string
+operations, and provenance paths / note keys / assert labels
+stay literal-only compile-time symbols. This exists so a
+paint-by-shape helper can take the shape as a parameter instead
+of the without+filter idiom being rewritten per shape
+(experiment 5: ~185 lines for six compounds).
 'i32' (v0.34) is the integer type for counts, step numbers and
 indices -- the values that used to be f32 with round() bridging.
 Integer-form literals (`4`) are contextually typed: i32 where an
@@ -328,8 +341,9 @@ BUILTINS = {
     #   splat per surface-crossing grid cell (v0.30)
 }
 
-# These take a shape name or provenance path, which must be a string
-# literal (a compile-time symbol), so they are not in BUILTINS above:
+# These take a shape name (a string literal or, since v0.51, a
+# shape value) or a provenance path (string literal only), so
+# they are not in BUILTINS above:
 #   instances_one("shape", mat4)          -> instances
 #   instances_one_material("shape", mat4, color, opacity, roughness)
 #                                         -> instances (v0.37)
@@ -834,15 +848,28 @@ class Checker:
         if isinstance(expr, A.Bool):
             return "bool"
         if isinstance(expr, A.Str):
-            raise CompileError(
-                "string literal is only allowed as the shape name or "
-                "provenance path in instances_one / instances_filter / "
-                "instances_without / instances_rename / "
-                "instances_count_shape / instances_prefix / "
-                "instances_filter_path / instances_without_path / "
-                "instances_count_path, or as an assert label or "
-                "note key/target/text",
-                expr.line, expr.col)
+            # A string literal in expression position is a shape
+            # literal (v0.51): type 'shape', validated as one name
+            # segment. Paths (with '/') are not values; they stay
+            # literal-only in the path builtins / note targets.
+            if not SHAPE_NAME_RE.match(expr.value):
+                hint = ("; provenance paths are not values -- write "
+                        "the path literal directly in "
+                        "instances_filter_path / instances_prefix / "
+                        "note, and pass shape names (one segment) "
+                        "as shape values"
+                        if "/" in expr.value else
+                        "; there is no string type -- a string "
+                        "literal in an expression is a shape name "
+                        "(assert labels and note key/target/text "
+                        "are statement literals, not values)")
+                raise CompileError(
+                    f"invalid shape name {expr.value!r}: use "
+                    "letters, digits, '_', '.', '-' (no spaces, "
+                    "no '/'; the name appears in machine-readable "
+                    f"output){hint}",
+                    expr.line, expr.col)
+            return "shape"
         if isinstance(expr, A.Var):
             if expr.name in CONSTANTS and expr.name not in env:
                 return CONSTANTS[expr.name]
@@ -936,7 +963,11 @@ class Checker:
                 f"collect body must produce an instances, splats, "
                 f"geometry or field value (merged), or an f32, i32, "
                 f"vec3 or mat4 value (collected into an array), got "
-                f"{type_name(body_ty)}",
+                f"{type_name(body_ty)}"
+                + (" (shape values are passed and compared, not "
+                   "collected; there is no shape[] yet -- select "
+                   "with if inside the body instead)"
+                   if body_ty == "shape" else ""),
                 expr.body.line, expr.body.col)
         if isinstance(expr, A.Fold):
             return self._check_fold(expr, env)
@@ -1017,7 +1048,9 @@ class Checker:
         from the initial state's, e.g. a growing scan), and structs
         of those. instances/splats/geometry/field are runtime values
         with identity (shape names, paths, tree structure) and
-        cannot. The same predicate decides which folds get per-step
+        cannot; neither can shape (v0.51 -- a name, not bytes; a
+        fold that switches shape names per step runs uncached).
+        The same predicate decides which folds get per-step
         arena generation resets in codegen."""
         if ty in ("f32", "i32", "bool", "vec3", "mat4"):
             return True
@@ -1122,7 +1155,7 @@ class Checker:
                     f"of numbers (f32/i32/bool/vec3/mat4, f32[]/i32[]/"
                     f"vec3[]/mat4[], or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
-                    f"instances/splats/geometry/field cannot "
+                    f"instances/splats/geometry/field/shape cannot "
                     f"be checkpoint-cached",
                     expr.initial.line, expr.initial.col)
             captured = []
@@ -1141,32 +1174,33 @@ class Checker:
             expr.captured = [(name, env[name]) for name in captured]
         return initial_ty
 
-    def _check_shape_literal(self, func, arg):
-        """Shape names are compile-time symbols: string literal only."""
-        if not isinstance(arg, A.Str):
+    def _check_shape_arg(self, func, arg, env):
+        """A shape-name argument: a string literal or a shape value
+        (v0.51 -- a let-bound literal, a shape port, an if-selected
+        literal). The literal form is validated by the Str case in
+        _check_expr; anything else must have type 'shape'."""
+        ty = self._check_expr(arg, env)
+        if ty != "shape":
             raise CompileError(
-                f"{func} expects a shape name string literal, "
-                f"e.g. {func}(..., \"leg\"); shape names are "
-                "compile-time symbols, not values",
+                f"{func} expects a shape name (a string literal "
+                f"or a shape value), e.g. {func}(..., \"leg\") or "
+                f"a shape port, got {type_name(ty)}",
                 arg.line, arg.col)
-        if not SHAPE_NAME_RE.match(arg.value):
-            raise CompileError(
-                f"invalid shape name {arg.value!r}: use letters, "
-                "digits, '_', '.', '-' (no spaces; the name appears "
-                "in machine-readable output)",
-                arg.line, arg.col)
-        arg.ty = "shape"
 
     def _check_path_literal(self, func, arg):
-        """Provenance paths are compile-time symbols like shape
-        names: string literal only, segments joined by '/'."""
+        """Provenance paths are compile-time symbols: string
+        literal only, segments joined by '/'. Unlike shape names
+        (v0.51) they are not values -- a path identifies a place
+        in one scene's provenance tree, and the index form of
+        instances_prefix covers the computed case."""
         if not isinstance(arg, A.Str):
             raise CompileError(
                 f"{func} expects a provenance path string literal, "
                 f"e.g. {func}(..., \"room/chair1\"); paths are "
-                "compile-time symbols, not values (use the index "
-                "form instances_prefix(parts, \"chair\", i) to "
-                "number collect iterations)",
+                "compile-time symbols, not values (shape names "
+                "are values since v0.51, paths are not; use the "
+                "index form instances_prefix(parts, \"chair\", i) "
+                "to number collect iterations)",
                 arg.line, arg.col)
         if not PATH_NAME_RE.match(arg.value):
             raise CompileError(
@@ -1264,7 +1298,7 @@ class Checker:
                     f"({sig}), got {len(expr.args)}",
                     expr.line, expr.col)
             shape_arg, mat_arg = expr.args[0], expr.args[1]
-            self._check_shape_literal(expr.name, shape_arg)
+            self._check_shape_arg(expr.name, shape_arg, env)
             mat_ty = self._check_expr(mat_arg, env)
             if mat_ty != "mat4":
                 raise CompileError(
@@ -1303,8 +1337,8 @@ class Checker:
                     "instances_rename expects an instances value as "
                     f"its first argument, got {type_name(parts_ty)}{hint}",
                     parts_arg.line, parts_arg.col)
-            self._check_shape_literal(expr.name, from_arg)
-            self._check_shape_literal(expr.name, to_arg)
+            self._check_shape_arg(expr.name, from_arg, env)
+            self._check_shape_arg(expr.name, to_arg, env)
             return "instances"
         if expr.name == "instances_prefix":
             if len(expr.args) not in (2, 3):
@@ -1373,7 +1407,7 @@ class Checker:
                     f"{expr.name} expects an instances value as its "
                     f"first argument, got {type_name(parts_ty)}{hint}",
                     parts_arg.line, parts_arg.col)
-            self._check_shape_literal(expr.name, shape_arg)
+            self._check_shape_arg(expr.name, shape_arg, env)
             return "f32" if expr.name == "instances_count_shape" \
                 else "instances"
         if expr.name in self.compounds:
@@ -1446,7 +1480,7 @@ class Checker:
             if lt == rt == "bool":
                 result = "bool"
         elif op in ("==", "!="):
-            if lt == rt and lt in ("f32", "i32", "bool"):
+            if lt == rt and lt in ("f32", "i32", "bool", "shape"):
                 result = "bool"
         elif op in ("<", "<=", ">", ">="):
             if lt == rt and lt in ("f32", "i32"):

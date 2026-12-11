@@ -1,0 +1,29 @@
+// Library: paint one shape kind in a part set (v0.51).
+//
+// paint_shape(parts, name, color, opacity, roughness) -> (parts)
+// tint_shape(parts, name, color) -> (parts)
+//
+// The without+filter idiom for giving every element of one shape
+// kind an explicit material, as one compound now that shape
+// names are values (type 'shape'): the caller passes the name
+// instead of the idiom being rewritten per shape (experiment 5
+// wrote it out for six compounds, ~185 lines). Provenance paths
+// are preserved; painted elements move to the end of the set
+// (the merge order of the idiom, unchanged). A name that matches
+// nothing is a no-op, like instances_without / instances_filter.
+// tint_shape is the color-only form (opacity/roughness preserved
+// where a material exists, defaulted 1 / 0.6 where it does not,
+// mirroring instances_color).
+compound paint_shape(parts: instances, name: shape, color: vec3,
+                     opacity: f32, roughness: f32)
+    -> (parts: instances) {
+  return instances_without(parts, name)
+    + instances_material(instances_filter(parts, name),
+                         color, opacity, roughness);
+}
+
+compound tint_shape(parts: instances, name: shape, color: vec3)
+    -> (parts: instances) {
+  return instances_without(parts, name)
+    + instances_color(instances_filter(parts, name), color);
+}

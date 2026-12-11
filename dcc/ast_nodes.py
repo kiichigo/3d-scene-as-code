@@ -30,8 +30,16 @@ class Bool(Node):
 
 @dataclass
 class Str(Node):
-    # String literal. Only valid as the shape name in instances_one("leg", m);
-    # shape names are compile-time symbols, not runtime string values.
+    # String literal in expression position: a shape literal
+    # (v0.51), type 'shape'. The checker validates it as a shape
+    # name (one segment, no spaces, no '/'); the value is the
+    # interned name, passable through let bindings and compound
+    # ports and comparable with == / !=, but there are no string
+    # operations and no other way to build one. Statement-level
+    # strings (assert labels, note key/target/text, import paths,
+    # instance/geometry names) are parsed separately and are not
+    # Str nodes; provenance paths stay literal-only there and in
+    # the path builtins.
     value: str = ""
 
 
@@ -218,7 +226,8 @@ class For(Node):
 class Port:
     name: str
     ty: object  # 'f32'|'i32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|
-    # 'geometry'|'field'|('array', elem) with elem f32/i32/vec3/mat4
+    # 'geometry'|'field'|'shape'|('array', elem) with elem
+    # f32/i32/vec3/mat4
     line: int = 0
     col: int = 0
 

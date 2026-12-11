@@ -1,0 +1,22 @@
+// Paint-by-shape helper (v0.51, lib/paint.scene): the
+// without+filter idiom as one compound taking the shape name as
+// a parameter. Painted elements move to the end (idiom merge
+// order); provenance paths are preserved; a missing name is a
+// no-op; tint_shape keeps opacity/roughness.
+import "../../lib/paint.scene";
+scene {
+  let parts = instances_prefix(
+    instances_one("leg", mat4_identity())
+      + instances_one("seat", mat4_translation(vec3(0.0, 1.0, 0.0)))
+      + instances_one("leg", mat4_translation(vec3(1.0, 0.0, 0.0))),
+    "room/chair1");
+  let painted = paint_shape(parts, "leg", vec3(0.5, 0.25, 0.125),
+                            1.0, 0.5).parts;
+  let tinted = tint_shape(painted, "leg", vec3(0.125, 0.25, 0.5)).parts;
+  let noop = paint_shape(tinted, "missing", vec3(1.0, 1.0, 1.0),
+                         1.0, 0.5).parts;
+  output instances_count(noop);                     // 3
+  output instances_unmaterialed_count(noop);        // 1 (seat)
+  output instances_count_path(noop, "room/chair1"); // 3 (paths kept)
+  instance noop;
+}

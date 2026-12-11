@@ -17,6 +17,12 @@ Representation:
   field     -> ptr to an immutable runtime SDF expression tree
                (primitives / CSG / blends / repeat / transform);
                evaluated point -> signed distance (v0.13)
+  shape     -> ptr to an interned name string (a string global);
+               built only from literals (v0.51), so the pointer
+               outlives every arena generation and frame reset.
+               Equality goes through rt_shape_equal (strcmp), not
+               pointer identity, so it stays correct if a future
+               construction path produces a non-interned name.
   f32[]/vec3[]/mat4[] -> ptr to an immutable runtime array of
                packed floats (1/3/16 per element); literals copy
                their elements in, indexing copies one element out,
@@ -51,6 +57,7 @@ IR_TYPE = {
     "splats": "ptr",
     "geometry": "ptr",
     "field": "ptr",
+    "shape": "ptr",
 }
 
 
@@ -163,6 +170,8 @@ class Codegen:
             "declare void @rt_output_bool(i32)",
             "declare void @rt_output_vec3(float, float, float)",
             "declare void @rt_output_mat4(ptr)",
+            "declare void @rt_output_shape(ptr)",
+            "declare i32 @rt_shape_equal(ptr, ptr)",
             "declare void @rt_assert(i32, i32, ptr)",
             "declare void @rt_require(i32, i32, i32, ptr, ptr)",
             "declare void @rt_require_cmp(i32, i32, i32, ptr, ptr, ptr, "
@@ -413,6 +422,8 @@ class Codegen:
                 elif ty == "mat4":
                     ptr = self.store_mat4(fb, v)
                     fb.emit(f"call void @rt_output_mat4(ptr {ptr})")
+                elif ty == "shape":
+                    fb.emit(f"call void @rt_output_shape(ptr {v})")
             elif isinstance(stmt, A.Assert):
                 self.gen_assert(fb, stmt, env)
             elif isinstance(stmt, A.Note):
@@ -604,6 +615,9 @@ class Codegen:
             return f32_const(expr.value)
         if isinstance(expr, A.Bool):
             return "true" if expr.value else "false"
+        if isinstance(expr, A.Str):
+            # shape literal (v0.51): the interned name itself
+            return self.string_global(expr.value)
         if isinstance(expr, A.Var):
             if expr.name not in env and expr.name in ("pi", "tau"):
                 import math
@@ -1185,6 +1199,16 @@ class Codegen:
             if lt == "bool":
                 return self.binop(
                     fb, "icmp eq" if op == "==" else "icmp ne", "i1", a, b)
+            if lt == "shape":
+                # strcmp, not pointer identity (see module docstring)
+                t = fb.fresh("shapeeq")
+                fb.emit(f"{t} = call i32 @rt_shape_equal(ptr {a}, "
+                        f"ptr {b})")
+                eq = fb.fresh("eq")
+                fb.emit(f"{eq} = trunc i32 {t} to i1")
+                if op == "==":
+                    return eq
+                return self.binop(fb, "xor", "i1", eq, "true")
             if lt == "i32":
                 return self.binop(
                     fb, "icmp eq" if op == "==" else "icmp ne", "i32", a, b)
@@ -1286,10 +1310,11 @@ class Codegen:
             fb.emit(f"{t} = call float @rt_array_len(ptr {arr})")
             return t
         if expr.name in ("instances_one", "instances_one_material"):
-            shape = expr.args[0].value
+            # shape argument: literal or shape value (v0.51);
+            # gen_expr yields the interned name pointer either way
+            gname = self.gen_expr(fb, expr.args[0], env)
             m = self.gen_expr(fb, expr.args[1], env)
             ptr = self.store_mat4(fb, m)
-            gname = self.string_global(shape)
             t = fb.fresh("inst")
             if expr.name == "instances_one":
                 fb.emit(f"{t} = call ptr @rt_instances_one(ptr {gname}, "
@@ -1307,8 +1332,8 @@ class Codegen:
             return t
         if expr.name == "instances_rename":
             parts = self.gen_expr(fb, expr.args[0], env)
-            from_name = self.string_global(expr.args[1].value)
-            to_name = self.string_global(expr.args[2].value)
+            from_name = self.gen_expr(fb, expr.args[1], env)
+            to_name = self.gen_expr(fb, expr.args[2], env)
             t = fb.fresh("renamed")
             fb.emit(f"{t} = call ptr @rt_instances_rename"
                     f"(ptr {parts}, ptr {from_name}, ptr {to_name})")
@@ -1346,7 +1371,7 @@ class Codegen:
         if expr.name in ("instances_filter", "instances_without",
                          "instances_count_shape"):
             parts = self.gen_expr(fb, expr.args[0], env)
-            gname = self.string_global(expr.args[1].value)
+            gname = self.gen_expr(fb, expr.args[1], env)
             if expr.name in ("instances_filter", "instances_without"):
                 t = fb.fresh("filtered")
                 fb.emit(f"{t} = call ptr @rt_{expr.name}"

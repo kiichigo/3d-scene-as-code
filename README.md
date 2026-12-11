@@ -8,15 +8,15 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.53、2026-12-11）
+## 現在地（v0.54、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン53件（v0.1〜v0.53）を積んだ時点の整理。
+マイルストーン54件（v0.1〜v0.54）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み131本（全一覧は SPEC.md）。
+  組み込み133本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パスと
   部分差し替え、構造的差分、干渉チェック、接続座標系、
@@ -36,7 +36,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修）。記録は EXPERIMENTS.md。
-- 規模：言語テスト225ケース全合格＋ツール検証群
+- 規模：言語テスト228ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -263,11 +263,13 @@ python3 tools/render.py examples/tentacle.scene --time 1.5 --distance 5.4
 python3 dcc.py run examples/int.scene --summary
 python3 tools/render.py examples/int.scene
 
-# 布シミュレーション（v0.44〜v0.46）: 質点＋距離拘束をfoldで解く。
-# 摩擦で球上に留まるドレープと、曲げ剛性の比較
+# 布シミュレーション（v0.44〜v0.46、自己衝突 v0.54）:
+# 質点＋距離拘束をfoldで解く。摩擦で球上に留まるドレープ、
+# 曲げ剛性の比較、折り畳みの自己衝突（thickness）
 python3 dcc.py run examples/cloth.scene --frames 121 --dt 0.025
 python3 tools/render.py examples/cloth.scene --time 3
 python3 tools/render.py examples/cloth_bend.scene --time 3
+python3 tools/render.py examples/cloth_fold.scene --time 3
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。
@@ -330,7 +332,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全131本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全133本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
@@ -397,7 +399,10 @@ scene {
   ピン不動・伸び・貫入なし・静定を assert。checkpoint 60 で
   フレーム列も新しいステップだけ積分する v0.45）、
   `examples/cloth_bend.scene`（曲げ剛性 bend=0/1 のドレープ
-  比較 v0.46。硬い布は球に沿わず橋渡しして縁が高い）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
+  比較 v0.46。硬い布は球に沿わず橋渡しして縁が高い）、
+  `examples/cloth_fold.scene`（折り畳んだ布の自己衝突
+  v0.54。thickness=0 は層がすり抜けて一致し、0.02 は
+  二層スタックとして静定する比較）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
   `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、

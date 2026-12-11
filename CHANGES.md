@@ -1462,9 +1462,44 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   実UE/Unityエディタへの取り込みは未検証（特にCube＋
   CollisionAPIのみをUEが拾うかは未確認）。
 
+## 2026-12-11 v0.54 布の自己衝突
+
+- 組み込み2本追加（計133本）：
+  `vec3_array_separate(pos, cols, rows, min_dist) -> vec3[]`
+  （格子点列の自己衝突分離補正。位相的隣接
+  |dc|<=1 かつ |dr|<=1 を除くペアが min_dist より近いと
+  重なりの半分ずつを接触数平均で返す Jacobi 補正。
+  空間ハッシュ＋半ステンシル走査で近傍探索 ~O(N)、
+  ペア処理順固定で総和順序まで決定的。min_dist<=0 は
+  全ゼロ、長さ不一致は実行時エラー）と
+  `vec3_array_min_separation(pos, cols, rows, cap) -> f32`
+  （上限付き最小距離の診断）。
+- lib/cloth.scene：`cloth_at` / `cloth_step` に
+  `thickness` パラメータ（最小質点間距離、require >= 0）
+  と `cloth_at` に `min_self_dist` 診断ポートを追加。
+  各射影反復で分離補正を加える硬い拘束。thickness=0
+  では組み込みを呼ばず従来挙動と数値一致（既存 cloth
+  テスト期待値無変更で確認）。`cloth_initial_folded`
+  （二つ折り初期格子）も追加。呼び出し側は全件更新
+  （デフォルト値の無い言語）。
+- 実例 `examples/cloth_fold.scene`：折り畳んだシートを
+  床に落とす比較。thickness=0 は上層が下層をすり抜けて
+  床に一致（最小距離2.8e-7）、thickness=0.02 は二層
+  スタックとして静定（上層中心 y=0.0199、
+  min_self_dist=0.0200）。レンダラ＋GIF目視確認済み
+  （build/cloth_fold.gif、build/cloth_fold_render.png）。
+- 費用実測：同実例 t=3.0 キャッシュ無効・布2枚で
+  3.3s→4.2s（+27%、射影反復20回すべてでハッシュ再構築）。
+- 制限：連続衝突判定なし（1ステップで thickness 以上
+  動く層はすり抜けうる）、自己摩擦なし、質点間距離のみ
+  （面同士ではない）。
+- テスト3ケース追加（cloth_self_collision、
+  vec3_array_separate、err_vec3_array_separate）、
+  計228ケース。
+
 ## 現在の状態
 
-- テスト225ケース全合格＋プレビューZバッファの単体確認
+- テスト228ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証12件＋実USD（pxr）検証9件＋PLYエクスポート検証6件
   ＋glTFエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証

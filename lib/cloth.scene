@@ -1,4 +1,5 @@
-// Library: cloth simulation (v0.44, friction + bending v0.46).
+// Library: cloth simulation (v0.44, friction + bending v0.46,
+// self-collision v0.54).
 //
 // A grid of particles with distance constraints (structural +
 // shear, plus optional bending), integrated with Verlet and
@@ -45,9 +46,29 @@
 // disable). Particles are pushed out along the sphere normal /
 // +Y after every constraint iteration, so the final positions
 // satisfy the collision constraints up to f32 rounding
-// (measured min_sphere_gap ~ -6e-8 on contact). No
-// self-collision and no thickness (inflate sphere_r by the
-// cloth thickness if the surface chords must clear the ball).
+// (measured min_sphere_gap ~ -6e-8 on contact).
+//
+// Self-collision (v0.54): `thickness` is the minimum distance
+// kept between particles that are not topological neighbors
+// (the structural/shear ring |dc| <= 1, |dr| <= 1 is excluded;
+// its spacing belongs to the distance constraints). Each
+// projection iteration adds Jacobi separation corrections from
+// vec3_array_separate (spatial-hash near-pair search in the
+// runtime, half the overlap per point averaged over contact
+// count, computed from the iteration snapshot so it composes
+// with the other Jacobi groups order-independently). It is a
+// hard constraint like the sphere/floor projection, not scaled
+// by stiffness. thickness = 0 disables it and reproduces the
+// pre-v0.54 behaviour exactly. There is no continuous collision
+// detection: a layer moving more than `thickness` per step can
+// tunnel through another (at dt = 1/240 that takes ~5 m/s for
+// thickness 0.02), and there is no self-friction, so folded
+// layers still slide over each other freely. The mesh surface
+// itself has no thickness beyond this particle spacing
+// (inflate sphere_r by the cloth thickness if the surface
+// chords must clear the ball). cloth_at reports min_self_dist,
+// the smallest non-neighbor distance searched up to `thickness`
+// (== thickness when nothing is closer; 1e9 when disabled).
 //
 // Friction (v0.46): `friction` is a Coulomb coefficient mu.
 // After the projection solve, a particle in contact (within
@@ -137,14 +158,19 @@ compound cloth_collide(p: vec3, sphere_c: vec3, sphere_r: f32,
 // the position array at the start of the step: pinned particles
 // are reset to it exactly. Bending constraints (two apart) are
 // averaged as a separate group scaled by `bend`, so bend = 0
-// leaves the structural/shear average untouched.
+// leaves the structural/shear average untouched. Self-collision
+// corrections (thickness > 0) come from the same snapshot `cur`
+// and are added unscaled; thickness = 0 adds nothing, exactly.
 compound cloth_project(cur: vec3[], anchor: vec3[],
                        cols: i32, rows: i32,
                        rest_x: f32, rest_y: f32, stiffness: f32,
-                       bend: f32, pin_mode: i32,
+                       bend: f32, thickness: f32, pin_mode: i32,
                        sphere_c: vec3, sphere_r: f32, floor_y: f32)
     -> (pos: vec3[]) {
   let rest_d = sqrt(rest_x * rest_x + rest_y * rest_y);
+  let sep = if thickness > 0.0 {
+    vec3_array_separate(cur, cols, rows, thickness)
+  } else { array_empty_vec3() };
   let next = collect i in range(cols * rows) {
     let c = i % cols;
     let r = i / cols;
@@ -170,8 +196,11 @@ compound cloth_project(cur: vec3[], anchor: vec3[],
                             cols, rows);
     let bcorr = be.corr + bw.corr + bs.corr + bn.corr;
     let bcount = be.valid + bw.valid + bs.valid + bn.valid;
-    let moved = cur[i] + corr * (stiffness / max(count, 1.0))
+    let moved0 = cur[i] + corr * (stiffness / max(count, 1.0))
               + bcorr * (bend / max(bcount, 1.0));
+    let moved = if thickness > 0.0 {
+      moved0 + sep[i]
+    } else { moved0 };
     let hit = cloth_collide(moved, sphere_c, sphere_r, floor_y);
     let pin = cloth_pinned(i, cols, rows, pin_mode);
     if pin.pinned { anchor[i] } else { hit.p }
@@ -221,15 +250,16 @@ compound cloth_friction_prev(solved: vec3, before: vec3,
 // is the fraction of velocity removed per step (0 = none).
 // stiffness scales each projection pass (1 = full Jacobi
 // average; lower is softer / stretchier). friction is the
-// Coulomb coefficient mu (>= 0) and bend the bending-constraint
-// scale in [0, 1]; both 0 reproduce v0.44 exactly.
+// Coulomb coefficient mu (>= 0), bend the bending-constraint
+// scale in [0, 1], and thickness the self-collision minimum
+// particle distance (>= 0); all 0 reproduce v0.44 exactly.
 compound cloth_step(pos: vec3[], prev: vec3[],
                     cols: i32, rows: i32,
                     rest_x: f32, rest_y: f32,
                     dt: f32, gravity: f32, damping: f32,
                     iterations: i32, stiffness: f32, pin_mode: i32,
                     sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                    friction: f32, bend: f32)
+                    friction: f32, bend: f32, thickness: f32)
     -> (pos: vec3[], prev: vec3[]) {
   require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
   require "cloth state length matches grid"
@@ -239,6 +269,7 @@ compound cloth_step(pos: vec3[], prev: vec3[],
   require "cloth iterations at least 1" iterations >= 1;
   require "cloth friction non-negative" friction >= 0.0;
   require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
+  require "cloth thickness non-negative" thickness >= 0.0;
   let predicted = collect i in range(cols * rows) {
     let pin = cloth_pinned(i, cols, rows, pin_mode);
     if pin.pinned {
@@ -250,7 +281,8 @@ compound cloth_step(pos: vec3[], prev: vec3[],
   };
   let solved = fold k in range(iterations) from predicted as cur {
     cloth_project(cur, pos, cols, rows, rest_x, rest_y, stiffness,
-                  bend, pin_mode, sphere_c, sphere_r, floor_y).pos
+                  bend, thickness, pin_mode, sphere_c, sphere_r,
+                  floor_y).pos
   };
   let cap = friction * gravity * dt * dt;
   let next_prev = collect i in range(cols * rows) {
@@ -305,6 +337,36 @@ compound cloth_initial_xz(cols: i32, rows: i32,
   return pos;
 }
 
+// Initial grid folded in half along the middle column (cols
+// must be odd, so a crease column exists): columns right of the
+// crease mirror back over the left half, raised by `gap`, in
+// the XZ plane. center is the center of the folded footprint
+// (half the unfolded width) at the lower layer's height. The
+// crease column sits at the lower layer's height, so the two
+// segments next to it start slightly stretched when gap > 0.
+// For self-collision scenes: drop it on the floor and the
+// layers press together (examples/cloth_fold.scene).
+compound cloth_initial_folded(cols: i32, rows: i32,
+                              width: f32, depth: f32,
+                              center: vec3, gap: f32)
+    -> (pos: vec3[]) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  require "cloth folded cols odd" cols % 2 == 1;
+  let dx = width / f32(cols - 1);
+  let dz = depth / f32(rows - 1);
+  let half = (cols - 1) / 2;
+  let pos = collect i in range(cols * rows) {
+    let c = i % cols;
+    let r = i / cols;
+    let fc = if c <= half { c } else { cols - 1 - c };
+    let layer = if c <= half { 0.0 } else { gap };
+    vec3(center.x + (f32(fc) - f32(half) * 0.5) * dx,
+         center.y + layer,
+         center.z + (f32(r) - f32(rows - 1) * 0.5) * dz)
+  };
+  return pos;
+}
+
 // Diagnostics over a state: worst structural strain
 // |dist/rest - 1|, mean kinetic energy per particle (unit mass),
 // smallest signed gap to the collision sphere (negative would
@@ -350,7 +412,8 @@ compound cloth_diagnostics(pos: vec3[], prev: vec3[],
 // interpolation between steps, t < 0 is the initial state).
 // gravity 9.81, damping 0.01/step, 20 projection iterations at
 // stiffness 1 are fixed here so callers state only the scene;
-// friction (Coulomb mu) and bend ([0, 1]) are scene properties
+// friction (Coulomb mu), bend ([0, 1]) and thickness
+// (self-collision minimum distance, >= 0) are scene properties
 // and stay parameters. Use cloth_step directly for other
 // solver settings.
 // mesh is the grid surface with a matte material of the given
@@ -362,10 +425,12 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
                   sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                  friction: f32, bend: f32, color: vec3)
+                  friction: f32, bend: f32, thickness: f32,
+                  color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
-        min_sphere_gap: f32, min_y: f32, steps: i32) {
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32) {
   require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
   require "cloth size positive" width > 0.0 && height > 0.0;
   require "cloth initial length matches grid"
@@ -374,6 +439,7 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
     pin_mode >= 0 && pin_mode <= 2;
   require "cloth friction non-negative" friction >= 0.0;
   require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
+  require "cloth thickness non-negative" thickness >= 0.0;
   let dt = 0.004166667;
   let rest_x = width / f32(cols - 1);
   let rest_y = height / f32(rows - 1);
@@ -382,15 +448,24 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
       from cloth_state(initial, initial) as state checkpoint 60 {
     cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
                dt, 9.81, 0.01, 20, 1.0, pin_mode,
-               sphere_c, sphere_r, floor_y, friction, bend)
+               sphere_c, sphere_r, floor_y, friction, bend,
+               thickness)
   };
   let diag = cloth_diagnostics(s.pos, s.prev, cols, rows,
                                rest_x, rest_y, dt,
                                sphere_c, sphere_r);
+  // smallest non-neighbor distance, searched only up to
+  // thickness (== thickness when nothing is closer); the 1e9
+  // sentinel when self-collision is disabled, like
+  // min_sphere_gap with no sphere
+  let min_self = if thickness > 0.0 {
+    vec3_array_min_separation(s.pos, cols, rows, thickness)
+  } else { 1000000000.0 };
   let mesh = geometry_material(geometry_grid(s.pos, cols, rows),
                                color, 1.0, 0.95);
   return (mesh: mesh, pos: s.pos, prev: s.prev,
           max_strain: diag.max_strain, kinetic: diag.kinetic,
           min_sphere_gap: diag.min_sphere_gap, min_y: diag.min_y,
+          min_self_dist: min_self,
           steps: steps);
 }

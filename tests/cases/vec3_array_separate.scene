@@ -1,0 +1,59 @@
+// Grid self-collision builtins (v0.54): vec3_array_separate
+// returns Jacobi corrections for non-neighbor pairs closer
+// than min_dist; vec3_array_min_separation is the capped
+// diagnostic. Topological neighbors (|dc| <= 1, |dr| <= 1)
+// are excluded from both.
+scene {
+  let cols = i32(4.0);
+  let rows = i32(3.0);
+  // 4x3 grid, spacing 1 in XZ, except particle 11 (col 3,
+  // row 2) moved next to particle 0: distance 0.1, and they
+  // are not topological neighbors
+  let pos = collect i in range(12) {
+    let c = i % cols;
+    let r = i / cols;
+    if i == 11 {
+      vec3(0.1, 0.0, 0.0)
+    } else {
+      vec3(f32(c), 0.0, f32(r))
+    }
+  };
+  let sep = vec3_array_separate(pos, cols, rows, 0.3);
+  // half the overlap (0.3 - 0.1) / 2 = 0.1 along the pair axis
+  assert "correction pushes pair apart"
+    abs(sep[0].x + 0.1) < 0.000001
+      && abs(sep[11].x - 0.1) < 0.000001
+      && sep[0].y == 0.0 && sep[11].z == 0.0;
+  assert "uninvolved particle untouched"
+    sep[5].x == 0.0 && sep[5].y == 0.0 && sep[5].z == 0.0;
+  // min_dist = 0 disables: all-zero corrections
+  let off = vec3_array_separate(pos, cols, rows, 0.0);
+  assert "zero min_dist gives zero corrections"
+    off[0].x == 0.0 && off[11].x == 0.0;
+  // capped minimum: exact below cap, cap itself above it
+  assert "min separation below cap"
+    abs(vec3_array_min_separation(pos, cols, rows, 0.3)
+        - 0.1) < 0.000001;
+  assert "min separation capped"
+    vec3_array_min_separation(pos, cols, rows, 0.05) == 0.05;
+  // neighbor exclusion: particle 1 moved to 0.1 from particle
+  // 0 (topological neighbors) -- no pair is reported closer
+  // than the cap
+  let pos2 = collect i in range(12) {
+    let c = i % cols;
+    let r = i / cols;
+    if i == 1 {
+      vec3(0.1, 0.0, 0.0)
+    } else {
+      vec3(f32(c), 0.0, f32(r))
+    }
+  };
+  assert "neighbors excluded"
+    vec3_array_min_separation(pos2, cols, rows, 0.5) == 0.5;
+  let sep2 = vec3_array_separate(pos2, cols, rows, 0.5);
+  assert "neighbors get no correction"
+    sep2[0].x == 0.0 && sep2[1].x == 0.0;
+  output sep[0];
+  output sep[11];
+  output vec3_array_min_separation(pos, cols, rows, 0.3);
+}

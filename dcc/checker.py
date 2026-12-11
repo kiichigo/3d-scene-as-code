@@ -255,6 +255,21 @@ BUILTINS = {
     "array_empty_i32": [([], ("array", "i32"))],
     "array_empty_vec3": [([], ("array", "vec3"))],
     "array_empty_mat4": [([], ("array", "mat4"))],
+    # Grid self-collision (v0.54): Jacobi separation corrections
+    # for a row-major vec3 grid (cloth particles) -- non-neighbor
+    # pairs (|dc| <= 1 and |dr| <= 1 excluded) closer than
+    # min_dist push each other apart by half the overlap, averaged
+    # over contact count; spatial-hash near-pair search in the
+    # runtime. min_dist <= 0 gives all-zero corrections. The
+    # companion query returns the smallest non-neighbor pair
+    # distance searched only up to cap (cap itself when no pair
+    # is closer). Length mismatch is a runtime error.
+    "vec3_array_separate": [([("array", "vec3"), "i32", "i32",
+                              "f32"], ("array", "vec3"))],
+    #   positions, cols, rows, min_dist -> corrections vec3[]
+    "vec3_array_min_separation": [([("array", "vec3"), "i32",
+                                    "i32", "f32"], "f32")],
+    #   positions, cols, rows, cap -> capped minimum distance
     # Keyframe curves (v0.28): interpolate a values array over a
     # non-decreasing times array at time t. Plain = linear per
     # segment; _smooth = smoothstep-eased segment parameter (zero

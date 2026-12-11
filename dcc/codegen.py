@@ -307,6 +307,9 @@ class Codegen:
             "declare float @rt_array_len(ptr)",
             "declare void @rt_array_get(ptr, float, ptr)",
             "declare void @rt_array_get_i32(ptr, i32, ptr)",
+            # grid self-collision separation (v0.54)
+            "declare ptr @rt_vec3_array_separate(ptr, i32, i32, float)",
+            "declare float @rt_vec3_array_min_separation(ptr, i32, i32, float)",
             # keyframe curves (v0.28): times/values arrays + t +
             # mode (0 linear, 1 smooth, 2 catmull v0.40);
             # vec3/mat4 results via out buffer
@@ -1735,6 +1738,23 @@ class Codegen:
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_geometry_grid"
                     f"(ptr {args[0]}, i32 {args[1]}, i32 {args[2]})")
+            return t
+        if name == "vec3_array_separate":
+            # (positions vec3[], cols i32, rows i32, min_dist f32)
+            # -> corrections vec3[] (v0.54)
+            t = fb.fresh("separate")
+            fb.emit(f"{t} = call ptr @rt_vec3_array_separate"
+                    f"(ptr {args[0]}, i32 {args[1]}, "
+                    f"i32 {args[2]}, float {args[3]})")
+            return t
+        if name == "vec3_array_min_separation":
+            # (positions vec3[], cols i32, rows i32, cap f32)
+            # -> capped minimum non-neighbor distance (v0.54)
+            t = fb.fresh("minsep")
+            fb.emit(f"{t} = call float "
+                    f"@rt_vec3_array_min_separation"
+                    f"(ptr {args[0]}, i32 {args[1]}, "
+                    f"i32 {args[2]}, float {args[3]})")
             return t
         if name == "geometry_skin":
             # (geometry, weights f32[], bones mat4[]) (v0.31)

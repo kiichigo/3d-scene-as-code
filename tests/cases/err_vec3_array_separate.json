@@ -1,0 +1,1 @@
+{"outputs":[{"kind":"f32","v":3.0}],"stderr_contains":["vec3_array_separate needs cols*rows positions","cols 2, rows 2, 3 positions"]}

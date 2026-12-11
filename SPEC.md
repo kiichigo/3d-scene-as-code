@@ -1319,6 +1319,18 @@ array_empty_i32() -> i32[]
 array_empty_vec3() -> vec3[]
 array_empty_mat4() -> mat4[]
 array_len(a) -> f32                            // a: f32[]/vec3[]/mat4[]
+vec3_array_separate(positions: vec3[], cols: i32, rows: i32,
+                    min_dist) -> vec3[]
+    // grid self-collision corrections (v0.54): Jacobi push-apart
+    // vectors for non-neighbor pairs (|dc| <= 1, |dr| <= 1
+    // excluded) closer than min_dist, half the overlap each
+    // averaged over contact count; spatial-hash near-pair
+    // search; min_dist <= 0 gives all-zero corrections; length
+    // mismatch is a runtime error
+vec3_array_min_separation(positions: vec3[], cols: i32,
+                          rows: i32, cap) -> f32
+    // smallest non-neighbor pair distance searched only up to
+    // cap (cap itself when no pair is closer) (v0.54)
 
 keyframe_f32(times: f32[], values: f32[], t) -> f32
 keyframe_f32_smooth(times: f32[], values: f32[], t) -> f32
@@ -1483,16 +1495,14 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
     -> (energy: f32)
 
 // lib/cloth.scene — 布シミュレーション（v0.44、摩擦・曲げ
-// v0.46）。格子質点＋距離拘束（構造＋せん断＋曲げ）を
-// Verlet＋Jacobi 射影で解く純粋コンパウンド群。状態は
-// (pos, prev) の vec3[] の束で fold が進める。checkpoint 60
-// 付き（v0.45）で、時刻 t の評価は近いキャッシュ状態から
-// 再開し、フレーム列は新しいステップだけを積分する（結果は
-// 再開なしとビット一致）。
+// v0.46、自己衝突 v0.54）。格子質点＋距離拘束（構造＋せん断
+// ＋曲げ）を Verlet＋Jacobi 射影で解く純粋コンパウンド群。
+// 状態は (pos, prev) の vec3[] の束で fold が進める。
+// checkpoint 60 付き（v0.45）で、時刻 t の評価は近い
+// キャッシュ状態から再開し、フレーム列は新しいステップ
+// だけを積分する（結果は再開なしとビット一致）。
 // ピン留めは pin_mode（0=なし、1=上辺全体、2=上辺両隅）、
-// 衝突は球1個（半径<=0で無効）と床平面 y>=floor_y のみ。
-// 自己衝突・厚みは無い（球に被せる場合は衝突半径に布の
-// 厚み分を足すと面の弦の突き抜けを防げる）。
+// 衝突は球1個（半径<=0で無効）と床平面 y>=floor_y。
 // friction はクーロン摩擦係数 mu（>=0）。接触質点（球面・
 // 床から2mm以内）の接線方向のステップ変位を最大
 // mu*gravity*dt^2 だけ削る（上限以下は完全停止＝静止摩擦、
@@ -1501,18 +1511,30 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
 // bend は [0,1] の曲げ剛性（2つ離れた質点間の距離拘束の
 // 強さ。大きいほど張りがあって球に沿わず橋渡しし、
 // ピン間の垂れも小さい。二面角拘束ではない）。
-// friction=0 かつ bend=0 で v0.44 と数値一致。
+// thickness は自己衝突の最小質点間距離（>=0、v0.54）。
+// 位相的隣接（|dc|<=1 かつ |dr|<=1）を除く質点対が
+// thickness より近いと、各射影反復で vec3_array_separate
+// の分離補正（重なりの半分ずつ、接触数で平均）を加える。
+// 連続衝突判定は無い（1ステップで thickness 以上動く層は
+// すり抜けうる）。自己摩擦も無い。
+// friction=0 かつ bend=0 かつ thickness=0 で v0.44 と
+// 数値一致。
 compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
                   sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                  friction: f32, bend: f32, color: vec3)
+                  friction: f32, bend: f32, thickness: f32,
+                  color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
-        min_sphere_gap: f32, min_y: f32, steps: i32)
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32)
     // dt=1/240、重力9.81、減衰0.01/step、射影20回固定。
     // mesh は材質付き格子面。診断ポートで伸び・運動エネルギー・
-    // 球への貫入・最低点を assert できる
+    // 球への貫入・最低点・自己衝突の最小距離を assert できる。
+    // min_self_dist は thickness までしか探さない上限付き
+    // （== thickness は「それより近い対なし」、thickness=0
+    // では 1e9）
 compound cloth_initial_xy(cols: i32, rows: i32,
                           width: f32, height: f32,
                           top_center: vec3, tilt: f32)
@@ -1522,13 +1544,20 @@ compound cloth_initial_xz(cols: i32, rows: i32,
                           width: f32, depth: f32, center: vec3)
     -> (pos: vec3[])
     // XZ平面に置く初期格子（球に落とす用。行0が -Z 辺）
+compound cloth_initial_folded(cols: i32, rows: i32,
+                              width: f32, depth: f32,
+                              center: vec3, gap: f32)
+    -> (pos: vec3[])
+    // 中央列で二つ折りにした初期格子（cols は奇数。右半分が
+    // 左半分の上に gap だけ浮いて重なる。center は折り畳み
+    // フットプリント中心・下層の高さ。自己衝突の実例用）
 compound cloth_step(pos: vec3[], prev: vec3[],
                     cols: i32, rows: i32,
                     rest_x: f32, rest_y: f32,
                     dt: f32, gravity: f32, damping: f32,
                     iterations: i32, stiffness: f32, pin_mode: i32,
                     sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                    friction: f32, bend: f32)
+                    friction: f32, bend: f32, thickness: f32)
     -> (pos: vec3[], prev: vec3[])
     // 1ステップ（Verlet予測＋Jacobi射影＋摩擦の速度編集）。
     // ソルバ設定を変えたい場合はこちらを直接 fold する

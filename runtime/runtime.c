@@ -1406,6 +1406,239 @@ void rt_array_scratch_free(RtArray *a) {
     free(a);
 }
 
+/* ---- grid self-collision separation (v0.54) ----
+ *
+ * vec3_array_separate(pos, cols, rows, min_dist) returns Jacobi
+ * correction vectors for a row-major grid of points (a cloth):
+ * every pair of points that is not a topological neighbor
+ * (|dc| <= 1 and |dr| <= 1 -- the structural/shear ring, whose
+ * spacing the distance constraints already own) and is closer
+ * than min_dist contributes half the overlap along the pair
+ * axis to each point, averaged over the point's contact count
+ * like the structural Jacobi average in lib/cloth.scene. The
+ * corrections are computed from one snapshot, so adding them is
+ * order-independent; pairs are processed in increasing index
+ * order, so the float summation order (and hence the result) is
+ * deterministic. min_dist <= 0 returns all-zero corrections.
+ *
+ * Near pairs are found with a spatial hash (cell = min_dist,
+ * half-stencil neighbor cells), so the cost is ~O(N) for
+ * bounded density instead of O(N^2) all-pairs; the hash tables
+ * are scratch (one malloc/free), only the correction array is
+ * a value.
+ * Coincident points have no pair axis: they are pushed apart
+ * along a deterministic axis chosen from the index pair.
+ *
+ * vec3_array_min_separation(pos, cols, rows, cap) is the
+ * diagnostic companion: the smallest distance among
+ * non-neighbor pairs, searched only up to cap -- it returns cap
+ * when no pair is closer, so ">= cap" is the strongest claim it
+ * can make. That keeps it on the same spatial hash instead of
+ * an O(N^2) exact minimum. */
+
+static int grid_topological_neighbor(int dc, int dr) {
+    if (dc < 0) dc = -dc;
+    if (dr < 0) dr = -dr;
+    return dc <= 1 && dr <= 1;
+}
+
+typedef struct {
+    int n;
+    int table_size; /* power of two */
+    int *head;      /* table_size chain heads, -1 = empty */
+    int *next;      /* n chain links */
+    int *cx, *cy, *cz;
+    int *pc, *pr;   /* grid column / row per point */
+    int *block;     /* the one scratch allocation behind the above */
+} GridHash;
+
+static unsigned grid_cell_hash(int x, int y, int z) {
+    return (unsigned)x * 73856093u ^ (unsigned)y * 19349663u ^
+           (unsigned)z * 83492791u;
+}
+
+static void grid_hash_build(GridHash *g, const float *pos, int n,
+                            int cols, float cell) {
+    g->n = n;
+    g->table_size = 16;
+    while (g->table_size < 2 * n) g->table_size *= 2;
+    /* one scratch allocation for all five arrays: this runs
+     * every projection iteration, so malloc count matters */
+    g->block = xmalloc(sizeof(int) *
+                       (size_t)(g->table_size + 6 * (n ? n : 1)));
+    g->head = g->block;
+    g->next = g->head + g->table_size;
+    g->cx = g->next + (n ? n : 1);
+    g->cy = g->cx + (n ? n : 1);
+    g->cz = g->cy + (n ? n : 1);
+    g->pc = g->cz + (n ? n : 1);
+    g->pr = g->pc + (n ? n : 1);
+    for (int b = 0; b < g->table_size; b++) g->head[b] = -1;
+    for (int i = 0; i < n; i++) {
+        g->pc[i] = i % cols;
+        g->pr[i] = i / cols;
+        g->cx[i] = (int)floorf(pos[3 * i] / cell);
+        g->cy[i] = (int)floorf(pos[3 * i + 1] / cell);
+        g->cz[i] = (int)floorf(pos[3 * i + 2] / cell);
+        unsigned b = grid_cell_hash(g->cx[i], g->cy[i], g->cz[i]) &
+                     (unsigned)(g->table_size - 1);
+        g->next[i] = g->head[b];
+        g->head[b] = i;
+    }
+}
+
+static void grid_hash_free(GridHash *g) { free(g->block); }
+
+/* Candidate partners for point i: non-neighbors in i's cell
+ * (j > i there) and the 13 forward neighbor cells (half
+ * stencil: dz = 1, or dz = 0 and dy = 1, or dz = dy = 0 and
+ * dx = 1), so each unordered pair is found exactly once, by
+ * the point in the backward cell. Sorted ascending. *buf /
+ * *cap are a growable scratch buffer owned by the caller. */
+static int grid_candidates(GridHash *g, int i,
+                           int **buf, int *cap) {
+    int found = 0;
+    for (int dz = 0; dz <= 1; dz++)
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                if (dz == 0 && dy < 0) continue;
+                if (dz == 0 && dy == 0 && dx < 0) continue;
+                int own = dz == 0 && dy == 0 && dx == 0;
+                int cx = g->cx[i] + dx;
+                int cy = g->cy[i] + dy;
+                int cz = g->cz[i] + dz;
+                unsigned b = grid_cell_hash(cx, cy, cz) &
+                             (unsigned)(g->table_size - 1);
+                for (int j = g->head[b]; j >= 0; j = g->next[j]) {
+                    if (own ? j <= i : j == i) continue;
+                    if (g->cx[j] != cx || g->cy[j] != cy ||
+                        g->cz[j] != cz)
+                        continue;
+                    if (grid_topological_neighbor(
+                            g->pc[i] - g->pc[j],
+                            g->pr[i] - g->pr[j]))
+                        continue;
+                    if (found == *cap) {
+                        *cap = *cap ? *cap * 2 : 32;
+                        *buf = realloc(*buf,
+                                       sizeof(int) * (size_t)*cap);
+                        if (!*buf) {
+                            fflush(stdout);
+                            fprintf(stderr,
+                                    "error: out of memory "
+                                    "(grid candidates)\n");
+                            exit(1);
+                        }
+                    }
+                    (*buf)[found++] = j;
+                }
+            }
+    /* insertion sort: candidate lists are short, and ascending
+     * order fixes the float summation order */
+    for (int a = 1; a < found; a++) {
+        int v = (*buf)[a], b = a - 1;
+        while (b >= 0 && (*buf)[b] > v) {
+            (*buf)[b + 1] = (*buf)[b];
+            b--;
+        }
+        (*buf)[b + 1] = v;
+    }
+    return found;
+}
+
+static void grid_check_shape(const char *what, RtArray *pos,
+                             int cols, int rows) {
+    if (cols < 1 || rows < 1 || pos->count != cols * rows) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: %s needs cols*rows positions, got "
+                "cols %d, rows %d, %d positions\n",
+                what, cols, rows, pos->count);
+        exit(1);
+    }
+}
+
+RtArray *rt_vec3_array_separate(RtArray *pos, int cols, int rows,
+                                float min_dist) {
+    grid_check_shape("vec3_array_separate", pos, cols, rows);
+    RtArray *out = array_alloc(pos->count, 3);
+    if (pos->count)
+        memset(out->data, 0,
+               sizeof(float) * 3 * (size_t)pos->count);
+    if (min_dist <= 0.0f || pos->count == 0) return out;
+    GridHash g;
+    grid_hash_build(&g, pos->data, pos->count, cols, min_dist);
+    int *counts = xmalloc(sizeof(int) * (size_t)pos->count);
+    memset(counts, 0, sizeof(int) * (size_t)pos->count);
+    int *buf = NULL, cap = 0;
+    float limit2 = min_dist * min_dist;
+    for (int i = 0; i < pos->count; i++) {
+        int found = grid_candidates(&g, i, &buf, &cap);
+        const float *pi = pos->data + 3 * i;
+        for (int k = 0; k < found; k++) {
+            int j = buf[k];
+            const float *pj = pos->data + 3 * j;
+            float d[3] = {pj[0] - pi[0], pj[1] - pi[1],
+                          pj[2] - pi[2]};
+            float dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (dist2 >= limit2) continue;
+            float push[3];
+            float dist = sqrtf(dist2);
+            if (dist > 1e-9f) {
+                float s = 0.5f * (min_dist - dist) / dist;
+                push[0] = d[0] * s;
+                push[1] = d[1] * s;
+                push[2] = d[2] * s;
+            } else {
+                /* coincident: no pair axis, use a deterministic
+                 * one from the index pair */
+                push[0] = push[1] = push[2] = 0.0f;
+                push[(i + j) % 3] = 0.5f * min_dist;
+            }
+            for (int a = 0; a < 3; a++) {
+                out->data[3 * i + a] -= push[a];
+                out->data[3 * j + a] += push[a];
+            }
+            counts[i]++;
+            counts[j]++;
+        }
+    }
+    for (int i = 0; i < pos->count; i++) {
+        if (counts[i] > 1)
+            for (int a = 0; a < 3; a++)
+                out->data[3 * i + a] /= (float)counts[i];
+    }
+    free(buf);
+    free(counts);
+    grid_hash_free(&g);
+    return out;
+}
+
+float rt_vec3_array_min_separation(RtArray *pos, int cols,
+                                   int rows, float cap) {
+    grid_check_shape("vec3_array_min_separation", pos, cols, rows);
+    if (cap <= 0.0f || pos->count == 0) return cap;
+    GridHash g;
+    grid_hash_build(&g, pos->data, pos->count, cols, cap);
+    float best = cap;
+    int *buf = NULL, buf_cap = 0;
+    for (int i = 0; i < pos->count; i++) {
+        int found = grid_candidates(&g, i, &buf, &buf_cap);
+        const float *pi = pos->data + 3 * i;
+        for (int k = 0; k < found; k++) {
+            const float *pj = pos->data + 3 * buf[k];
+            float dx = pj[0] - pi[0];
+            float dy = pj[1] - pi[1];
+            float dz = pj[2] - pi[2];
+            float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (dist < best) best = dist;
+        }
+    }
+    free(buf);
+    grid_hash_free(&g);
+    return best;
+}
+
 /* ---- keyframe curves (v0.28, Catmull-Rom v0.40) ----
  *
  * keyframe_f32 / keyframe_vec3 / keyframe_mat4 take a times array

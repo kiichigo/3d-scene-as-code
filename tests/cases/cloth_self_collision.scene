@@ -1,0 +1,35 @@
+// Cloth self-collision (v0.54): a folded sheet dropped on the
+// floor. With thickness = 0.02 the layers stay a two-layer
+// stack (upper-layer center particle rests ~0.02 up,
+// min_self_dist ~ thickness); with thickness = 0 (pre-v0.54
+// behaviour) the upper layer sinks through the lower one to
+// the floor.
+import "../../lib/cloth.scene";
+
+scene {
+  let cols = i32(9.0);
+  let rows = i32(7.0);
+  let init = cloth_initial_folded(cols, rows, 0.8, 0.6,
+                                  vec3(0.0, 0.12, 0.0), 0.03);
+  let stack = cloth_at(2.0, cols, rows, 0.8, 0.6, init.pos, 0,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.6, 0.0, 0.02, vec3(0.12, 0.30, 0.55));
+  let flat = cloth_at(2.0, cols, rows, 0.8, 0.6, init.pos, 0,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                      0.6, 0.0, 0.0, vec3(0.55, 0.16, 0.12));
+  // upper-layer center particle: row 3, col 6 -> index 33
+  assert "layers stay apart" stack.min_self_dist >= 0.018;
+  assert "stack upper layer rests one thickness up"
+    stack.pos[33].y > 0.015 && stack.pos[33].y < 0.025;
+  assert "without thickness layers interpenetrate"
+    flat.pos[33].y < 0.005;
+  assert "settled" stack.kinetic < 0.001
+    && flat.kinetic < 0.001;
+  assert "above floor" stack.min_y >= 0.0 && flat.min_y >= 0.0;
+  assert "strain bounded" stack.max_strain < 0.05;
+  geometry "stack" stack.mesh;
+  output stack.min_self_dist;
+  output stack.pos[33].y;
+  output flat.pos[33].y;
+  output stack.kinetic;
+}

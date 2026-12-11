@@ -23,9 +23,12 @@ Materials (v0.37 instances, v0.38 geometry): an element / mesh
 face with an explicit material is shaded with its linear-RGB
 color; roughness drives the Blinn-Phong specular (power/strength),
 and opacity < 1 is composited back-to-front over the opaque image
-(depth-peeled, up to 8 layers) and casts no shadow. Elements and
-faces without a material keep shape-name coloring at the default
-roughness, so existing scenes render byte-identically.
+(depth-peeled, up to 8 layers) and casts no shadow. Emissive
+(v0.57) is added unshaded after lighting -- self-illumination
+only, no light cast on neighbors; shadow behavior is unchanged
+(opaque emissive parts still cast). Elements and faces without
+a material keep shape-name coloring at the default roughness,
+so existing scenes render byte-identically.
 """
 import argparse
 import math
@@ -80,10 +83,12 @@ def parse_output(text):
     """Return (instances, geometries).
 
     instances: list of (name, 16 floats column-major,
-    material (r, g, b, opacity, roughness) or None)
+    material (r, g, b, opacity, roughness, er, eg, eb) or None;
+    the emissive triplet is zero-padded when the material line
+    omits it, v0.57)
     geometries: list of (name, verts (n,3), faces (m,3) int,
-    materials [(r,g,b,opacity,roughness)...], face_materials (m,)
-    int slot per face, -1 = none)  (v0.38)
+    materials [(r,g,b,opacity,roughness,er,eg,eb)...],
+    face_materials (m,) int slot per face, -1 = none)  (v0.38)
     """
     instances, geometries = [], []
     lines = text.splitlines()
@@ -96,7 +101,8 @@ def parse_output(text):
         if parts[0] == "material" and instances:
             name, m, _ = instances[-1]
             instances[-1] = (name, m,
-                             tuple(float(x) for x in parts[1:6]))
+                             tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "instance":
             rest = parts[1:]
             name = None
@@ -113,7 +119,8 @@ def parse_output(text):
             while i < len(lines) and \
                     lines[i].split()[:1] == ["geometry_material"]:
                 p = lines[i].split(); i += 1
-                materials.append(tuple(float(x) for x in p[1:6]))
+                materials.append(tuple(float(x) for x in p[1:9])
+                               + (0.0,) * (9 - len(p)))
             verts = np.empty((nv, 3))
             faces = np.empty((nf, 3), dtype=np.int64)
             face_mats = np.full(nf, -1, dtype=np.int64)
@@ -132,14 +139,18 @@ def parse_output(text):
 
 def build_triangles(instances, geometries):
     """Flatten everything to triangles with per-vertex normals,
-    per-triangle linear colors, opacities and roughnesses."""
-    tris, normals, colors, opacities, roughnesses = [], [], [], [], []
+    per-triangle linear colors, opacities, roughnesses and
+    emissive colors (v0.57)."""
+    tris, normals, colors = [], [], []
+    opacities, roughnesses, emissives = [], [], []
 
     def add_mesh(verts, faces, color, smooth,
-                 opacity=1.0, roughness=DEFAULT_ROUGHNESS):
-        # color / opacity / roughness: scalar-per-mesh values, or
-        # per-face arrays (colors (m,3), opacities/roughnesses (m,))
-        # for geometry materials (v0.38)
+                 opacity=1.0, roughness=DEFAULT_ROUGHNESS,
+                 emissive=(0.0, 0.0, 0.0)):
+        # color / emissive / opacity / roughness: scalar-per-mesh
+        # values, or per-face arrays (colors/emissives (m,3),
+        # opacities/roughnesses (m,)) for geometry materials
+        # (v0.38)
         v0 = verts[faces[:, 0]]; v1 = verts[faces[:, 1]]; v2 = verts[faces[:, 2]]
         fn = np.cross(v1 - v0, v2 - v0)
         ln = np.linalg.norm(fn, axis=1, keepdims=True)
@@ -164,6 +175,10 @@ def build_triangles(instances, geometries):
         roughness = np.asarray(roughness, dtype=np.float64)
         roughnesses.append(roughness if roughness.ndim else
                            np.full(len(faces), roughness))
+        emissive = np.asarray(emissive, dtype=np.float64)
+        emissives.append(emissive if emissive.ndim == 2 else
+                         np.repeat(emissive[None, :], len(faces),
+                                   axis=0))
 
     corners = np.array(CORNERS, dtype=np.float64)
     box_faces = []
@@ -184,7 +199,10 @@ def build_triangles(instances, geometries):
             # material color is already linear RGB
             add_mesh(verts, faces, np.asarray(material[:3]),
                      smooth=False, opacity=material[3],
-                     roughness=material[4])
+                     roughness=material[4],
+                     emissive=np.asarray(
+                         material[5:8] if len(material) > 5
+                         else (0.0, 0.0, 0.0)))
         else:
             add_mesh(verts, faces,
                      srgb_to_linear(shape_color(name)), smooth=False)
@@ -197,28 +215,36 @@ def build_triangles(instances, geometries):
         if materials and face_mats is not None:
             # per-face material; slot -1 keeps name coloring
             table = np.asarray(materials, dtype=np.float64)
+            if table.shape[1] == 5:  # pre-v0.57 tuples
+                table = np.concatenate(
+                    [table, np.zeros((len(table), 3))], axis=1)
             face_colors = np.repeat(
                 srgb_to_linear(shape_color(name))[None, :],
                 len(faces), axis=0)
             face_opacities = np.ones(len(faces))
             face_roughnesses = np.full(len(faces),
                                        DEFAULT_ROUGHNESS)
+            face_emissives = np.zeros((len(faces), 3))
             hit = face_mats >= 0
             face_colors[hit] = table[face_mats[hit], :3]
             face_opacities[hit] = table[face_mats[hit], 3]
             face_roughnesses[hit] = table[face_mats[hit], 4]
+            face_emissives[hit] = table[face_mats[hit], 5:8]
             add_mesh(verts, faces, face_colors, smooth=True,
                      opacity=face_opacities,
-                     roughness=face_roughnesses)
+                     roughness=face_roughnesses,
+                     emissive=face_emissives)
         else:
             add_mesh(verts, faces, srgb_to_linear(shape_color(name)),
                      smooth=True)
     if not tris:
         return (np.empty((0, 3, 3)), np.empty((0, 3, 3)),
-                np.empty((0, 3)), np.empty(0), np.empty(0))
+                np.empty((0, 3)), np.empty(0), np.empty(0),
+                np.empty((0, 3)))
     return (np.concatenate(tris), np.concatenate(normals),
             np.concatenate(colors), np.concatenate(opacities),
-            np.concatenate(roughnesses))
+            np.concatenate(roughnesses),
+            np.concatenate(emissives))
 
 
 class BVH:
@@ -397,8 +423,9 @@ class BVH:
 
 
 def shade(points, normals, colors, view_dirs, bvh, use_shadow,
-          spec=True, roughness=None):
-    """Lambert + hemisphere ambient + Blinn-Phong, optional shadows."""
+          spec=True, roughness=None, emissive=None):
+    """Lambert + hemisphere ambient + Blinn-Phong, optional
+    shadows; emissive (v0.57) is added unshaded at the end."""
     ndl = normals @ LIGHT_DIR
     ambient = (0.5 + 0.5 * normals[:, 1])[:, None] * SKY_COLOR \
         + (0.5 - 0.5 * normals[:, 1])[:, None] * GROUND_AMBIENT
@@ -426,13 +453,16 @@ def shade(points, normals, colors, view_dirs, bvh, use_shadow,
         s = strength * ndh ** power * np.maximum(ndl, 0.0)
         s = s * (~blocked)
         out = out + s[:, None] * LIGHT_COLOR
+    if emissive is not None:
+        out = out + emissive
     return out
 
 
 def render(instances, geometries, width, height, ss, azimuth, elevation,
            distance, fov_deg, use_ground, use_shadow):
     (tris, tri_normals, tri_colors, tri_opacity,
-     tri_roughness) = build_triangles(instances, geometries)
+     tri_roughness, tri_emissive) = build_triangles(instances,
+                                                      geometries)
     if len(tris) == 0:
         raise ValueError("no instances or geometry in scene output")
     pts = tris.reshape(-1, 3)
@@ -483,7 +513,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         n[flip] *= -1
         p = o[sel] + d[sel] * t_hit[sel][:, None]
         return shade(p, n, tri_colors[ti_global], d[sel], bvh,
-                     use_shadow, roughness=tri_roughness[ti_global])
+                     use_shadow, roughness=tri_roughness[ti_global],
+                     emissive=tri_emissive[ti_global])
 
     def trace(fx, fy):
         """Trace rays through fractional pixel coords; return

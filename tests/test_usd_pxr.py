@@ -321,8 +321,26 @@ def test_materials():
     assert seat.IsValid()
     assert not UsdShade.MaterialBindingAPI(seat) \
         .GetDirectBindingRel().GetTargets()
+    # emissive (v0.57): fire core shader carries emissiveColor
+    # as authored, HDR values included
+    path = os.path.join(ROOT, "examples", "emissive.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    core = stage.GetPrimAtPath(
+        "/World/lanterns/left/fire_core/inst_0/cube")
+    assert core.IsValid(), "fire core cube prim missing"
+    binding = UsdShade.MaterialBindingAPI(core) \
+        .GetDirectBindingRel().GetTargets()
+    assert len(binding) == 1, binding
+    material = UsdShade.Material(stage.GetPrimAtPath(binding[0]))
+    surface = material.GetSurfaceOutput().GetConnectedSource()[0]
+    shader = UsdShade.Shader(surface.GetPrim())
+    emissive = shader.GetInput("emissiveColor").Get()
+    assert emissive and all(close(a, b) for a, b in
+                            zip(emissive, (2.4, 1.35, 0.45))), \
+        emissive
     print("  materials: pxr displayColor/opacity + PreviewSurface "
-          "binding match authored material")
+          "binding match authored material, emissiveColor ok")
 
 
 def test_geometry_materials():

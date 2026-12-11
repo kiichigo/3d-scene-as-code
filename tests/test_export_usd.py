@@ -478,6 +478,14 @@ def test_materials():
     assert text.count("rel material:binding") == 3, text
     # opaque material: no displayOpacity
     assert text.count("primvars:displayOpacity =") == 2, text
+    # emissive (v0.57): emissiveColor written as-is, HDR included;
+    # non-emissive materials get no emissiveColor input
+    assert "emissiveColor" not in text, text
+    lamp = (0.1, 0.1, 0.1, 1.0, 0.6, 2.4, 1.35, 0.45)
+    frames = [{"instances": [("lamp", ident, lamp)],
+               "geometries": []}]
+    text = export_usd.build_usda(frames, source_name="synthetic")
+    assert "inputs:emissiveColor = (2.4, 1.35, 0.45)" in text, text
     # no materials at all: no Materials scope, as before
     plain = [{"instances": [("plain", ident, None)],
               "geometries": []}]
@@ -492,7 +500,7 @@ def test_materials():
     except ValueError as e:
         assert "materials are not time-sampled" in str(e), e
     print("  materials: displayColor/opacity, PreviewSurface "
-          "binding, dedupe, frame stability ok")
+          "binding, dedupe, emissiveColor, frame stability ok")
 
 
 def test_geometry_materials():

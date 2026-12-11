@@ -35,11 +35,16 @@ Mapping:
     derived here, as in the OBJ exporter. Geometry materials are
     double-sided (a geometry value may be an open surface, e.g.
     cloth); box materials are not.
-  material (r, g, b, opacity, roughness) -> pbrMetallicRoughness
-    baseColorFactor [r, g, b, opacity], metallicFactor 0,
-    roughnessFactor; alphaMode BLEND when opacity < 1. Parts
-    without an explicit material use their shape-name color with
-    roughness 0.6 (the instances_color default).
+  material (r, g, b, opacity, roughness, er, eg, eb) ->
+    pbrMetallicRoughness baseColorFactor [r, g, b, opacity],
+    metallicFactor 0, roughnessFactor; alphaMode BLEND when
+    opacity < 1. Emissive (v0.57) -> emissiveFactor; components
+    above 1 (intensity) are factored out into the
+    KHR_materials_emissive_strength extension (emissiveFactor
+    normalized by the largest component, emissiveStrength =
+    that component), and extensionsUsed lists it only then.
+    Parts without an explicit material use their shape-name
+    color with roughness 0.6 (the instances_color default).
 
 Animation (--frames N --dt D): glTF channels target
 translation/rotation/scale, never matrix, so each instance
@@ -262,13 +267,17 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
     buf = BufferBuilder()
     materials = []
     material_index = {}
+    extensions_used = set()
 
     def material_for(mat, name, double_sided):
-        """mat: explicit (r,g,b,opacity,roughness) or None for
-        shape/geometry-name color. Returns material index."""
+        """mat: explicit (r,g,b,opacity,roughness[,er,eg,eb]) or
+        None for shape/geometry-name color. Returns material
+        index."""
         if mat is None:
             r, g, b = shape_color(name)
             mat = (r / 255, g / 255, b / 255, 1.0, 0.6)
+        if len(mat) == 5:  # pad pre-v0.57 tuples (no emissive)
+            mat = mat + (0.0, 0.0, 0.0)
         key = (mat, double_sided)
         if key not in material_index:
             material_index[key] = len(materials)
@@ -281,6 +290,21 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
                     "roughnessFactor": mat[4],
                 },
             }
+            emissive = mat[5:8]
+            if any(emissive):
+                strength = max(emissive)
+                if strength > 1.0:
+                    # glTF emissiveFactor components are [0, 1];
+                    # intensity rides in the extension (v0.57)
+                    entry["emissiveFactor"] = [
+                        c / strength for c in emissive]
+                    entry["extensions"] = {
+                        "KHR_materials_emissive_strength": {
+                            "emissiveStrength": strength}}
+                    extensions_used.add(
+                        "KHR_materials_emissive_strength")
+                else:
+                    entry["emissiveFactor"] = list(emissive)
             if mat[3] < 1.0:
                 entry["alphaMode"] = "BLEND"
             if double_sided:
@@ -491,6 +515,8 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
         "bufferViews": buf.views,
         "buffers": [{"byteLength": len(buf.data)}],
     }
+    if extensions_used:
+        gltf["extensionsUsed"] = sorted(extensions_used)
     if collision:
         gltf["scenes"][0]["extras"] = {
             "llvm_dcc_collision": {"version": 1}}
@@ -554,7 +580,8 @@ def run_scene(scene, frames, dt, t0):
             geo = (name, [], [], [], [])
             current["geometries"].append(geo)
         elif parts[0] == "geometry_material" and geo is not None:
-            geo[3].append(tuple(float(x) for x in parts[1:6]))
+            geo[3].append(tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "vertex" and geo is not None:
             geo[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and geo is not None:
@@ -564,7 +591,8 @@ def run_scene(scene, frames, dt, t0):
                 and current["instances"]:
             name, m, _ = current["instances"][-1]
             current["instances"][-1] = (
-                name, m, tuple(float(x) for x in parts[1:6]))
+                name, m, tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "instance" and current is not None:
             rest = parts[1:]
             name = None

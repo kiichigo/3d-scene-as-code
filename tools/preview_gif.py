@@ -49,7 +49,8 @@ def run_frames(scene, frames, dt, t0):
             # material line (v0.37) belongs to the previous instance
             name, m, _ = current[-1]
             current[-1] = (name, m,
-                           tuple(float(x) for x in parts[1:6]))
+                           tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "instance" and current is not None:
             rest = parts[1:]
             name = None

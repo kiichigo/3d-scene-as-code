@@ -10,6 +10,8 @@ a transparent pane blends over the box behind it, and transparent
 geometry casts no shadow. Geometry materials (v0.38): a merged
 mesh keeps both face materials (green half / red half), and a
 transparent geometry sphere blends and casts no shadow.
+Emissive (v0.57): a black-base emissive box renders bright warm
+next to an identical non-emissive black box.
 
 Run: python3 tests/test_render.py
 """
@@ -178,6 +180,37 @@ scene {
         assert diff.max() <= 2, f"geometry glass shadow {diff.max()}"
         checks += 1
 
+        # emissive (v0.57): black base + warm emissive renders
+        # bright; the identical non-emissive box stays dark
+        glow = os.path.join(td, "glow.scene")
+        with open(glow, "w") as f:
+            f.write("""
+scene {
+  instance instances_one_material("dark",
+      mat4_translation(vec3(-0.8, 1.0, 0.0)),
+      vec3(0.0, 0.0, 0.0), 1.0, 0.6)
+    + instances_one_material("lamp",
+      mat4_translation(vec3(0.8, 1.0, 0.0)),
+      vec3(0.0, 0.0, 0.0), 1.0, 0.6, vec3(2.4, 1.35, 0.45));
+}
+""")
+        img_glow = render(glow, os.path.join(td, "glow.png"))
+        # brightest pixel in each half of the middle band: the
+        # emissive box saturates warm; the dark box half peaks at
+        # background/ground brightness, well below it. Count
+        # near-saturated warm pixels per half instead of a raw
+        # max, which the background would dominate.
+        band = img_glow[45:105].astype(int)
+        warm = (band[:, :, 0] > 230) & \
+            (band[:, :, 0] > band[:, :, 2] + 40)
+        left_warm = warm[:, :100].sum()
+        right_warm = warm[:, 100:].sum()
+        assert right_warm > 200, \
+            f"emissive box not bright warm: {right_warm}px"
+        assert left_warm < right_warm // 10, \
+            f"dark half too warm: {left_warm} vs {right_warm}"
+        checks += 1
+
         # missing file: clean error, no traceback
         r = subprocess.run(
             [sys.executable, os.path.join(ROOT, "tools", "render.py"),
@@ -188,7 +221,7 @@ scene {
 
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
-          "geometry materials merged/transparent")
+          "geometry materials merged/transparent, emissive")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

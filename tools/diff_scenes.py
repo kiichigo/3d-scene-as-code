@@ -114,7 +114,8 @@ def parse_instances(text):
         if parts[0] == "material" and instances:
             name, mat, _ = instances[-1]
             instances[-1] = (name, mat,
-                             tuple(float(x) for x in parts[1:6]))
+                             tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "instance":
             rest = parts[1:]
             try:

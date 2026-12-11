@@ -8,20 +8,21 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.55、2026-12-11）
+## 現在地（v0.57、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン55件（v0.1〜v0.55）を積んだ時点の整理。
+マイルストーン57件（v0.1〜v0.57）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み134本（全一覧は SPEC.md）。
+  組み込み136本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パス（番号セグメント形と、読みやすい
   `chair1` 形の番号付き命名 v0.55）と部分差し替え、構造的差分、干渉チェック、接続座標系、
   キーフレーム補間（線形／smoothstep／Catmull-Rom）、
-  色・材質属性とカバレッジ問い合わせ、意味的注釈（note）、
+  色・材質属性（発光 v0.57 含む）とカバレッジ問い合わせ、
+  意味的注釈（note）、
   前提条件（require）。lib には椅子・机・階段・部屋・壁・IK
   （6DOF含む）・スキニング・クランク機構・布シミュレーション等。
 - 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
@@ -32,11 +33,12 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   glTFはextras規約。除外は形状名／由来パス。実エディタ
   取り込みは未検証）。
   自前レンダラと各種プレビューは検証用ビュー。
-- 記述しやすさの実験1〜5を実施（仕様書のみでの新規作成、
+- 記述しやすさの実験1〜6を実施（仕様書のみでの新規作成、
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
-  シーンの改修）。記録は EXPERIMENTS.md。
-- 規模：言語テスト231ケース全合格＋ツール検証群
+  シーンの改修、未踏ドメインの新規制作＝日本庭園）。
+  記録は EXPERIMENTS.md。
+- 規模：言語テスト235ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -142,11 +144,19 @@ python3 tools/render.py examples/wall.scene
 # 材質なしは従来通り形状名色。レンダラは透明合成＋粗さ鏡面、
 # USDは displayColor/Opacity＋UsdPreviewSurface バインディング
 python3 tools/render.py examples/materials.scene
+
+# 発光材質（v0.57）: instances_emissive / geometry_emissive と
+# 全面設定の emissive 引数。発光は線形RGBで [0,100] クランプ
+# （1超えは強度）。自己発光のみで周囲は照らさない。レンダラは
+# 陰影なし加算、USDは emissiveColor、glTFは emissiveFactor
+# （1超えは KHR_materials_emissive_strength）、OBJ/MTLは Ke
+python3 tools/render.py examples/emissive.scene
 python3 tools/preview_iso.py examples/materials.scene
 python3 tools/export_usd.py examples/materials.scene
 
-# geometryの材質（v0.38）: geometry_material / geometry_color で
-# 面ごとに色・不透明度・粗さを付ける。異なる材質のマージは両方
+# geometryの材質（v0.38）: geometry_material / geometry_color /
+# geometry_emissive で面ごとに色・不透明度・粗さ・発光を付ける。
+# 異なる材質のマージは両方
 # 保持される。USDは GeomSubset、OBJは兄弟 .mtl に出る
 python3 tools/render.py examples/geometry_materials.scene
 python3 tools/preview_geometry.py examples/geometry_materials.scene
@@ -315,8 +325,10 @@ scene {
   場合のみ path。パス単位の塗り分けは paint_path）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   色・材質は `instances_one_material("glass", m, color, opacity,
-  roughness)` / `instances_material(parts, ...)` /
-  `instances_color(parts, color)`（v0.37。色は線形RGB、材質なしは
+  roughness[, emissive])` / `instances_material(parts, ...)` /
+  `instances_color(parts, color)` /
+  `instances_emissive(parts, emissive)`（v0.37、発光 v0.57。
+  色・発光は線形RGB、発光は [0,100] で1超えは強度、材質なしは
   形状名色のまま）、
   `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
   繰り返し配置をマージ、`instances_count(x)` で個数。
@@ -332,21 +344,22 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全134本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全136本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
   sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
   mod/floor/ceil/round、定数 pi/tau、
   instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max/
-  one_material/material/color（色・不透明度・粗さ、v0.37）、
+  one_material/material/color/emissive（色・不透明度・粗さ・発光、
+  v0.37/v0.57）、
   material_count/unmaterialed_count（材質カバレッジ、v0.49）、
   overlap/penetration/overlap_depth（部品ペアAABB干渉、接触は除く）、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
   （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、
   geometry_empty/merge/transform/weld/vertex_count/face_count/
-  bounds_min/bounds_max/volume/closed/material/color
-  （面ごとの色・不透明度・粗さ、v0.38）、
+  bounds_min/bounds_max/volume/closed/material/color/emissive
+  （面ごとの色・不透明度・粗さ・発光、v0.38/v0.57）、
   material_face_count/unmaterialed_face_count（v0.49）と生成操作
   geometry_box/sphere/cylinder/lathe_band/disc/torus/helix_tube/
   extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。
@@ -431,9 +444,9 @@ scene {
   skinning / cloth / paint / exp4_counter / exp4_table_set）。
   importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
-- `experiments/` — 記述しやすさ実験1〜5の成果物（本棚と椅子への
+- `experiments/` — 記述しやすさ実験1〜6の成果物（本棚と椅子への
   追加、他人のシーンの部分修正、カフェ店内の新規制作、
-  並行制作した部品の統合ベーカリー、改修版カフェ）
+  並行制作した部品の統合ベーカリー、改修版カフェ、日本庭園）
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
 - `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）

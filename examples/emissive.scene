@@ -1,0 +1,114 @@
+// Emissive material (v0.57): self-illuminating parts.
+//
+// Motivation (experiment 6, Japanese garden): a stone lantern's
+// fire box (hibukuro) could only be a pale box -- material had
+// color / opacity / roughness but no way to say "this glows".
+// Now a material also carries emissive linear RGB:
+//   instances_material(parts, color, opacity, roughness, emissive)
+//   instances_one_material("lamp", m, color, opacity, roughness,
+//                          emissive)
+//   instances_emissive(parts, emissive)   (partial setter)
+//   geometry_material / geometry_emissive (same forms)
+// Emissive components clamp to [0, 100]: above 1 is intensity
+// headroom for HDR views (the renderer adds it unshaded and tone
+// maps; USD writes emissiveColor as-is; glTF factors intensity
+// into KHR_materials_emissive_strength). It is self-illumination
+// only -- no light is cast on neighbors, and shadow behavior is
+// unchanged (opaque emissive parts still cast).
+//
+// This scene: two stone lanterns flanking a path, fire boxes
+// glowing warm (intensity 2.4), and a spherical paper lamp on a
+// post (geometry with an emissive material) for the mesh form.
+
+compound stone_lantern(height: f32, glow: vec3) -> (parts: instances) {
+  require "height > 0" height > 0.0;
+  let stone = vec3(0.32, 0.33, 0.35);
+  let base = instances_one_material("base",
+    mat4_translation(vec3(0.0, 0.06, 0.0))
+      * mat4_scale(vec3(0.52, 0.12, 0.52)), stone, 1.0, 0.95);
+  let pillar = instances_one_material("pillar",
+    mat4_translation(vec3(0.0, height * 0.32, 0.0))
+      * mat4_scale(vec3(0.20, height * 0.52, 0.20)), stone, 1.0, 0.95);
+  let platform = instances_one_material("platform",
+    mat4_translation(vec3(0.0, height * 0.62, 0.0))
+      * mat4_scale(vec3(0.46, 0.09, 0.46)), stone, 1.0, 0.95);
+  // fire box: dark frame posts around a glowing core. The core
+  // is a pure emitter via the partial setter (black base color);
+  // the frame keeps its stone material.
+  let core = instances_emissive(
+    instances_one("fire_core",
+      mat4_translation(vec3(0.0, height * 0.76, 0.0))
+        * mat4_scale(vec3(0.30, height * 0.20, 0.30))),
+    glow);
+  let posts = collect i in range(4) {
+    let sx = if mod(f32(i), 2.0) < 1.0 { -1.0 } else { 1.0 };
+    let sz = if f32(i) < 2.0 { -1.0 } else { 1.0 };
+    instances_one_material("fire_post",
+      mat4_translation(vec3(sx * 0.17, height * 0.76, sz * 0.17))
+        * mat4_scale(vec3(0.07, height * 0.24, 0.07)),
+      stone, 1.0, 0.95)
+  };
+  let roof = instances_one_material("roof",
+    mat4_translation(vec3(0.0, height * 0.92, 0.0))
+      * mat4_rotation_y(pi / 4.0)
+      * mat4_scale(vec3(0.62, 0.10, 0.62)), stone, 1.0, 0.95);
+  let jewel = instances_one_material("jewel",
+    mat4_translation(vec3(0.0, height * 1.0, 0.0))
+      * mat4_rotation_y(pi / 4.0)
+      * mat4_scale(vec3(0.14, 0.14, 0.14)), stone, 1.0, 0.9);
+  return base + pillar + platform + core + posts + roof + jewel;
+}
+
+scene {
+  let glow = vec3(2.4, 1.35, 0.45);
+  let lantern_l = instances_prefix(
+    mat4_translation(vec3(-1.15, 0.0, 0.35))
+      * stone_lantern(1.25, glow).parts,
+    "lanterns/left");
+  let lantern_r = instances_prefix(
+    mat4_translation(vec3(1.15, 0.0, -0.55))
+      * mat4_rotation_y(0.5)
+      * stone_lantern(1.05, glow * 0.8).parts,
+    "lanterns/right");
+
+  // path of stepping stones between the lanterns
+  let path = collect i in range(5) {
+    instances_one_material("stepping_stone",
+      mat4_translation(vec3(0.18 * sin(f32(i) * 1.7), 0.03,
+                            1.5 - f32(i) * 0.62))
+        * mat4_rotation_y(f32(i) * 0.4)
+        * mat4_scale(vec3(0.62, 0.06, 0.48)),
+      vec3(0.42, 0.43, 0.44), 1.0, 0.95)
+  };
+
+  // ground: dark moss, so the glow reads against it
+  let ground = instances_one_material("ground",
+    mat4_translation(vec3(0.0, -0.05, 0.0))
+      * mat4_scale(vec3(5.2, 0.1, 4.6)),
+    vec3(0.10, 0.16, 0.09), 1.0, 1.0);
+
+  // paper lamp on a post behind: geometry form of emissive.
+  // Base color warm paper, emissive above 1 for intensity.
+  let post = instances_one_material("lamp_post",
+    mat4_translation(vec3(-1.9, 0.75, -1.35))
+      * mat4_scale(vec3(0.07, 1.5, 0.07)),
+    vec3(0.16, 0.11, 0.08), 1.0, 0.85);
+  let lamp = geometry_transform(
+    mat4_translation(vec3(-1.9, 1.72, -1.35)),
+    geometry_material(geometry_sphere(0.30, 24.0, 16.0),
+                      vec3(0.85, 0.72, 0.50), 1.0, 0.9,
+                      vec3(1.6, 1.05, 0.45)));
+
+  let parts = ground + path + lantern_l + lantern_r + post;
+  instance parts;
+  geometry "paper_lamp" lamp;
+
+  note "lanterns" "fire cores glow warm; emissive is self-illumination only, the path is not lit by them";
+
+  assert "two fire cores" instances_count_shape(parts, "fire_core") == 2.0;
+  assert "every part materialed"
+    instances_unmaterialed_count(parts) == 0.0;
+  assert "lamp faces materialed"
+    geometry_unmaterialed_face_count(lamp) == 0.0;
+  output instances_count(parts);
+}

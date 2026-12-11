@@ -190,10 +190,12 @@ class Codegen:
             "declare ptr @rt_instances_empty()",
             "declare ptr @rt_instances_one(ptr, ptr)",
             "declare ptr @rt_instances_one_material(ptr, ptr, float, "
-            "float, float, float, float)",
+            "float, float, float, float, float, float, float)",
             "declare ptr @rt_instances_material(ptr, float, float, "
-            "float, float, float)",
+            "float, float, float, float, float, float)",
             "declare ptr @rt_instances_color(ptr, float, float, float)",
+            "declare ptr @rt_instances_emissive(ptr, float, float, "
+            "float)",
             "declare ptr @rt_instances_merge(ptr, ptr)",
             "declare ptr @rt_instances_collect_append(ptr, ptr)",
             "declare ptr @rt_instances_transform(ptr, ptr)",
@@ -233,8 +235,10 @@ class Codegen:
             "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
             "declare float @rt_geometry_volume(ptr)",
             "declare ptr @rt_geometry_material(ptr, float, float, "
-            "float, float, float)",
+            "float, float, float, float, float, float)",
             "declare ptr @rt_geometry_color(ptr, float, float, float)",
+            "declare ptr @rt_geometry_emissive(ptr, float, float, "
+            "float)",
             "declare ptr @rt_geometry_weld(ptr, float)",
             "declare i32 @rt_geometry_closed(ptr)",
             "declare ptr @rt_geometry_box(float, float, float)",
@@ -1340,10 +1344,18 @@ class Codegen:
                          for i in range(3)]
                 opacity = self.gen_expr(fb, expr.args[3], env)
                 roughness = self.gen_expr(fb, expr.args[4], env)
+                if len(expr.args) == 6:
+                    emissive = self.gen_expr(fb, expr.args[5], env)
+                    ecomps = [self.extract_n(fb, emissive, i, 3)
+                              for i in range(3)]
+                else:
+                    ecomps = ["0.0", "0.0", "0.0"]
                 fb.emit(f"{t} = call ptr @rt_instances_one_material"
                         f"(ptr {gname}, ptr {ptr}, "
                         + ", ".join(f"float {c}" for c in comps)
-                        + f", float {opacity}, float {roughness})")
+                        + f", float {opacity}, float {roughness}, "
+                        + ", ".join(f"float {c}" for c in ecomps)
+                        + ")")
             return t
         if expr.name == "instances_rename":
             parts = self.gen_expr(fb, expr.args[0], env)
@@ -1775,9 +1787,13 @@ class Codegen:
                     f"float {args[2]})")
             return t
         if name in ("instances_material", "instances_color",
-                    "geometry_material", "geometry_color"):
-            # (value, color[, opacity, roughness]) -> same type
-            # (instances v0.37, geometry v0.38)
+                    "instances_emissive", "geometry_material",
+                    "geometry_color", "geometry_emissive"):
+            # (value, color[, opacity, roughness[, emissive]])
+            # -> same type (instances v0.37, geometry v0.38,
+            # emissive v0.57); the partial setters take
+            # (value, vec3) and the full setters without an
+            # emissive argument pass zeros
             comps = [self.extract_n(fb, args[1], i, 3)
                      for i in range(3)]
             t = fb.fresh("material")
@@ -1785,6 +1801,13 @@ class Codegen:
                     + ", ".join(f"float {c}" for c in comps))
             if name in ("instances_material", "geometry_material"):
                 call += f", float {args[2]}, float {args[3]}"
+                if len(args) == 5:
+                    ecomps = [self.extract_n(fb, args[4], i, 3)
+                              for i in range(3)]
+                    call += ", " + ", ".join(
+                        f"float {c}" for c in ecomps)
+                else:
+                    call += ", float 0.0, float 0.0, float 0.0"
             fb.emit(call + ")")
             return t
         if name in ("instances_empty", "splats_empty", "geometry_empty",

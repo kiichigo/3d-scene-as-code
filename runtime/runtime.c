@@ -4,11 +4,15 @@
  * line-oriented and machine-readable so tests (and an LLM) can verify
  * numeric results:
  *   instance [name] <16 floats, column-major>
- *   material <r g b> <opacity> <roughness>   (v0.37; only after an
- *     instance line whose element carries an explicit material --
- *     see below. A separate line, not a suffix on the instance
- *     line, so parsers that only know instance lines keep working
- *     unchanged and simply see the old shape-name coloring.)
+ *   material <r g b> <opacity> <roughness> [<er eg eb>]
+ *     (v0.37; only after an instance line whose element carries
+ *     an explicit material -- see below. A separate line, not a
+ *     suffix on the instance line, so parsers that only know
+ *     instance lines keep working unchanged and simply see the
+ *     old shape-name coloring. The emissive triplet (v0.57) is
+ *     appended only when some component is nonzero, so
+ *     non-emissive output is byte-identical and parsers reading
+ *     the first five values keep working.)
  *   output f32 <v> | output i32 <v> | output bool <0|1>
  *   output vec3 <x y z>
  *   output mat4 <16 floats>
@@ -101,18 +105,27 @@
  *
  * Material attributes (v0.37): an instances element may carry an
  * explicit material -- linear RGB color, opacity, roughness, all
- * clamped to [0, 1] when set -- assigned at creation
- * (instances_one_material) or to a whole set (instances_material /
- * instances_color). Elements without one keep the old behavior:
+ * clamped to [0, 1] when set, plus emissive linear RGB (v0.57;
+ * components clamped to [0, 100] so intensity above 1 is
+ * expressible) -- assigned at creation (instances_one_material)
+ * or to a whole set (instances_material / instances_color /
+ * instances_emissive). Elements without one keep the old behavior:
  * views color them by shape name (palette / hashed hue) and no
  * material line is emitted, so existing output is byte-identical.
  * The material rides along through merge / transform / collect /
  * filter / without / rename / prefix like the shape name and path
- * do. instances_color sets only the color, preserving opacity and
- * roughness (defaults opacity 1, roughness 0.6 when previously
- * unset); instances_material sets all three. Shape name remains
- * the kind/identity; material is appearance only and plays no part
- * in selection queries.
+ * do. instances_material replaces the whole material (emissive
+ * included; the form without an emissive argument sets it to
+ * zero), while instances_color / instances_emissive are partial
+ * setters preserving the rest (defaults when previously unset:
+ * color black for the emissive form -- a pure emitter -- opacity
+ * 1, roughness 0.6). Shape name remains the kind/identity;
+ * material is appearance only and plays no part in selection
+ * queries. Emissive is self-illumination only: views add it to
+ * the shaded color; it casts no light on neighbors (no indirect
+ * light, as before) and does not change shadow behavior (an
+ * opaque emissive part still casts, a transparent one still does
+ * not).
  *
  * Geometry materials (v0.38): a geometry value carries a material
  * table plus one material slot per face (index into the table, or
@@ -125,7 +138,9 @@
  * coloring in the views. Emitted form, only when the table is
  * non-empty (existing output is byte-identical otherwise):
  *   geometry <name> <vcount> <fcount>
- *   geometry_material <r g b> <opacity> <roughness>  (per table entry)
+ *   geometry_material <r g b> <opacity> <roughness> [<er eg eb>]
+ *                               (per table entry; emissive triplet
+ *                                only when nonzero, v0.57)
  *   vertex ...
  *   face <a> <b> <c> <material index or -1>
  * The distinct geometry_material keyword (not "material") keeps
@@ -629,6 +644,8 @@ typedef struct {
     float color[3];    /* linear RGB, clamped [0, 1] */
     float opacity;     /* clamped [0, 1]; 1 = opaque */
     float roughness;   /* clamped [0, 1]; 0 = glossy, 1 = matte */
+    float emissive[3]; /* linear RGB, clamped [0, 100] (v0.57);
+                        * > 1 is intensity headroom for HDR views */
     int has_material;
 } RtInst;
 
@@ -655,13 +672,25 @@ static float clamp01(float v) {
     return v;
 }
 
+/* Emissive components (v0.57): negative / NaN -> 0, capped at 100
+ * so intensity above 1 works but output stays finite. */
+static float clamp_emissive(float v) {
+    if (!(v > 0.0f)) return 0.0f; /* also catches NaN */
+    if (v > 100.0f) return 100.0f;
+    return v;
+}
+
 static void inst_set_material(RtInst *it, float r, float g, float b,
-                              float opacity, float roughness) {
+                              float opacity, float roughness,
+                              float er, float eg, float eb) {
     it->color[0] = clamp01(r);
     it->color[1] = clamp01(g);
     it->color[2] = clamp01(b);
     it->opacity = clamp01(opacity);
     it->roughness = clamp01(roughness);
+    it->emissive[0] = clamp_emissive(er);
+    it->emissive[1] = clamp_emissive(eg);
+    it->emissive[2] = clamp_emissive(eb);
     it->has_material = 1;
 }
 
@@ -678,30 +707,35 @@ RtInstances *rt_instances_one_material(const char *shape,
                                        const float *m,
                                        float r, float g, float b,
                                        float opacity,
-                                       float roughness) {
+                                       float roughness,
+                                       float er, float eg, float eb) {
     RtInstances *out = rt_instances_one(shape, m);
-    inst_set_material(&out->items[0], r, g, b, opacity, roughness);
+    inst_set_material(&out->items[0], r, g, b, opacity, roughness,
+                      er, eg, eb);
     return out;
 }
 
 /* Assign a material to every element of a set (v0.37): the bulk
  * form, for tinting a whole compound result (a desk top, a plant's
- * leaves) without rebuilding it part by part. Any previous
- * material is replaced. */
+ * leaves) without rebuilding it part by part. The whole material
+ * is replaced, emissive included (the language form without an
+ * emissive argument passes zeros here, v0.57). */
 RtInstances *rt_instances_material(RtInstances *a,
                                    float r, float g, float b,
-                                   float opacity, float roughness) {
+                                   float opacity, float roughness,
+                                   float er, float eg, float eb) {
     RtInstances *out = instances_alloc(a->count);
     for (int i = 0; i < a->count; i++) {
         out->items[i] = a->items[i];
         inst_set_material(&out->items[i], r, g, b, opacity,
-                          roughness);
+                          roughness, er, eg, eb);
     }
     return out;
 }
 
-/* Color-only form: opacity and roughness are preserved where a
- * material already exists, defaulted (1 / 0.6) where it does not. */
+/* Color-only form: opacity, roughness and emissive are preserved
+ * where a material already exists, defaulted (1 / 0.6 / black)
+ * where it does not. */
 RtInstances *rt_instances_color(RtInstances *a,
                                 float r, float g, float b) {
     RtInstances *out = instances_alloc(a->count);
@@ -711,8 +745,40 @@ RtInstances *rt_instances_color(RtInstances *a,
                             ? a->items[i].opacity : 1.0f;
         float roughness = a->items[i].has_material
                               ? a->items[i].roughness : 0.6f;
+        float er = a->items[i].has_material
+                       ? a->items[i].emissive[0] : 0.0f;
+        float eg = a->items[i].has_material
+                       ? a->items[i].emissive[1] : 0.0f;
+        float eb = a->items[i].has_material
+                       ? a->items[i].emissive[2] : 0.0f;
         inst_set_material(&out->items[i], r, g, b, opacity,
-                          roughness);
+                          roughness, er, eg, eb);
+    }
+    return out;
+}
+
+/* Emissive-only form (v0.57), mirroring rt_instances_color:
+ * color / opacity / roughness are preserved where a material
+ * exists; where it does not, the element becomes a pure emitter
+ * (black base color, opacity 1, roughness 0.6) -- shape-name
+ * coloring no longer applies once a material exists. */
+RtInstances *rt_instances_emissive(RtInstances *a,
+                                   float er, float eg, float eb) {
+    RtInstances *out = instances_alloc(a->count);
+    for (int i = 0; i < a->count; i++) {
+        out->items[i] = a->items[i];
+        float r = a->items[i].has_material ? a->items[i].color[0]
+                                           : 0.0f;
+        float g = a->items[i].has_material ? a->items[i].color[1]
+                                           : 0.0f;
+        float b = a->items[i].has_material ? a->items[i].color[2]
+                                           : 0.0f;
+        float opacity = a->items[i].has_material
+                            ? a->items[i].opacity : 1.0f;
+        float roughness = a->items[i].has_material
+                              ? a->items[i].roughness : 0.6f;
+        inst_set_material(&out->items[i], r, g, b, opacity,
+                          roughness, er, eg, eb);
     }
     return out;
 }
@@ -799,6 +865,24 @@ float rt_instances_unmaterialed_count(RtInstances *a) {
     return (float)n;
 }
 
+/* One material line (instances "material", geometry
+ * "geometry_material"): color, opacity, roughness, and the
+ * emissive triplet only when some component is nonzero (v0.57),
+ * so non-emissive output is byte-identical to before. */
+static void print_material_line(const char *keyword,
+                                const float color[3], float opacity,
+                                float roughness,
+                                const float emissive[3]) {
+    printf("%s %.9g %.9g %.9g %.9g %.9g", keyword,
+           (double)color[0], (double)color[1], (double)color[2],
+           (double)opacity, (double)roughness);
+    if (emissive[0] != 0.0f || emissive[1] != 0.0f ||
+        emissive[2] != 0.0f)
+        printf(" %.9g %.9g %.9g", (double)emissive[0],
+               (double)emissive[1], (double)emissive[2]);
+    printf("\n");
+}
+
 void rt_instances_emit(RtInstances *a) {
     for (int i = 0; i < a->count; i++) {
         const RtInst *it = &a->items[i];
@@ -813,10 +897,8 @@ void rt_instances_emit(RtInstances *a) {
              * the arena frame reset reclaims it after --summary. */
         }
         if (it->has_material) {
-            printf("material %.9g %.9g %.9g %.9g %.9g\n",
-                   (double)it->color[0], (double)it->color[1],
-                   (double)it->color[2], (double)it->opacity,
-                   (double)it->roughness);
+            print_material_line("material", it->color, it->opacity,
+                                it->roughness, it->emissive);
         }
     }
 }
@@ -2184,7 +2266,8 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
  * Normals are NOT stored; preview/exporters derive them (flat or
  * vertex-averaged), so there is one less attribute to keep
  * consistent under merge/transform. The one stored attribute is
- * material (v0.38): a table of (linear RGB, opacity, roughness)
+ * material (v0.38): a table of (linear RGB, opacity, roughness,
+ * emissive linear RGB since v0.57)
  * plus a slot index per face (-1 = none, name coloring). Per-face
  * slots -- not one material per mesh, not vertex colors -- mirror
  * the per-element instances material: merge/collect of differently
@@ -2218,16 +2301,21 @@ typedef struct {
     float color[3]; /* linear RGB, clamped [0, 1] */
     float opacity;  /* clamped [0, 1]; 1 = opaque */
     float roughness; /* clamped [0, 1]; 0 = glossy, 1 = matte */
+    float emissive[3]; /* linear RGB, clamped [0, 100] (v0.57) */
 } RtMaterial;
 
 static RtMaterial material_make(float r, float g, float b,
-                                float opacity, float roughness) {
+                                float opacity, float roughness,
+                                float er, float eg, float eb) {
     RtMaterial m;
     m.color[0] = clamp01(r);
     m.color[1] = clamp01(g);
     m.color[2] = clamp01(b);
     m.opacity = clamp01(opacity);
     m.roughness = clamp01(roughness);
+    m.emissive[0] = clamp_emissive(er);
+    m.emissive[1] = clamp_emissive(eg);
+    m.emissive[2] = clamp_emissive(eb);
     return m;
 }
 
@@ -2273,7 +2361,10 @@ static int geometry_add_material(RtGeometry *g, RtMaterial m) {
         RtMaterial *e = &g->materials[i];
         if (e->color[0] == m.color[0] && e->color[1] == m.color[1] &&
             e->color[2] == m.color[2] && e->opacity == m.opacity &&
-            e->roughness == m.roughness)
+            e->roughness == m.roughness &&
+            e->emissive[0] == m.emissive[0] &&
+            e->emissive[1] == m.emissive[1] &&
+            e->emissive[2] == m.emissive[2])
             return i;
     }
     if (g->mcount == g->mcap) {
@@ -2403,27 +2494,34 @@ RtGeometry *rt_geometry_merge(RtGeometry *a, RtGeometry *b) {
 }
 
 /* Assign a material to every face (v0.38), mirroring
- * rt_instances_material: previous materials are replaced. */
+ * rt_instances_material: the whole material is replaced,
+ * emissive included (v0.57). */
 RtGeometry *rt_geometry_material(RtGeometry *a,
                                  float r, float g, float b,
-                                 float opacity, float roughness) {
+                                 float opacity, float roughness,
+                                 float er, float eg, float eb) {
     RtGeometry *out = geometry_clone(a);
     out->mcount = 0; /* drop the cloned table */
     int idx = geometry_add_material(
-        out, material_make(r, g, b, opacity, roughness));
+        out, material_make(r, g, b, opacity, roughness,
+                           er, eg, eb));
     for (int i = 0; i < out->fcount; i++)
         out->face_mat[i] = idx;
     return out;
 }
 
-/* Color-only form, mirroring rt_instances_color: opacity and
- * roughness are preserved per face where a material exists,
- * defaulted (1 / 0.6) where it does not. Distinct opacity /
- * roughness combinations stay distinct table entries. */
-RtGeometry *rt_geometry_color(RtGeometry *a,
-                              float r, float g, float b) {
+/* Partial material setters, mirroring rt_instances_color /
+ * rt_instances_emissive: exactly one of new_color / new_emissive
+ * is non-NULL and replaces that part per face; the rest is
+ * preserved where a material exists and defaulted where it does
+ * not (color black for the emissive form, opacity 1, roughness
+ * 0.6, emissive black for the color form). Distinct preserved
+ * combinations stay distinct table entries. */
+static RtGeometry *geometry_partial_material(
+        RtGeometry *a, const float *new_color,
+        const float *new_emissive) {
     RtGeometry *out = geometry_clone(a);
-    /* remap old slot -> recolored slot, built lazily */
+    /* remap old slot -> rewritten slot, built lazily */
     int *remap = NULL;
     if (a->mcount) {
         remap = malloc(sizeof(int) * (size_t)a->mcount);
@@ -2437,19 +2535,51 @@ RtGeometry *rt_geometry_color(RtGeometry *a,
         if (old < 0) {
             if (plain < 0)
                 plain = geometry_add_material(
-                    out, material_make(r, g, b, 1.0f, 0.6f));
+                    out, material_make(
+                             new_color ? new_color[0] : 0.0f,
+                             new_color ? new_color[1] : 0.0f,
+                             new_color ? new_color[2] : 0.0f,
+                             1.0f, 0.6f,
+                             new_emissive ? new_emissive[0] : 0.0f,
+                             new_emissive ? new_emissive[1] : 0.0f,
+                             new_emissive ? new_emissive[2] : 0.0f));
             out->face_mat[i] = plain;
         } else {
-            if (remap[old] < 0)
+            if (remap[old] < 0) {
+                RtMaterial *om = &a->materials[old];
                 remap[old] = geometry_add_material(
-                    out, material_make(r, g, b,
-                                       a->materials[old].opacity,
-                                       a->materials[old].roughness));
+                    out, material_make(
+                             new_color ? new_color[0]
+                                       : om->color[0],
+                             new_color ? new_color[1]
+                                       : om->color[1],
+                             new_color ? new_color[2]
+                                       : om->color[2],
+                             om->opacity, om->roughness,
+                             new_emissive ? new_emissive[0]
+                                          : om->emissive[0],
+                             new_emissive ? new_emissive[1]
+                                          : om->emissive[1],
+                             new_emissive ? new_emissive[2]
+                                          : om->emissive[2]));
+            }
             out->face_mat[i] = remap[old];
         }
     }
     free(remap);
     return out;
+}
+
+RtGeometry *rt_geometry_color(RtGeometry *a,
+                              float r, float g, float b) {
+    float color[3] = {r, g, b};
+    return geometry_partial_material(a, color, NULL);
+}
+
+RtGeometry *rt_geometry_emissive(RtGeometry *a,
+                                 float er, float eg, float eb) {
+    float emissive[3] = {er, eg, eb};
+    return geometry_partial_material(a, NULL, emissive);
 }
 
 /* See rt_instances_collect_append. Face indices are rebased by
@@ -3365,10 +3495,8 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
            a->vcount, a->fcount);
     for (int i = 0; i < a->mcount; i++) {
         RtMaterial *m = &a->materials[i];
-        printf("geometry_material %.9g %.9g %.9g %.9g %.9g\n",
-               (double)m->color[0], (double)m->color[1],
-               (double)m->color[2], (double)m->opacity,
-               (double)m->roughness);
+        print_material_line("geometry_material", m->color,
+                            m->opacity, m->roughness, m->emissive);
     }
     for (int i = 0; i < a->vcount; i++)
         printf("vertex %.9g %.9g %.9g\n",

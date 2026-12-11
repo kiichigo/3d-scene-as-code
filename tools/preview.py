@@ -44,7 +44,8 @@ def main(argv):
             # material line (v0.37) belongs to the previous instance
             name, m, _ = instances[-1]
             instances[-1] = (name, m,
-                             tuple(float(x) for x in parts[1:6]))
+                             tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
             continue
         if parts[0] != "instance":
             continue
@@ -86,9 +87,12 @@ def main(argv):
         ln = (ax * ax + az * az) ** 0.5 or 1.0
         tx, tz = x + ax / ln * 0.5, z + az / ln * 0.5
         if material is not None:
-            # linear RGB -> sRGB bytes for the dot color
+            # linear RGB -> sRGB bytes for the dot color;
+            # emissive (v0.57) adds to the base color
             rgb = []
-            for c in material[:3]:
+            for i, c in enumerate(material[:3]):
+                if len(material) > 5:
+                    c = c + material[5 + i]
                 c = min(max(c, 0.0), 1.0)
                 sr = c * 12.92 if c <= 0.0031308 else \
                     1.055 * c ** (1.0 / 2.4) - 0.055

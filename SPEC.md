@@ -441,20 +441,28 @@ vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連�
 - `m * a` / `instances_transform(m, a)`：全体変換。
 - `instances_count(a)`：要素数（f32）。
 
-### instances の色・材質（v0.37）
+### instances の色・材質（v0.37、発光は v0.57）
 
-要素は明示的な材質（線形RGBの色、不透明度、粗さ）を持てる。
-持たない要素は従来通り形状名で色が決まる（パレット／ハッシュ色）。
-値はすべて [0, 1] にクランプされる。材質は見た目だけの属性で、
+要素は明示的な材質（線形RGBの色、不透明度、粗さ、発光色
+emissive）を持てる。持たない要素は従来通り形状名で色が決まる
+（パレット／ハッシュ色）。色・不透明度・粗さは [0, 1] に、
+発光色の各成分は [0, 100] にクランプされる（1を超える分は
+強度。レンダラは陰影なしで加算してトーンマップする）。
+発光は自己発光のみで、周囲を照らす間接光にはならない。
+影の扱いも変わらない（不透明な発光部品は影を落とし、透明な
+ものは落とさない）。材質は見た目だけの属性で、
 形状名による選択・由来パス・干渉等の意味論には影響しない。
 マージ・全体変換・collect・filter・without・rename・prefix を
 通して保持される。
 
-- `instances_one_material("glass", m, color, opacity, roughness)`：
-  材質付きの単一要素。`color` は vec3（線形RGB）、`opacity` は
-  f32（1=不透明）、`roughness` は f32（0=光沢、1=マット）。
-- `instances_material(a, color, opacity, roughness)`：集合の全要素
-  に材質を一括設定（既存の材質は置き換え）。コンパウンド結果の
+- `instances_one_material("glass", m, color, opacity, roughness
+  [, emissive])`：材質付きの単一要素。`color` は vec3（線形
+  RGB）、`opacity` は f32（1=不透明）、`roughness` は f32
+  （0=光沢、1=マット）、`emissive` は vec3（線形RGB、省略時
+  ゼロ）。
+- `instances_material(a, color, opacity, roughness[, emissive])`：
+  集合の全要素に材質を一括設定（材質全体の置き換え。emissive
+  引数を省略すると発光はゼロになる）。コンパウンド結果の
   一部だけ変える場合は形状名で選んでから付ける定型：
   `instances_without(parts, "desk_top") +
    instances_material(instances_filter(parts, "desk_top"),
@@ -470,8 +478,15 @@ vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連�
   見慣れた sRGB の値より小さい数値になる（ウォールナット
   0.23/0.13/0.07、葉 0.07/0.35/0.10、ガラス 0.55/0.75/0.85
   が目安）。
-- `instances_color(a, color)`：色だけを設定。不透明度・粗さは
-  既存の材質があれば保持、無ければ既定（1 / 0.6）になる。
+- `instances_color(a, color)`：色だけを設定。不透明度・粗さ・
+  発光は既存の材質があれば保持、無ければ既定（1 / 0.6 / ゼロ）
+  になる。
+- `instances_emissive(a, emissive)`（v0.57）：発光だけを設定。
+  色・不透明度・粗さは既存の材質があれば保持、無ければ既定
+  （黒 / 1 / 0.6）になり、純粋な発光体になる（形状名色は
+  適用されなくなる）。形状／由来パス単位は `lib/paint.scene`
+  の `glow_shape(parts, name, emissive)` /
+  `glow_path(parts, path, emissive)`。
 - `instances_material_count(a)` /
   `instances_unmaterialed_count(a)`（v0.49）：明示材質を持つ
   要素数／形状名色に落ちる要素数（f32）。和は
@@ -484,12 +499,17 @@ vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連�
      instances_filter_path(parts, "cafe/chairs"))`。
 
 出力では材質を持つ要素の instance 行の直後に
-`material <r> <g> <b> <opacity> <roughness>` 行が出る（下記
-出力形式）。ビュー側の扱い：レンダラは色・粗さ（鏡面反射）・
-透明（背面から合成、影は落とさない）を使う。等角投影
-プレビューは色と透明ブレンド。USDエクスポートは displayColor /
-displayOpacity と UsdPreviewSurface バインディング
-（diffuseColor / opacity / roughness）。構造的差分は
+`material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]`
+行が出る（発光三つ組はどれか非ゼロのときだけ付くので、
+発光なしの出力は従来とバイト同一。下記出力形式）。
+ビュー側の扱い：レンダラは色・粗さ（鏡面反射）・透明
+（背面から合成、影は落とさない）・発光（陰影なし加算）を
+使う。等角投影プレビューは色・透明ブレンド・発光加算。
+USDエクスポートは displayColor / displayOpacity と
+UsdPreviewSurface バインディング（diffuseColor / opacity /
+roughness / emissiveColor。1超えもそのまま）。glTFは
+emissiveFactor（1超えは KHR_materials_emissive_strength に
+強度を分離）。OBJ/MTLは Ke。構造的差分は発光だけの違いも
 material-changed として報告する。
 
 ```text
@@ -501,7 +521,8 @@ let leaves = instances_color(plant_parts, vec3(0.07, 0.35, 0.10));
 ```
 
 実例は `examples/materials.scene`（カフェ風：ウォールナット天板、
-緑の椅子と葉、光沢のある赤いカウンター、壁の窓ガラス）。
+緑の椅子と葉、光沢のある赤いカウンター、壁の窓ガラス）と
+`examples/emissive.scene`（石灯籠の火袋と紙ランプの発光）。
 
 ### instances への問い合わせ
 
@@ -845,20 +866,26 @@ assert "vase is closed" geometry_closed(vase);
 任意多角形プロファイルの押し出し・任意曲線の掃引は
 配列型（v0.27）で書けるようになった（上記3操作）。
 
-### geometry の色・材質（v0.38）
+### geometry の色・材質（v0.38、発光は v0.57）
 
 メッシュは面ごとの材質スロット（材質テーブルへの添字、無ければ
 -1）を持てる。instances の要素単位材質（v0.37）のメッシュ版で、
 意味・命名・既定値は揃えてある。材質を持たない面は従来通り
-geometry 名で色が決まる。値は [0, 1] クランプ。マージ・collect・
-全体変換・weld・skin を通して保持される。
+geometry 名で色が決まる。色・不透明度・粗さは [0, 1]、
+発光色は [0, 100] クランプ（instances と同じ）。マージ・
+collect・全体変換・weld・skin を通して保持される。
 
-- `geometry_material(g, color, opacity, roughness)`：全ての面に
-  材質を一括設定（既存の材質は置き換え）。`color` は vec3
-  （線形RGB）、`opacity` は f32（1=不透明）、`roughness` は
-  f32（0=光沢、1=マット）。
-- `geometry_color(g, color)`：色だけを設定。不透明度・粗さは
-  面ごとに既存の材質があれば保持、無ければ既定（1 / 0.6）。
+- `geometry_material(g, color, opacity, roughness[, emissive])`：
+  全ての面に材質を一括設定（材質全体の置き換え。emissive
+  引数を省略すると発光はゼロ）。`color` は vec3（線形RGB）、
+  `opacity` は f32（1=不透明）、`roughness` は f32（0=光沢、
+  1=マット）、`emissive` は vec3（線形RGB）。
+- `geometry_color(g, color)`：色だけを設定。不透明度・粗さ・
+  発光は面ごとに既存の材質があれば保持、無ければ既定
+  （1 / 0.6 / ゼロ）。
+- `geometry_emissive(g, emissive)`（v0.57）：発光だけを設定。
+  色・不透明度・粗さは面ごとに保持、無ければ既定
+  （黒 / 1 / 0.6）。
 - `geometry_material_face_count(g)` /
   `geometry_unmaterialed_face_count(g)`（v0.49）：材質スロットを
   持つ面数／持たない（-1、geometry 名色）面数（f32）。和は
@@ -875,13 +902,17 @@ geometry 名で色が決まる。値は [0, 1] クランプ。マージ・collec
 出力では材質テーブルが `geometry_material` 行（テーブル要素
 ごと）としてヘッダ直後に出て、face 行に材質スロットが第4要素
 として付く（テーブルが空ならどちらも出ず、既存出力はバイト
-同一。下記出力形式）。ビュー側の扱い：レンダラは面ごとに
-色・粗さ・透明（背面合成、影なし）を使う。ジオメトリ
-プレビューは面色＋透明ブレンド。USDは面が一様なら Mesh への
+同一。発光三つ組は非ゼロのときだけ付く。下記出力形式）。
+ビュー側の扱い：レンダラは面ごとに色・粗さ・透明
+（背面合成、影なし）・発光（陰影なし加算）を使う。
+ジオメトリプレビューは面色＋透明ブレンド＋発光加算。
+USDは面が一様なら Mesh への
 直接バインディング、混在すれば uniform（面ごと）displayColor /
 displayOpacity＋材質ごとの GeomSubset バインディング
-（instances と同じ /World/Materials テーブルを共有）。OBJは
-兄弟 .mtl（Kd=線形RGB、d=不透明度、Pr=粗さ）＋usemtl。
+（instances と同じ /World/Materials テーブルを共有、発光は
+emissiveColor）。glTFは emissiveFactor（1超えは
+KHR_materials_emissive_strength）。OBJは兄弟 .mtl
+（Kd=線形RGB、Ke=発光、d=不透明度、Pr=粗さ）＋usemtl。
 
 ```text
 let ceramic = geometry_material(vase_parts,
@@ -1260,13 +1291,20 @@ instances_empty() -> instances
 instances_one(name: shape, m: mat4) -> instances
     // 形状名はリテラルでも shape 値でもよい（v0.51）
 instances_one_material(name: shape, m: mat4, color: vec3,
-                       opacity: f32, roughness: f32) -> instances
-    // 材質付き単一要素（v0.37）。色は線形RGB、値は[0,1]クランプ
+                       opacity: f32, roughness: f32
+                       [, emissive: vec3]) -> instances
+    // 材質付き単一要素（v0.37、発光 v0.57）。色は線形RGBで
+    // [0,1]、発光は線形RGBで [0,100] クランプ（1超えは強度）
 instances_material(a, color: vec3, opacity: f32,
-                   roughness: f32) -> instances
-    // 全要素に材質を一括設定（置き換え）
+                   roughness: f32[, emissive: vec3]) -> instances
+    // 全要素に材質を一括設定（材質全体の置き換え。emissive
+    // 省略時は発光ゼロ）
 instances_color(a, color: vec3) -> instances
-    // 色だけ設定（不透明度・粗さは保持、無ければ 1 / 0.6）
+    // 色だけ設定（不透明度・粗さ・発光は保持、無ければ
+    // 1 / 0.6 / ゼロ）
+instances_emissive(a, emissive: vec3) -> instances
+    // 発光だけ設定（v0.57。色・不透明度・粗さは保持、
+    // 無ければ黒 / 1 / 0.6 の純粋な発光体）
 instances_material_count(a) -> f32     // 明示材質を持つ要素数（v0.49）
 instances_unmaterialed_count(a) -> f32 // 形状名色に落ちる要素数
 instances_merge(a, b) -> instances
@@ -1305,10 +1343,15 @@ splats_bounds_max(a) -> vec3
 geometry_empty() -> geometry
 geometry_merge(a, b) -> geometry
 geometry_transform(m, a) -> geometry
-geometry_material(g, color: vec3, opacity, roughness) -> geometry
-    // 全面に材質を設定（v0.38）
+geometry_material(g, color: vec3, opacity, roughness
+                  [, emissive: vec3]) -> geometry
+    // 全面に材質を設定（v0.38、発光 v0.57。emissive 省略時は
+    // 発光ゼロ）
 geometry_color(g, color: vec3) -> geometry
-    // 色だけ設定（不透明度・粗さは保持、既定 1 / 0.6）
+    // 色だけ設定（不透明度・粗さ・発光は保持、既定 1 / 0.6 / ゼロ）
+geometry_emissive(g, emissive: vec3) -> geometry
+    // 発光だけ設定（v0.57。色・不透明度・粗さは保持、
+    // 既定 黒 / 1 / 0.6）
 geometry_material_face_count(g) -> f32     // 材質スロットを持つ面数（v0.49）
 geometry_unmaterialed_face_count(g) -> f32 // スロット -1 の面数
 geometry_weld(g, eps) -> geometry              // 位置量子化の溶接
@@ -1777,19 +1820,23 @@ compound table_set(table_w: f32, table_d: f32, table_h: f32,
         footprint_min: vec3, footprint_max: vec3, valid: bool, ...)
 
 // lib/paint.scene — 形状・由来パスごとの塗り分けヘルパー
-// （v0.51/v0.52）。without＋filter 定型を形状名／パス引数で
-// 一般化。由来パス保持、塗った要素は末尾へ移る。存在しない
-// 名前・パスは空振り
+// （v0.51/v0.52、発光は v0.57）。without＋filter 定型を
+// 形状名／パス引数で一般化。由来パス保持、塗った要素は末尾へ
+// 移る。存在しない名前・パスは空振り
 compound paint_shape(parts: instances, name: shape, color: vec3,
                      opacity: f32, roughness: f32)
     -> (parts: instances)
 compound tint_shape(parts: instances, name: shape, color: vec3)
-    -> (parts: instances)   // 色のみ（不透明度・粗さは保持／既定）
+    -> (parts: instances)   // 色のみ（他は保持／既定）
 compound paint_path(parts: instances, path: path, color: vec3,
                     opacity: f32, roughness: f32)
     -> (parts: instances)
 compound tint_path(parts: instances, path: path, color: vec3)
     -> (parts: instances)   // 色のみ（同上）
+compound glow_shape(parts: instances, name: shape, emissive: vec3)
+    -> (parts: instances)   // 発光のみ（v0.57。他は保持／既定）
+compound glow_path(parts: instances, path: path, emissive: vec3)
+    -> (parts: instances)   // 発光のみ（同上）
 
 ## 最小の実例
 
@@ -1964,13 +2011,16 @@ python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 ```text
 instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>。
                                 // 由来パス付きでは <path>/<shape>（v0.20）
-material <r> <g> <b> <opacity> <roughness>
+material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]
                                 // 材質を持つ要素のみ、直前の instance 行に
-                                // 対して出る（v0.37）。色は線形RGB
+                                // 対して出る（v0.37）。色・発光は線形RGB。
+                                // 発光三つ組は非ゼロのときだけ付く
+                                // （v0.57。発光なしは従来とバイト同一）
 geometry <name|(none)> <vertex_count> <face_count>
-geometry_material <r> <g> <b> <opacity> <roughness>
+geometry_material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]
                                 // 材質テーブル要素ごと、ヘッダ直後
-                                // （v0.38。テーブルが空なら出ない）
+                                // （v0.38。テーブルが空なら出ない。
+                                // 発光三つ組は非ゼロのときだけ、v0.57）
 vertex <x> <y> <z>              // 頂点数だけ続く
 face <a> <b> <c> [<material_slot>]
                                 // 面数だけ続く（0始まりインデックス）。

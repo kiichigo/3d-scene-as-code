@@ -1,0 +1,4 @@
+scene {
+  instance instances_emissive(
+    instances_one("lamp", mat4_identity()), 1.0);
+}

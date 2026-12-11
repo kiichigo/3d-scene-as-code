@@ -3,8 +3,10 @@
 
 Case format: tests/cases/<name>.scene plus <name>.json:
   {"instances": [{"name": "root" (optional), "m": [16 floats column-major],
-                  "material": [r, g, b, opacity, roughness] or null
-                  (optional; checked only when present, v0.37)}],
+                  "material": [r, g, b, opacity, roughness] or
+                  [r, g, b, opacity, roughness, er, eg, eb] or null
+                  (optional; checked only when present, v0.37;
+                  emissive v0.57, omitted triplet = zero)}],
    "outputs":   [{"kind": "f32", "v": 1.5},
                  {"kind": "vec3", "v": [x, y, z]},
                  {"kind": "bool", "v": 1},
@@ -40,7 +42,9 @@ Optional keys:
       -- expected `note` lines in emission order (v0.39); the
          summary block may carry the same list under "notes"
   "geometries": [{"name": "vase", "vertices": N, "faces": M,
-                  "materials": [[r,g,b,opacity,roughness], ...],
+                  "materials": [[r,g,b,opacity,roughness] or
+                                [r,g,b,opacity,roughness,er,eg,eb],
+                                ...],
                   "face_materials": [slot or -1 per face]}, ...]
       -- expected geometry blocks (header counts; vertex/face lines
          are counted and cross-checked), v0.12; materials /
@@ -133,7 +137,7 @@ def parse_output(text):
         elif parts[0] == "geometry_material":
             assert geo is not None, \
                 f"geometry_material outside geometry: {line!r}"
-            assert len(parts) == 6, \
+            assert len(parts) in (6, 9), \
                 f"bad geometry_material line: {line!r}"
             geo["materials"].append([float(x) for x in parts[1:]])
         elif parts[0] == "face":
@@ -153,7 +157,8 @@ def parse_output(text):
             geo["face_lines"] += 1
         elif parts[0] == "material":
             assert instances, "material line before any instance"
-            assert len(parts) == 6, f"bad material line: {line!r}"
+            assert len(parts) in (6, 9), \
+                f"bad material line: {line!r}"
             instances[-1]["material"] = [float(x) for x in parts[1:]]
         elif parts[0] == "instance":
             rest = parts[1:]
@@ -306,8 +311,11 @@ def check_case(name, src, expected, workdir):
                 else:
                     assert got["material"] is not None, \
                         "instance material missing"
-                    for i, (g, e) in enumerate(
-                            zip(got["material"], exp["material"])):
+                    got_m = got["material"] + [0.0] * (
+                        8 - len(got["material"]))
+                    exp_m = exp["material"] + [0.0] * (
+                        8 - len(exp["material"]))
+                    for i, (g, e) in enumerate(zip(got_m, exp_m)):
                         assert close(g, e), \
                             f"instance material[{i}] {g} != {e}"
 
@@ -335,6 +343,8 @@ def check_case(name, src, expected, workdir):
                 f"geometry materials {got['materials']} != " \
                 f"{exp['materials']}"
             for gm, em in zip(got["materials"], exp["materials"]):
+                gm = gm + [0.0] * (8 - len(gm))
+                em = em + [0.0] * (8 - len(em))
                 for g, e in zip(gm, em):
                     assert close(g, e), \
                         f"geometry material {gm} != {em}"

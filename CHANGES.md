@@ -1541,14 +1541,45 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   次候補へ（検証の統一、発光材質、地面高さ問い合わせ）。
   詳細は EXPERIMENTS.md 実験6。言語・ランタイムは無変更。
 
+## v0.57：発光材質（emissive）
+
+- 実験6（日本庭園）で石灯籠の火袋など「光っている」部品を
+  表せなかった摩擦への手当て。材質属性（v0.37/v0.38）に
+  発光色 emissive（線形RGB、各成分 [0, 100] クランプで
+  1超えは強度）を追加。instances / geometry 両方で対称。
+- API：全面設定 `instances_material` / `geometry_material` /
+  `instances_one_material` に emissive 引数のオーバーロード
+  （省略時は発光ゼロ＝材質全体の置き換え）、部分設定
+  `instances_emissive` / `geometry_emissive` を新設
+  （他成分は保持、材質なしでは黒 / 1 / 0.6 の純粋な発光体）。
+  `instances_color` / `geometry_color` は発光を保持するよう
+  変更。lib/paint に `glow_shape` / `glow_path` 追加。
+  組み込みは136本。
+- 出力形式：material / geometry_material 行の末尾に発光
+  三つ組を非ゼロのときだけ追加。発光なしの出力は従来と
+  バイト同一（materials / geometry_materials / 改修版
+  カフェで実測）。自己発光のみで間接光はなし、影の扱いは
+  不変（不透明な発光部品は影を落とす）。
+- ビュー・出口：レンダラは陰影なし加算（トーンマップで
+  飽和）、プレビュー類も加算、USDは emissiveColor
+  （1超えそのまま、pxr読み戻し検証）、glTFは
+  emissiveFactor＋1超えは KHR_materials_emissive_strength
+  に分離、OBJ/MTLは Ke。構造的差分は発光だけの違いも
+  material-changed。
+- 実例 `examples/emissive.scene`（石灯籠2基の火袋＋紙ランプ
+  球）。レンダ画像 `build/emissive_render.png` 目視確認済み。
+- テスト4ケース追加（93_emissive、94_emissive_geometry、
+  err_emissive_type、err_emissive_args）、計235ケース。
+  既存の err_material_args の期待文言を新署名に更新。
+
 ## 現在の状態
 
-- テスト231ケース全合格＋プレビューZバッファの単体確認
+- テスト235ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証12件＋実USD（pxr）検証9件＋PLYエクスポート検証6件
-  ＋glTFエクスポート検証6件
+  ＋glTFエクスポート検証7件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証3件＋ジオメトリプレビュー検証1件
-  ＋レンダラ検証11件＋干渉チェックCLI検証7件＋構造的差分検証23件
+  ＋レンダラ検証12件＋干渉チェックCLI検証7件＋構造的差分検証23件
   ＋collect蓄積検証7件。
   最適化後にコンパウンド呼び出しが
   残らないことも毎回検証している。

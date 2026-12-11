@@ -188,8 +188,21 @@ def test_geometry_materials():
         parse_obj(out)
         assert LAST_MTL is None and not LAST_USEMTL
         assert not os.path.exists(os.path.join(td, "g.mtl"))
+    # emissive (v0.57): Ke in the .mtl for the paper lamp;
+    # the non-emissive scene above has no Ke
+    assert "\nKe " not in mtl, mtl
+    scene = os.path.join(ROOT, "examples", "emissive.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "em.obj")
+        r = run_tool([os.path.join(ROOT, "tools", "export_obj.py"),
+                      scene, "-o", out])
+        assert r.returncode == 0, r.stdout + r.stderr
+        with open(os.path.join(td, "em.mtl")) as f:
+            mtl = f.read()
+    assert "Ke 1.6" in mtl and "0.449999988" in mtl, mtl
     print(f"  geometry materials: {len(distinct)} materials in "
-          ".mtl, usemtl runs match, plain scene has no .mtl")
+          ".mtl, usemtl runs match, plain scene has no .mtl, "
+          "emissive Ke ok")
 
 
 def main():

@@ -26,7 +26,9 @@ Materials (v0.37): an element with an explicit material (a
 "material" line after its instance line) gets displayColor from
 its linear-RGB color, primvars:displayOpacity when opacity < 1,
 and a material:binding to a UsdPreviewSurface under
-/World/Materials (diffuseColor / opacity / roughness), one
+/World/Materials (diffuseColor / opacity / roughness, plus
+emissiveColor when the material emits, v0.57 -- values above 1
+are written as-is, UsdPreviewSurface allows HDR emissive), one
 Material prim per distinct material value. Elements without a
 material keep shape-name displayColor and no binding, exactly as
 before. With --frames the material must be identical across
@@ -428,7 +430,10 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
     if materials:
         lines.append('    def Scope "Materials"')
         lines.append("    {")
-        for mi, (r, g, b, opacity, roughness) in enumerate(materials):
+        for mi, mat in enumerate(materials):
+            # pad pre-v0.57 5-tuples (no emissive)
+            r, g, b, opacity, roughness = mat[:5]
+            er, eg, eb = mat[5:8] if len(mat) > 5 else (0, 0, 0)
             lines.append(f'        def Material "mat_{mi}"')
             lines.append("        {")
             lines.append("            token outputs:surface.connect "
@@ -445,6 +450,10 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
                          f"{fmt(opacity)}")
             lines.append(f"                float inputs:roughness = "
                          f"{fmt(roughness)}")
+            if er or eg or eb:
+                lines.append(
+                    f"                color3f inputs:emissiveColor"
+                    f" = ({fmt(er)}, {fmt(eg)}, {fmt(eb)})")
             lines.append("                token outputs:surface")
             lines.append("            }")
             lines.append("        }")
@@ -625,7 +634,8 @@ def run_scene(scene, frames, dt, t0):
             geo = (name, [], [], [], [])
             current["geometries"].append(geo)
         elif parts[0] == "geometry_material" and geo is not None:
-            geo[3].append(tuple(float(x) for x in parts[1:6]))
+            geo[3].append(tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "vertex" and geo is not None:
             geo[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and geo is not None:
@@ -635,7 +645,8 @@ def run_scene(scene, frames, dt, t0):
                 and current["instances"]:
             name, m, _ = current["instances"][-1]
             current["instances"][-1] = (
-                name, m, tuple(float(x) for x in parts[1:6]))
+                name, m, tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "instance" and current is not None:
             rest = parts[1:]
             name = None

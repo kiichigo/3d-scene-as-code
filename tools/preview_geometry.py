@@ -87,7 +87,8 @@ def parse_geometry_output(text):
                        int(parts[3])]
             geometries.append(current)
         elif parts[0] == "geometry_material" and current is not None:
-            current[3].append(tuple(float(x) for x in parts[1:6]))
+            current[3].append(tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
         elif parts[0] == "vertex" and current is not None:
             current[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and current is not None:
@@ -141,9 +142,13 @@ def collect_triangles(geometries):
             if 0 <= slot < len(materials):
                 mat = materials[slot]
                 base = linear_to_srgb255(mat[:3])
+                # emissive (v0.57) is not shaded; added below
+                glow = linear_to_srgb255(mat[5:8]) \
+                    if len(mat) > 5 else (0, 0, 0)
                 alpha = mat[3]
             else:
                 base = name_base
+                glow = (0, 0, 0)
                 alpha = 1.0
             pts = [verts[i] for i in face]
             e1 = tuple(pts[1][k] - pts[0][k] for k in range(3))
@@ -156,7 +161,8 @@ def collect_triangles(geometries):
             nn = normalize(n)
             shade = 0.45 + 0.55 * max(
                 0.0, sum(nn[k] * light[k] for k in range(3)))
-            rgb = tuple(min(255, int(c * shade)) for c in base)
+            rgb = tuple(min(255, int(c * shade) + g)
+                        for c, g in zip(base, glow))
             depths = [sum(p[k] * view[k] for k in range(3))
                       for p in pts]
             tris.append(([project(p) for p in pts], depths, rgb,

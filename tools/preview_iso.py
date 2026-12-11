@@ -8,7 +8,8 @@ sets built from scaled boxes (chair, desk, ...) read as solid shapes.
 Faces are shaded by orientation and colored by shape name, unless the
 element carries an explicit material (v0.37: a "material" line after
 the instance line), in which case its linear-RGB color is used and
-opacity < 1 blends over what is behind it. PNG output
+opacity < 1 blends over what is behind it; emissive (v0.57) is
+added unshaded on top. PNG output
 rasterizes with a per-pixel z-buffer (depth interpolated across each
 face), so a large panel cannot paint over small parts in front of it
 just because its face center is nearer; SVG output keeps the simpler
@@ -111,7 +112,8 @@ def linear_to_srgb255(color):
 
 def inst_parts(inst):
     """Instance tuples are (name, m) or (name, m, material) where
-    material is (r, g, b, opacity, roughness) or None (v0.37)."""
+    material is (r, g, b, opacity, roughness, er, eg, eb) or
+    None (v0.37; emissive zero-padded when absent, v0.57)."""
     if len(inst) == 3:
         return inst
     return inst[0], inst[1], None
@@ -142,9 +144,13 @@ def collect_faces(instances):
         corners = [transform(m, c) for c in CORNERS]
         if material is not None:
             base = linear_to_srgb255(material[:3])
+            # emissive (v0.57) is not shaded; added per face below
+            glow = linear_to_srgb255(material[5:8]) \
+                if len(material) > 5 else (0, 0, 0)
             alpha = material[3]
         else:
             base = shape_color(name)
+            glow = (0, 0, 0)
             alpha = 1.0
         for face in FACES:
             pts = [corners[i] for i in face]
@@ -158,7 +164,8 @@ def collect_faces(instances):
             nn = normalize(n)
             shade = 0.45 + 0.55 * max(0.0, sum(nn[k] * light[k]
                                                for k in range(3)))
-            rgb = tuple(min(255, int(c * shade)) for c in base)
+            rgb = tuple(min(255, int(c * shade) + g)
+                        for c, g in zip(base, glow))
             center = tuple(sum(p[k] for p in pts) / 4 for k in range(3))
             depth = sum(center[k] * view[k] for k in range(3))
             vdepths = [sum(p[k] * view[k] for k in range(3)) for p in pts]
@@ -346,7 +353,8 @@ def run_scene(scene):
             # material line (v0.37) belongs to the previous instance
             name, m, _ = instances[-1]
             instances[-1] = (name, m,
-                             tuple(float(x) for x in parts[1:6]))
+                             tuple(float(x) for x in parts[1:9])
+                             + (0.0,) * (9 - len(parts)))
             continue
         if parts[0] != "instance":
             continue

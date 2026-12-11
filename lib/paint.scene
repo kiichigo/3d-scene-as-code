@@ -5,6 +5,8 @@
 // tint_shape(parts, name, color) -> (parts)
 // paint_path(parts, path, color, opacity, roughness) -> (parts)
 // tint_path(parts, path, color) -> (parts)
+// glow_shape(parts, name, emissive) -> (parts)   (v0.57)
+// glow_path(parts, path, emissive) -> (parts)
 //
 // The without+filter idiom for giving every element of one shape
 // kind an explicit material, as one compound now that shape
@@ -56,4 +58,24 @@ compound tint_path(parts: instances, path: path, color: vec3)
     -> (parts: instances) {
   return instances_without_path(parts, path)
     + instances_color(instances_filter_path(parts, path), color);
+}
+
+// glow_shape(parts, name, emissive) -> (parts)          (v0.57)
+// glow_path(parts, path, emissive) -> (parts)
+//
+// The emissive counterpart of tint_shape / tint_path: set the
+// emissive color of one shape kind / provenance subtree,
+// preserving color / opacity / roughness (instances_emissive).
+// Elements without a material become pure emitters (black base).
+compound glow_shape(parts: instances, name: shape, emissive: vec3)
+    -> (parts: instances) {
+  return instances_without(parts, name)
+    + instances_emissive(instances_filter(parts, name), emissive);
+}
+
+compound glow_path(parts: instances, path: path, emissive: vec3)
+    -> (parts: instances) {
+  return instances_without_path(parts, path)
+    + instances_emissive(instances_filter_path(parts, path),
+                         emissive);
 }

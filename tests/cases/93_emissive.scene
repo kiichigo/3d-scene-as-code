@@ -1,0 +1,26 @@
+// Emissive material (v0.57): emissive linear RGB on elements.
+// Full setters take an optional emissive argument (absent = zero,
+// whole material replaced); instances_color / instances_emissive
+// are partial setters preserving the rest. Emissive components
+// clamp to [0, 100] (above 1 is intensity); the output triplet
+// is omitted when all zero, so non-emissive output is unchanged.
+scene {
+  // creation form with emissive above 1
+  let lamp = instances_one_material("lamp",
+    mat4_translation(vec3(0.0, 1.0, 0.0)),
+    vec3(0.1, 0.1, 0.1), 1.0, 0.6, vec3(2.4, 1.35, 0.45));
+  // emissive-only on an unmaterialed element: pure emitter
+  // (black base, opacity 1, roughness 0.6 defaults)
+  let pure = instances_emissive(
+    instances_one("core", mat4_translation(vec3(1.0, 0.0, 0.0))),
+    vec3(0.0, 0.5, 3.0));
+  // color-only preserves emissive
+  let recolored = instances_color(lamp, vec3(0.2, 0.2, 0.2));
+  // full material without emissive argument resets it to zero
+  let repainted = instances_material(lamp, vec3(0.3, 0.3, 0.3),
+                                     1.0, 0.5);
+  // bulk form with emissive; clamping to [0, 100]
+  let clamped = instances_material(pure, vec3(0.0, 0.0, 0.0),
+                                   1.0, 0.6, vec3(-1.0, 0.5, 200.0));
+  instance lamp + pure + recolored + repainted + clamped;
+}

@@ -477,11 +477,52 @@ def test_collision_extras():
           "excludes, opt-in default ok")
 
 
+def test_emissive():
+    """Emissive (v0.57): emissiveFactor, with intensity above 1
+    factored into KHR_materials_emissive_strength; no extension
+    declared when nothing emits."""
+    scene = os.path.join(ROOT, "examples", "emissive.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "emissive.glb")
+        export(scene, out)
+        g = Gltf(out)
+    assert g.json.get("extensionsUsed") == [
+        "KHR_materials_emissive_strength"], g.json.get(
+            "extensionsUsed")
+    glowing = [m for m in g.json["materials"]
+               if "emissiveFactor" in m]
+    assert glowing, g.json["materials"]
+    for m in glowing:
+        assert all(0.0 <= c <= 1.0 for c in m["emissiveFactor"]), m
+        ext = m["extensions"]["KHR_materials_emissive_strength"]
+        assert ext["emissiveStrength"] > 1.0, m
+    # fire core: emissive (2.4, 1.35, 0.45) -> factor normalized
+    # by 2.4, strength 2.4; product reproduces the authored value
+    core = [m for m in glowing
+            if close(m["extensions"]
+                     ["KHR_materials_emissive_strength"]
+                     ["emissiveStrength"], 2.4, 1e-6)]
+    assert core, glowing
+    product = [c * 2.4 for c in core[0]["emissiveFactor"]]
+    assert seq_close(product, [2.4, 1.35, 0.45], 1e-6), product
+    # non-emissive scene: no emissiveFactor, no extensionsUsed
+    scene = os.path.join(ROOT, "examples", "materials.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "materials.glb")
+        export(scene, out)
+        g = Gltf(out)
+    assert "extensionsUsed" not in g.json
+    assert all("emissiveFactor" not in m
+               for m in g.json["materials"])
+    print("  emissive: emissiveFactor + emissive_strength "
+          "extension, absent when nothing emits")
+
+
 def main():
     tests = [test_instances_and_materials,
              test_geometry_materials, test_animation,
              test_morph_targets, test_errors,
-             test_collision_extras]
+             test_collision_extras, test_emissive]
     passed = failed = 0
     for test in tests:
         try:

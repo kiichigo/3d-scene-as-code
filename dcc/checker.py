@@ -129,15 +129,22 @@ BUILTINS = {
     "instances_count": [(["instances"], "f32")],
     # Material attributes (v0.37): explicit linear-RGB color /
     # opacity / roughness per element, replacing shape-name
-    # coloring in the views. instances_material sets all three on
-    # every element; instances_color sets the color only
-    # (opacity/roughness preserved, defaulted 1 / 0.6 when unset).
-    # Values are clamped to [0, 1] by the runtime. The single-part
+    # coloring in the views. instances_material sets the whole
+    # material on every element (the 5-argument form adds an
+    # emissive linear-RGB vec3, v0.57; without it emissive is
+    # zero); instances_color / instances_emissive are partial
+    # setters preserving the rest (defaulted when unset: color
+    # black for the emissive form, opacity 1, roughness 0.6).
+    # Color/opacity/roughness clamp to [0, 1], emissive
+    # components to [0, 100] (> 1 is intensity). The single-part
     # form instances_one_material is a SPECIAL_BUILTIN below
     # (shape name literal).
     "instances_material": [(["instances", "vec3", "f32", "f32"],
-                            "instances")],
+                            "instances"),
+                           (["instances", "vec3", "f32", "f32",
+                             "vec3"], "instances")],
     "instances_color": [(["instances", "vec3"], "instances")],
+    "instances_emissive": [(["instances", "vec3"], "instances")],
     # Material coverage queries (v0.49): how many elements carry
     # an explicit material vs fall back to shape-name coloring.
     # Counts (not a bool) so a coverage assert failure shows how
@@ -195,13 +202,18 @@ BUILTINS = {
     # two faces): verification queries, like bounds for instances.
     "geometry_volume": [(["geometry"], "f32")],
     # Material attributes (v0.38): per-face material slots over a
-    # material table, mirroring instances_material / _color.
-    # geometry_material sets all faces; geometry_color sets the
-    # color only (opacity/roughness preserved, defaulted 1 / 0.6).
+    # material table, mirroring instances_material / _color /
+    # _emissive (emissive v0.57). geometry_material sets all
+    # faces (whole material replaced); geometry_color /
+    # geometry_emissive set one part only (the rest preserved,
+    # defaulted as on the instances side).
     # Merging differently materialed meshes keeps both materials.
     "geometry_material": [(["geometry", "vec3", "f32", "f32"],
-                           "geometry")],
+                           "geometry"),
+                          (["geometry", "vec3", "f32", "f32",
+                            "vec3"], "geometry")],
     "geometry_color": [(["geometry", "vec3"], "geometry")],
+    "geometry_emissive": [(["geometry", "vec3"], "geometry")],
     # Material coverage queries (v0.49), the face-level mirror of
     # instances_material_count / instances_unmaterialed_count:
     # faces with a material slot vs slot -1 (name coloring).
@@ -369,8 +381,8 @@ BUILTINS = {
 # shape value) or a provenance path (a string literal or, since
 # v0.52, a path value), so they are not in BUILTINS above:
 #   instances_one("shape", mat4)          -> instances
-#   instances_one_material("shape", mat4, color, opacity, roughness)
-#                                         -> instances (v0.37)
+#   instances_one_material("shape", mat4, color, opacity, roughness
+#                          [, emissive]) -> instances (v0.37, v0.57)
 #   instances_filter(parts, "shape")      -> instances (subset)
 #   instances_without(parts, "shape")     -> instances (complement)
 #   instances_rename(parts, "from", "to") -> instances (renamed)
@@ -1362,14 +1374,19 @@ class Checker:
                     expr.args[0].line, expr.args[0].col)
             return "f32"
         if expr.name in ("instances_one", "instances_one_material"):
-            want = 2 if expr.name == "instances_one" else 5
-            sig = ('"shape_name", transform' if want == 2 else
-                   '"shape_name", transform, color, opacity, '
-                   'roughness')
-            if len(expr.args) != want:
+            if expr.name == "instances_one":
+                if len(expr.args) != 2:
+                    raise CompileError(
+                        "instances_one takes 2 arguments "
+                        "(\"shape_name\", transform), "
+                        f"got {len(expr.args)}",
+                        expr.line, expr.col)
+            elif len(expr.args) not in (5, 6):
                 raise CompileError(
-                    f"{expr.name} takes {want} arguments "
-                    f"({sig}), got {len(expr.args)}",
+                    "instances_one_material takes 5 or 6 arguments "
+                    "(\"shape_name\", transform, color, opacity, "
+                    "roughness[, emissive]), "
+                    f"got {len(expr.args)}",
                     expr.line, expr.col)
             shape_arg, mat_arg = expr.args[0], expr.args[1]
             self._check_shape_arg(expr.name, shape_arg, env)
@@ -1379,12 +1396,16 @@ class Checker:
                     f"{expr.name} expects a mat4 transform as its "
                     f"second argument, got {type_name(mat_ty)}",
                     mat_arg.line, mat_arg.col)
-            if want == 5:
-                for arg, ty, what in (
-                        (expr.args[2], "vec3",
-                         "a vec3 linear-RGB color"),
-                        (expr.args[3], "f32", "an f32 opacity"),
-                        (expr.args[4], "f32", "an f32 roughness")):
+            if expr.name == "instances_one_material":
+                checks = [(expr.args[2], "vec3",
+                           "a vec3 linear-RGB color"),
+                          (expr.args[3], "f32", "an f32 opacity"),
+                          (expr.args[4], "f32", "an f32 roughness")]
+                if len(expr.args) == 6:
+                    checks.append(
+                        (expr.args[5], "vec3",
+                         "a vec3 linear-RGB emissive color"))
+                for arg, ty, what in checks:
                     got = self._check_expr(arg, env)
                     if got != ty:
                         raise CompileError(

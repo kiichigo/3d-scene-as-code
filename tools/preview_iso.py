@@ -5,11 +5,19 @@ Usage: preview_iso.py <scene-file> [-o out.png|out.svg] [--width N]
 
 Each instance is drawn as a unit box transformed by its matrix, so part
 sets built from scaled boxes (chair, desk, ...) read as solid shapes.
-Faces are shaded by orientation and colored by shape name, unless the
-element carries an explicit material (v0.37: a "material" line after
-the instance line), in which case its linear-RGB color is used and
-opacity < 1 blends over what is behind it; emissive (v0.57) is
-added unshaded on top. PNG output
+Instanced blocks (v0.98) are expanded to their prototype geometry
+(v1.14, like the renderer and the playground): bound elements draw
+the prototype triangles under the element matrix with bake-semantics
+material resolution (element material overrides every face, or only
+the paint-path faces for a partial-paint binding, v1.02; no element
+material keeps the prototype face materials; a face with neither
+falls back to the shape-name color), mirror elements flip winding,
+empty prototypes suppress the element, and unbound elements stay
+boxes. Faces are shaded by orientation and colored by shape name,
+unless the element carries an explicit material (v0.37: a
+"material" line after the instance line), in which case its
+linear-RGB color is used and opacity < 1 blends over what is behind
+it; emissive (v0.57) is added unshaded on top. PNG output
 rasterizes with a per-pixel z-buffer (depth interpolated across each
 face), so a large panel cannot paint over small parts in front of it
 just because its face center is nearer; SVG output keeps the simpler
@@ -25,6 +33,9 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from export_usd import (parse_instanced_block,  # noqa: E402
+                        prototype_face_materials)
 
 # base colors (RGB 0-255) for known shape names; others get a hashed hue
 PALETTE = {
@@ -111,12 +122,17 @@ def linear_to_srgb255(color):
 
 
 def inst_parts(inst):
-    """Instance tuples are (name, m) or (name, m, material) where
-    material is (r, g, b, opacity, roughness, er, eg, eb) or
-    None (v0.37; emissive zero-padded when absent, v0.57)."""
-    if len(inst) == 3:
-        return inst
-    return inst[0], inst[1], None
+    """Instance tuples are (name, m[, material[, prototype]])
+    where material is (r, g, b, opacity, roughness, er, eg, eb)
+    or None (v0.37; emissive zero-padded when absent, v0.57)
+    and prototype is the bound prototype geometry tuple from
+    export_usd.parse_instanced_block, or None for a plain /
+    unbound element (v1.14)."""
+    name = inst[0]
+    m = inst[1]
+    material = inst[2] if len(inst) > 2 else None
+    proto = inst[3] if len(inst) > 3 else None
+    return name, m, material, proto
 
 
 def transform(m, p):
@@ -134,50 +150,96 @@ def project(p):
     return ((x - z) * 0.8660254, (x + z) * 0.5 - y)
 
 
+def _det3(m):
+    return (m[0] * (m[5] * m[10] - m[6] * m[9])
+            - m[4] * (m[1] * m[10] - m[2] * m[9])
+            + m[8] * (m[1] * m[6] - m[2] * m[5]))
+
+
+def _material_rgb(material, name):
+    """(base rgb, glow rgb, alpha) for an explicit material, or
+    the shape-name color when material is None."""
+    if material is not None:
+        base = linear_to_srgb255(material[:3])
+        # emissive (v0.57) is not shaded; added per face below
+        glow = linear_to_srgb255(material[5:8]) \
+            if len(material) > 5 else (0, 0, 0)
+        return base, glow, material[3]
+    return shape_color(name), (0, 0, 0), 1.0
+
+
+def _emit_face(faces, pts, base, glow, alpha, view, light):
+    e1 = tuple(pts[1][k] - pts[0][k] for k in range(3))
+    e2 = tuple(pts[-1][k] - pts[0][k] for k in range(3))
+    n = (e1[1] * e2[2] - e1[2] * e2[1],
+         e1[2] * e2[0] - e1[0] * e2[2],
+         e1[0] * e2[1] - e1[1] * e2[0])
+    if sum(n[k] * view[k] for k in range(3)) <= 0:
+        return  # back face
+    nn = normalize(n)
+    shade = 0.45 + 0.55 * max(0.0, sum(nn[k] * light[k]
+                                       for k in range(3)))
+    rgb = tuple(min(255, int(c * shade) + g)
+                for c, g in zip(base, glow))
+    center = tuple(sum(p[k] for p in pts) / len(pts)
+                   for k in range(3))
+    depth = sum(center[k] * view[k] for k in range(3))
+    vdepths = [sum(p[k] * view[k] for k in range(3)) for p in pts]
+    faces.append((depth, [project(p) for p in pts], rgb,
+                  vdepths, alpha))
+
+
 def collect_faces(instances):
     view = normalize(VIEW)
     light = normalize(LIGHT)
     faces = []  # (center depth, [screen pts], rgb, [vertex depths],
-    #             alpha)
+    #             alpha); pts are a quad (box) or triangle
+    #             (expanded prototype, v1.14)
     for inst in instances:
-        name, m, material = inst_parts(inst)
+        name, m, material, proto = inst_parts(inst)
+        if proto is not None:
+            # bound element: prototype triangles under the
+            # element matrix, bake-semantics materials (shared
+            # with the USD/glTF/render exits); an empty
+            # prototype suppresses the element entirely
+            verts = [transform(m, v) for v in proto[1]]
+            mirror = _det3(m) < 0
+            for face, eff in zip(
+                    proto[2],
+                    prototype_face_materials(proto, material)):
+                idx = face[::-1] if mirror else face
+                base, glow, alpha = _material_rgb(eff, name)
+                _emit_face(faces, [verts[i] for i in idx],
+                           base, glow, alpha, view, light)
+            continue
         corners = [transform(m, c) for c in CORNERS]
-        if material is not None:
-            base = linear_to_srgb255(material[:3])
-            # emissive (v0.57) is not shaded; added per face below
-            glow = linear_to_srgb255(material[5:8]) \
-                if len(material) > 5 else (0, 0, 0)
-            alpha = material[3]
-        else:
-            base = shape_color(name)
-            glow = (0, 0, 0)
-            alpha = 1.0
+        base, glow, alpha = _material_rgb(material, name)
         for face in FACES:
-            pts = [corners[i] for i in face]
-            e1 = tuple(pts[1][k] - pts[0][k] for k in range(3))
-            e2 = tuple(pts[3][k] - pts[0][k] for k in range(3))
-            n = (e1[1] * e2[2] - e1[2] * e2[1],
-                 e1[2] * e2[0] - e1[0] * e2[2],
-                 e1[0] * e2[1] - e1[1] * e2[0])
-            if sum(n[k] * view[k] for k in range(3)) <= 0:
-                continue  # back face
-            nn = normalize(n)
-            shade = 0.45 + 0.55 * max(0.0, sum(nn[k] * light[k]
-                                               for k in range(3)))
-            rgb = tuple(min(255, int(c * shade) + g)
-                        for c, g in zip(base, glow))
-            center = tuple(sum(p[k] for p in pts) / 4 for k in range(3))
-            depth = sum(center[k] * view[k] for k in range(3))
-            vdepths = [sum(p[k] * view[k] for k in range(3)) for p in pts]
-            faces.append((depth, [project(p) for p in pts], rgb,
-                          vdepths, alpha))
+            _emit_face(faces, [corners[i] for i in face],
+                       base, glow, alpha, view, light)
     faces.sort(key=lambda f: f[0])  # far first
     return faces
 
 
+def instance_points(instances):
+    """World points bounding what collect_faces draws: prototype
+    vertices for bound elements (v1.14; geometry may leave the
+    unit box), box corners for plain/unbound elements, nothing
+    for a suppressed (empty-prototype) element."""
+    pts = []
+    for inst in instances:
+        _name, m, _material, proto = inst_parts(inst)
+        if proto is not None:
+            pts += [transform(m, v) for v in proto[1]]
+        else:
+            pts += [transform(m, c) for c in CORNERS]
+    return pts
+
+
 def ground_grid(instances):
-    corners = [transform(inst_parts(inst)[1], c)
-               for inst in instances for c in CORNERS]
+    corners = instance_points(instances)
+    if not corners:
+        return []
     xs = [c[0] for c in corners]
     zs = [c[2] for c in corners]
     lo_x, hi_x = math.floor(min(xs)), math.ceil(max(xs))
@@ -222,9 +284,11 @@ def write_svg(path, faces, grid, width):
         pts = " ".join(f"{px(p)[0]:.1f},{px(p)[1]:.1f}" for p in poly)
         opacity = (f' fill-opacity="{alpha:.3f}"'
                    if alpha < 1.0 else "")
+        # stroke box quads only, as in the rasterizer (v1.14)
+        stroke = (' stroke="#101114" stroke-width="0.7"'
+                  if len(poly) == 4 else "")
         out.append(f'<polygon points="{pts}" '
-                   f'fill="rgb{rgb}"{opacity} stroke="#101114" '
-                   f'stroke-width="0.7"/>')
+                   f'fill="rgb{rgb}"{opacity}{stroke}/>')
     out.append("</svg>")
     with open(path, "w") as f:
         f.write("\n".join(out))
@@ -303,15 +367,22 @@ def render_raster(faces, grid, px, width, height, ss=1):
         poly, rgb, vdepths = f[1], f[2], f[3]
         alpha = f[4] if len(f) > 4 else 1.0
         pts = [tuple(c * ss for c in px(p)) for p in poly]
-        screen.append((pts, vdepths))
-        raster_tri(pts[0:3], vdepths[0:3], rgb, alpha)
-        raster_tri([pts[0], pts[2], pts[3]],
-                   [vdepths[0], vdepths[2], vdepths[3]], rgb, alpha)
+        # edges only for box quads: stroking every prototype
+        # triangle (v1.14) would bury the shading under wireframe
+        screen.append((pts, vdepths, len(pts) == 4))
+        # fan triangulation: quads (boxes) and triangles
+        # (expanded prototypes, v1.14) share the rasterizer
+        for k in range(1, len(pts) - 1):
+            raster_tri([pts[0], pts[k], pts[k + 1]],
+                       [vdepths[0], vdepths[k], vdepths[k + 1]],
+                       rgb, alpha)
 
     edge_rgb = (16, 17, 20)
-    for pts, vdepths in screen:
-        for i in range(4):
-            (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % 4]
+    for pts, vdepths, draw_edges in screen:
+        if not draw_edges:
+            continue
+        for i in range(len(pts)):
+            (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % len(pts)]
             steps = max(1, int(max(abs(x1 - x0), abs(y1 - y0))) + 1)
             for s_i in range(steps + 1):
                 t = s_i / steps
@@ -319,7 +390,7 @@ def render_raster(faces, grid, px, width, height, ss=1):
                 y = int(round(y0 + (y1 - y0) * t))
                 if not (0 <= x < w and 0 <= y < h):
                     continue
-                depth = vdepths[i] + (vdepths[(i + 1) % 4]
+                depth = vdepths[i] + (vdepths[(i + 1) % len(pts)]
                                        - vdepths[i]) * t
                 if depth >= zbuf[y, x] - 1e-6:
                     color[y:y + ss, x:x + ss] = edge_rgb
@@ -335,26 +406,33 @@ def write_png(path, faces, grid, width):
     img.save(path)
 
 
-def run_scene(scene):
-    exe = os.path.join(ROOT, "build", "preview_iso_scene")
-    r = subprocess.run([sys.executable, os.path.join(ROOT, "dcc.py"),
-                        "build", scene, "-o", exe],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        print(r.stdout, r.stderr, file=sys.stderr)
-        raise SystemExit(1)
-    r = subprocess.run([exe], capture_output=True, text=True)
+def parse_instances_text(text):
+    """Instance tuples from scene stdout, expanding instanced
+    blocks (v1.14): a bound element carries its prototype
+    geometry as the fourth tuple entry, scoped to its block
+    (a same-kind element outside the block stays a box, as in
+    the playground v1.13). Shared with preview_gif."""
     instances = []
-    for line in r.stdout.splitlines():
-        parts = line.split()
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        parts = lines[i].split()
+        i += 1
         if not parts:
+            continue
+        if parts[0] == "instanced":
+            group, i = parse_instanced_block(lines, i - 1)
+            for name, m, mat in group["elements"]:
+                proto = group["prototypes"].get(shape_kind(name)) \
+                    if name else None
+                instances.append((name, m, mat, proto))
             continue
         if parts[0] == "material" and instances:
             # material line (v0.37) belongs to the previous instance
-            name, m, _ = instances[-1]
+            name, m, _mat, proto = inst_parts(instances[-1])
             instances[-1] = (name, m,
                              tuple(float(x) for x in parts[1:9])
-                             + (0.0,) * (9 - len(parts)))
+                             + (0.0,) * (9 - len(parts)), proto)
             continue
         if parts[0] != "instance":
             continue
@@ -364,9 +442,21 @@ def run_scene(scene):
             float(rest[0])
         except ValueError:
             name, rest = rest[0], rest[1:]
-        instances.append((name, [float(x) for x in rest[:16]], None))
+        instances.append((name, [float(x) for x in rest[:16]],
+                          None, None))
     return instances
-    return instances
+
+
+def run_scene(scene):
+    exe = os.path.join(ROOT, "build", "preview_iso_scene")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "dcc.py"),
+                        "build", scene, "-o", exe],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout, r.stderr, file=sys.stderr)
+        raise SystemExit(1)
+    r = subprocess.run([exe], capture_output=True, text=True)
+    return parse_instances_text(r.stdout)
 
 
 def main(argv):
@@ -394,6 +484,10 @@ def main(argv):
         print("no instances in scene output", file=sys.stderr)
         return 1
     faces = collect_faces(instances)
+    if not faces:
+        print("no visible faces in scene output (all elements "
+              "suppressed by empty prototypes?)", file=sys.stderr)
+        return 1
     grid = ground_grid(instances)
     if out.endswith(".svg"):
         write_svg(out, faces, grid, width)
@@ -401,7 +495,10 @@ def main(argv):
         write_png(out, faces, grid, width)
     shapes = sorted({shape_kind(inst[0]) for inst in instances
                      if inst[0]})
-    print(f"wrote {out} ({len(instances)} instances, "
+    bound = sum(1 for inst in instances
+                if inst_parts(inst)[3] is not None)
+    extra = f", {bound} prototype-expanded" if bound else ""
+    print(f"wrote {out} ({len(instances)} instances{extra}, "
           f"shapes: {', '.join(shapes)})")
     return 0
 

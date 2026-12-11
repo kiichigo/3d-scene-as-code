@@ -8,11 +8,20 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.13、2026-12-12）
+## 現在地（v1.14、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン113件（v0.1〜v1.13、タグ107件）を積んだ時点。
-直近はプレイグラウンドのプロトタイプ実体描画
+マイルストーン114件（v0.1〜v1.14、タグ108件）を積んだ時点。
+直近はプレビューと構造差分のプロトタイプ対応
+（v1.14：preview_iso／preview_gif／preview_geometry が
+instanced 要素を箱でなくプロトタイプ実体で描く。部分塗り・
+鏡像・空束縛の抑制までベイク意味論通りで、非 instanced
+シーンの出力は従来とバイト同一。構造差分はプロトタイプ
+定義（形・材質表・パス表・部分塗りの範囲）と要素の束縛
+有無も比較し、要素行が不変でもプロトタイプだけの変更を
+prototype-changed／binding-changed として報告する。
+生成物は build/instanced_chairs_iso.png 等）。
+その前はプレイグラウンドのプロトタイプ実体描画
 （v1.13：instanced ブロックのプロトタイプ定義をパースし、
 束縛要素を箱でなく実体で描く。部分塗り（v1.02）の
 材質解決・鏡像の巻き反転・空束縛の抑制・未束縛は箱、
@@ -781,13 +790,13 @@ scene {
   岩場の洞窟入口と結晶の祠）
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
-- `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）
+- `tools/preview_iso.py` — 等角投影プレビュー（PNGはZバッファ、SVGは画家アルゴリズム。instanced要素はプロトタイプ実体を展開、v1.14）
 - `tools/render.py` — 自前の軽量レイトレーサ（instances＋geometry、
   影付き方向光・半球環境光・Blinn-Phong、適応的2x2スーパーサンプリング、
   決定的出力。splatsは対象外）
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
 - `tools/diff_scenes.py` — 構造的差分（由来パス＋形状名キー、
-  剛体グループ移動・材質変更・注釈変更の検出。v0.21）
+  剛体グループ移動・材質変更・注釈変更・プロトタイプ定義／束縛変更の検出。v0.21/v1.14）
 - `tools/export_usd.py` — USD（USDAテキスト）エクスポート
   （形状名グループ＋部品ごとのXform/Cube、geometry値はMeshプリム、
   フレーム列はtimeSamples）
@@ -797,7 +806,7 @@ scene {
 - `tools/preview_splats.py` — ガウシアンの等角投影プレビュー
   （共分散の楕円投影＋深度ソート＋アルファブレンド）
 - `tools/preview_geometry.py` — メッシュの等角投影プレビュー
-  （フラットシェーディング＋Zバッファ、名前で色分け）
+  （フラットシェーディング＋Zバッファ、名前で色分け。instancedも展開、v1.14）
 - `tools/export_obj.py` — OBJエクスポート
   （グループ＋頂点平均スムース法線）
 - `tools/bench.py` — 性能計測（コンパイル内訳・実行・RSS・

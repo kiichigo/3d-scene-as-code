@@ -176,6 +176,53 @@ def unit_checks():
     r = d([("(none)", mat())], [("(none)", mat(x=3))], 1e-6)
     assert len(r["moved"]) == 1, r
     checks += 1
+
+    # binding flip (v1.14): same transform/material, bound vs
+    # plain box is binding-changed, not unchanged
+    r = d([("shelf/book", mat(), None, "book")],
+          [("shelf/book", mat(), None, None)], 1e-6)
+    assert len(r["binding_changed"]) == 1, r
+    assert not r["unchanged"] and not r["moved"], r
+    checks += 1
+    r = d([("shelf/book", mat(), None, "book")],
+          [("shelf/book", mat(), None, "book")], 1e-6)
+    assert len(r["unchanged"]) == 1 \
+        and not r["binding_changed"], r
+    checks += 1
+
+    # prototype definitions (v1.14): identical, reshaped,
+    # paint-scope change, added/removed, multiset matching
+    def proto(verts, paint=None, faces=((0, 1, 2),)):
+        return ("book", list(verts), list(faces), [], [-1] * len(faces),
+                [], [], [-1] * len(faces), paint)
+    tri = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.0, 0.5, 0.5)]
+    dp = diff_scenes.diff_prototypes
+    added, removed, changed = dp({"book": [proto(tri)]},
+                                 {"book": [proto(tri)]}, 1e-6)
+    assert not added and not removed and not changed
+    checks += 1
+    wider = [(-0.4, -0.5, 0.5), (0.5, -0.5, 0.5), (0.0, 0.5, 0.5)]
+    added, removed, changed = dp({"book": [proto(tri)]},
+                                 {"book": [proto(wider)]}, 1e-6)
+    assert len(changed) == 1 and not added and not removed
+    checks += 1
+    added, removed, changed = dp(
+        {"book": [proto(tri)]},
+        {"book": [proto(tri, paint="cover")]}, 1e-6)
+    assert len(changed) == 1 and changed[0][2][8] == "cover"
+    checks += 1
+    added, removed, changed = dp({}, {"book": [proto(tri)]}, 1e-6)
+    assert added == [("book", 1)] and not removed and not changed
+    added, removed, changed = dp({"book": [proto(tri)]}, {}, 1e-6)
+    assert removed == [("book", 1)] and not added and not changed
+    checks += 1
+    # same definition twice on one side, once on the other:
+    # one exact match, one surplus -- not a change
+    added, removed, changed = dp(
+        {"book": [proto(tri), proto(tri)]},
+        {"book": [proto(tri)]}, 1e-6)
+    assert removed == [("book", 1)] and not changed
+    checks += 1
     return checks
 
 
@@ -284,6 +331,53 @@ def cli_checks():
         assert "result different" in r.stdout
         r = cli(a, a)
         assert r.returncode == 0 and "note-" not in r.stdout, \
+            r.stdout + r.stderr
+    checks += 1
+
+    # prototype-only changes (v1.14): reshaping the prototype
+    # or flipping the paint scope is a difference even though
+    # every element line is unchanged; gaining/losing the
+    # binding reports binding-changed + prototype-added/removed
+    with tempfile.TemporaryDirectory() as td:
+        def proto_scene(name, size="1.0", bind="prototypes_bind",
+                        extra=""):
+            path = os.path.join(td, name)
+            with open(path, "w") as f:
+                f.write(
+                    "scene {"
+                    f" let proto = geometry_box(vec3({size}, 1.0, 1.0));"
+                    f" let table = {bind}(prototypes_empty(),"
+                    f' "box", proto{extra});'
+                    ' let parts = instances_one("box",'
+                    " mat4_identity());"
+                    " instanced parts with table; }")
+            return path
+        a = proto_scene("a.scene")
+        b = proto_scene("b.scene", size="0.8")
+        r = cli(a, b)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "prototype-changed box maxdiff" in r.stdout, r.stdout
+        assert "summary unchanged 1" in r.stdout, r.stdout
+        assert "prototypes-changed 1" in r.stdout, r.stdout
+        c = proto_scene("c.scene", bind="prototypes_bind_paint",
+                        extra=', "cover"')
+        r = cli(a, c)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "prototype-changed box paint (full) -> cover" \
+            in r.stdout, r.stdout
+        plain = os.path.join(td, "plain.scene")
+        with open(plain, "w") as f:
+            f.write('scene { instance instances_one("box",'
+                    " mat4_identity()); }")
+        r = cli(a, plain)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "binding-changed box" in r.stdout, r.stdout
+        assert "prototype-removed box" in r.stdout, r.stdout
+        r = cli(plain, a)
+        assert "binding-changed box" in r.stdout, r.stdout
+        assert "prototype-added box" in r.stdout, r.stdout
+        r = cli(a, a)
+        assert r.returncode == 0 and "prototype-" not in r.stdout, \
             r.stdout + r.stderr
     checks += 1
 

@@ -7,8 +7,9 @@ Usage: preview_gif.py <scene-file> [-o out.gif] [--frames N] [--dt D]
                       [--time T0] [--width N] [--strip out.png]
 
 The scene executable is run once with --frames/--dt; each frame's
-instance list is rendered with the same isometric box renderer as
-preview_iso.py. Layout bounds are computed over all frames so the
+instance list is rendered with the same isometric renderer as
+preview_iso.py (instanced blocks expand to prototype geometry,
+v1.14). Layout bounds are computed over all frames so the
 framing does not jitter. This is a verification view: the numeric
 instance output remains the source of truth.
 """
@@ -36,30 +37,18 @@ def run_frames(scene, frames, dt, t0):
     if r.returncode != 0:
         print(r.stdout, r.stderr, file=sys.stderr)
         raise SystemExit(1)
-    per_frame = []
+    # split into frame chunks, then share preview_iso's parser
+    # (instanced blocks expand per frame, v1.14)
+    chunks = []
     current = None
     for line in r.stdout.splitlines():
-        parts = line.split()
-        if not parts:
-            continue
-        if parts[0] == "frame":
+        if line.split()[:1] == ["frame"]:
             current = []
-            per_frame.append(current)
-        elif parts[0] == "material" and current:
-            # material line (v0.37) belongs to the previous instance
-            name, m, _ = current[-1]
-            current[-1] = (name, m,
-                           tuple(float(x) for x in parts[1:9])
-                             + (0.0,) * (9 - len(parts)))
-        elif parts[0] == "instance" and current is not None:
-            rest = parts[1:]
-            name = None
-            try:
-                float(rest[0])
-            except ValueError:
-                name, rest = rest[0], rest[1:]
-            current.append((name, [float(x) for x in rest[:16]],
-                            None))
+            chunks.append(current)
+        elif current is not None:
+            current.append(line)
+    per_frame = [iso.parse_instances_text("\n".join(chunk))
+                 for chunk in chunks]
     if len(per_frame) != frames:
         print(f"expected {frames} frames, got {len(per_frame)}",
               file=sys.stderr)

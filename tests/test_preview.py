@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Unit check for the preview z-buffer (tools/preview_iso.render_raster).
+"""Unit checks for the preview z-buffer (tools/preview_iso.render_raster)
+and prototype expansion (v1.14).
 
 A large face whose depth varies across its surface must not paint over
 a small face that is in front of it locally, even when the large face
@@ -32,3 +33,72 @@ assert img.getpixel((30, 30)) == RED, img.getpixel((30, 30))
 assert img.getpixel((80, 30)) == BLUE, img.getpixel((80, 30))
 assert img.getpixel((50, 80)) == BLUE, img.getpixel((50, 80))
 print("preview z-buffer ok")
+
+# --- prototype expansion (v1.14) ---
+# A bound element draws prototype triangles, not the unit box;
+# partial paint scopes the element material; an empty prototype
+# suppresses; unbound / out-of-block elements stay boxes.
+IDENT = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+# one front-facing triangle in the z=0.5 plane, two materials:
+# face 0 under path "cover", face 1 under "pages"
+proto = ("book",
+         [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (0.0, 0.5, 0.5),
+          (-0.5, -0.5, 0.5), (0.0, 0.5, 0.5), (-0.5, 0.5, 0.5)],
+         [(0, 1, 2), (3, 4, 5)],
+         [(0.7, 0.6, 0.45, 1.0, 0.9, 0.0, 0.0, 0.0)],  # pages cream
+         [-1, 0], [], ["cover", "pages"], [0, 1], "cover")
+red = (0.5, 0.05, 0.05, 1.0, 0.6, 0.0, 0.0, 0.0)
+faces = iso.collect_faces([("shelf/book", IDENT, red, proto)])
+assert len(faces) == 2, faces
+assert all(len(f[1]) == 3 for f in faces), faces
+# cover face takes the element red, pages face keeps cream:
+# red-dominant vs cream (r>g>b, all bright) after shading
+rgbs = sorted(f[2] for f in faces)
+assert rgbs[0][0] > rgbs[0][1] + 40, rgbs          # red cover
+assert rgbs[1][0] > 120 and rgbs[1][2] > 60, rgbs  # cream pages
+print("preview prototype partial paint ok")
+
+# full override (no paint path): both faces element material
+proto_full = proto[:8] + (None,)
+faces = iso.collect_faces([("shelf/book", IDENT, red, proto_full)])
+assert len(faces) == 2
+assert all(f[2][0] > f[2][1] + 40 for f in faces), faces
+# no element material: prototype face materials, cover falls
+# back to the shape-name color
+faces = iso.collect_faces([("shelf/book", IDENT, None, proto)])
+assert len(faces) == 2, faces
+print("preview prototype material resolution ok")
+
+# empty prototype suppresses; unbound stays a box (3 quads front)
+empty = ("ghost", [], [], [], [], [], [], [], None)
+assert iso.collect_faces([("ghost", IDENT, None, empty)]) == []
+box_faces = iso.collect_faces([("plain", IDENT, None, None)])
+assert len(box_faces) == 3
+assert all(len(f[1]) == 4 for f in box_faces)
+# bounds come from prototype vertices, not the unit box
+big = ("big", [(2.0, 0.0, 0.0)], [], [], [], [], [], [], None)
+pts = iso.instance_points([("big", IDENT, None, big),
+                           ("ghost", IDENT, None, empty)])
+assert pts == [(2.0, 0.0, 0.0)], pts
+print("preview prototype suppression/bounds ok")
+
+# mirror element: winding flips so the triangle stays front-facing
+mirror = [-1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+faces = iso.collect_faces([("shelf/book", mirror, red, proto)])
+assert len(faces) == 2, faces
+print("preview prototype mirror ok")
+
+# parser: binding is scoped to its block
+text = """instanced 1 2
+prototype book 3 1
+prototype_vertex -0.5 -0.5 0.5
+prototype_vertex 0.5 -0.5 0.5
+prototype_vertex 0 0.5 0.5
+prototype_face 0 1 2
+instance shelf/book 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1
+instance shelf/other 1 0 0 0 0 1 0 0 0 0 1 0 2 0 0 1
+instance shelf/book 1 0 0 0 0 1 0 0 0 0 1 0 4 0 0 1
+"""
+insts = iso.parse_instances_text(text)
+assert [i[3] is not None for i in insts] == [True, False, False], insts
+print("preview instanced block scoping ok")

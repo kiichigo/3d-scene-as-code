@@ -10,7 +10,12 @@ lines) is rendered with flat shading and a per-pixel z-buffer,
 colored by geometry name -- or by explicit per-face material
 (v0.38: `geometry_material` table lines + material slot on face
 lines; transparent faces blend far-to-near over the opaque
-z-buffer). Normals are derived from the faces (they are not
+z-buffer). Instanced blocks (v0.98) expand to one mesh per
+element (v1.14): bound elements draw the prototype under the
+element matrix with bake-semantics materials, unbound elements
+draw as the unit box, empty prototypes suppress the element --
+the same expansion as preview_iso, so an instanced-only scene
+previews here too. Normals are derived from the faces (they are not
 stored in the geometry value). This is a verification view: the
 numeric output remains the source of truth.
 """
@@ -22,6 +27,9 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from export_usd import (parse_instanced_block,  # noqa: E402
+                        prototype_face_materials)
 VIEW = (1.0, 0.85, 1.0)     # camera direction, same as preview_iso.py
 LIGHT = (-0.4, 1.0, 0.35)
 
@@ -65,6 +73,63 @@ def linear_to_srgb255(color):
     return tuple(out)
 
 
+# unit box for unbound instanced elements (bake semantics)
+_BOX_CORNERS = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5)
+                for z in (-0.5, 0.5)]
+_BOX_FACES = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5),
+              (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6),
+              (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+
+
+def _transform(m, p):
+    x, y, z = p
+    return (m[0] * x + m[4] * y + m[8] * z + m[12],
+            m[1] * x + m[5] * y + m[9] * z + m[13],
+            m[2] * x + m[6] * y + m[10] * z + m[14])
+
+
+def _expand_instanced(group):
+    """One internal geometry entry per instanced element
+    (v1.14), in the list shape parse_geometry_output builds:
+    bound elements expand the prototype (mirror winding flip,
+    bake-semantics face materials deduplicated into a table),
+    unbound elements become the unit box, empty prototypes
+    suppress the element."""
+    out = []
+    for name, m, mat in group["elements"]:
+        kind = name.rsplit("/", 1)[-1] if name else None
+        geo = group["prototypes"].get(kind) if kind else None
+        mirror = (m[0] * (m[5] * m[10] - m[6] * m[9])
+                  - m[4] * (m[1] * m[10] - m[2] * m[9])
+                  + m[8] * (m[1] * m[6] - m[2] * m[5])) < 0
+        if geo is None:
+            verts = [_transform(m, c) for c in _BOX_CORNERS]
+            faces = [f[::-1] if mirror else f for f in _BOX_FACES]
+            materials = [mat] if mat is not None else []
+            face_mats = [0 if mat is not None else -1] * len(faces)
+            paths, face_paths = [], [-1] * len(faces)
+        else:
+            if not geo[2]:
+                continue  # empty prototype: suppressed
+            verts = [_transform(m, v) for v in geo[1]]
+            faces = [f[::-1] if mirror else f for f in geo[2]]
+            materials = []
+            face_mats = []
+            for eff in prototype_face_materials(geo, mat):
+                if eff is None:
+                    face_mats.append(-1)
+                elif eff in materials:
+                    face_mats.append(materials.index(eff))
+                else:
+                    materials.append(eff)
+                    face_mats.append(len(materials) - 1)
+            paths = geo[6] if len(geo) > 6 else []
+            face_paths = geo[7] if len(geo) > 7 else [-1] * len(faces)
+        out.append([kind, verts, faces, materials, face_mats,
+                    len(verts), len(faces), [], paths, face_paths])
+    return out
+
+
 def parse_geometry_output(text):
     """Parse geometry blocks from scene stdout.
 
@@ -81,11 +146,19 @@ def parse_geometry_output(text):
     """
     geometries = []
     current = None
-    for line in text.splitlines():
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
         parts = line.split()
         if not parts:
             continue
-        if parts[0] == "geometry":
+        if parts[0] == "instanced":
+            group, i = parse_instanced_block(lines, i - 1)
+            geometries.extend(_expand_instanced(group))
+            current = None
+        elif parts[0] == "geometry":
             name = None if parts[1] == "(none)" else parts[1]
             # counts are checked against the lines that follow
             current = [name, [], [], [], [], int(parts[2]),

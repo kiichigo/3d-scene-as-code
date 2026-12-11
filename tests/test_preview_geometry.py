@@ -45,7 +45,26 @@ def main():
     assert gray > 200, f"column-colored pixels {gray}"
     print(f"  geometry preview: {img.shape[1]}x{img.shape[0]}, "
           f"non-bg {frac:.2f}, brown {brown}px, gray {gray}px")
-    print("\n1 passed, 0 failed")
+
+    # instanced-only scene (v1.14): bound elements expand to
+    # prototype meshes, unbound to boxes; the book example has
+    # 72 bound books + 7 unbound shelf parts
+    scene = os.path.join(ROOT, "examples", "book_paint.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "book.png")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "preview_geometry.py"),
+             scene, "-o", out],
+            capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "79 geometries" in r.stdout, r.stdout
+        img = np.asarray(Image.open(out).convert("RGB")).astype(int)
+    non_bg = (np.abs(img - bg).sum(axis=2) > 30)
+    frac = non_bg.mean()
+    assert 0.02 < frac < 0.9, f"book non-background fraction {frac}"
+    print(f"  instanced geometry preview: non-bg {frac:.2f}")
+    print("\n2 passed, 0 failed")
     return 0
 
 

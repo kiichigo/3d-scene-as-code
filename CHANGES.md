@@ -1572,9 +1572,43 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   err_emissive_type、err_emissive_args）、計235ケース。
   既存の err_material_args の期待文言を新署名に更新。
 
+## v0.58：接地の定型と地面高さの問い合わせ
+
+- 実験6（日本庭園）の摩擦への手当て：地面上面高さを
+  問い合わせる手段が無く設置 y が手合わせになったことと、
+  `segment` を接地点に置くと extend と断面の分だけ地面下へ
+  出ること。新規組み込みは入れず `lib/ground.scene` に
+  定型3本＋慣習の明記で対処した。
+- `ground_patch(name, cx, cz, w, d, thickness, top_y)`：
+  地面を上面基準で指定（スラブは thickness だけ下へ）、
+  `top_y` ポートと上面中心フレームを公開。地面を表す
+  コンパウンドが上面高さをポート公開する慣習の実体。
+- `grounded(parts, ground_y)`：AABB 底面が ground_y に
+  一致するよう垂直移動。原点慣習によらず形状から測る
+  （床中心原点の部品は lift == ground_y、中心原点・傾いた
+  部品も必要なだけ持ち上がる）。平らな上面に対して接触
+  ちょうど（penetration 0）。机上面等へ載せるのにも同じ形。
+  空集合は底面 +inf のため require 違反。
+- `post(name, base, top, w, d, embed)`：「地面に立つ棒」。
+  最低角が `base.y - embed` より下へ出ない。垂直なら
+  lift 0 で上端正確、傾くと最低角一点で接し lift を報告
+  （底面の水平切りはブーリアンが要るためしない）。
+- 地面高さの問い合わせは既存 bounds で足りると判断し、
+  専用組み込みは入れなかった。スラブ上面は形状名で選んで
+  `instances_bounds_max(...).y`（由来パス部分木だと縁石等を
+  含む）、部品底面は `instances_bounds_min(parts).y`、と
+  SPEC に明記。
+- 実例 `examples/grounding.scene`（土・砂利・苔の3パッチに
+  椅子・飛び石・中心原点の石灯籠を高さ再述なしで接地、
+  垣根の杭 embed 0.18、傾いた竹は角接触）。assert 19件
+  全合格、干渉 internal 2 / cross 0（埋め込み先を ignore）、
+  レンダ画像 `build/grounding_render.png` 目視確認済み。
+- テスト2ケース追加（95_grounding、err_grounded_empty）、
+  計237ケース。言語・ランタイムは無変更。
+
 ## 現在の状態
 
-- テスト235ケース全合格＋プレビューZバッファの単体確認
+- テスト237ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証12件＋実USD（pxr）検証9件＋PLYエクスポート検証6件
   ＋glTFエクスポート検証7件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証

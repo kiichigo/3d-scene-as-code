@@ -1,0 +1,1 @@
+{"assert_fail_contains":["require FAIL grounded \"parts not empty\": 0 > 0 is false","require FAIL post \"embed >= 0\": -0.100000001 >= 0 is false"],"instances":[{"m":[0,0,0.08,0,0.08,0,0,0,0,0.9,0,0,0,0.55,0,1],"name":"post"}],"stdout_count":{"require FAIL":2}}

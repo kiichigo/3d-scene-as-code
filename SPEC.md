@@ -562,6 +562,20 @@ assert "top tread surface = total height (from geometry)"
 assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
 ```
 
+地面高さと接地（v0.58）：地面を表すコンパウンドは上面高さを
+ポート公開する慣習で、`lib/ground.scene` の `ground_patch` が
+その実体（上面基準指定、`top_y` と上面中心フレームを公開）。
+設置は高さを再述せず `grounded(parts, gravel.top_y)` と書く
+（AABB 底面が上面に一致するよう垂直移動。原点慣習によらない）。
+検証はスラブ自体を**形状名**で選んで測る：
+`instances_bounds_max(instances_filter(garden, "gravel_ground")).y`。
+由来パス部分木で測るとパッチ上の縁石等（上面より高い）まで
+含んでしまう。部品底面は `instances_bounds_min(parts).y`。
+「地面に立つ棒」は同 lib の `post(name, base, top, w, d, embed)`
+（最低角が `base.y - embed` より下へ出ない。傾いた棒は角一点
+接触で、底面の水平切りはしない）。実例
+`examples/grounding.scene`。
+
 ### 由来パス（意味的識別子、v0.20）
 
 要素は形状名（種類、例 `"leg"`）に加えて、著者が明示的に付ける
@@ -1837,6 +1851,32 @@ compound glow_shape(parts: instances, name: shape, emissive: vec3)
     -> (parts: instances)   // 発光のみ（v0.57。他は保持／既定）
 compound glow_path(parts: instances, path: path, emissive: vec3)
     -> (parts: instances)   // 発光のみ（同上）
+
+// lib/ground.scene — 地面パッチと接地の定型（v0.58）。
+// 実験6（日本庭園）で地面上面高さの手合わせと、segment を
+// 接地点に置くと地面下へ出ることが摩擦だった手当て。
+// 地面は上面基準で指定し上面高さをポート公開する慣習の実体
+compound ground_patch(name: shape, cx: f32, cz: f32,
+                      w: f32, d: f32, thickness: f32, top_y: f32)
+    -> (parts: instances, top_y: f32, frame: mat4)
+    // スラブは上面 top_y から thickness だけ下へ。frame は
+    // 上面中心（+Y 上、他軸は恒等）。require: w/d/thickness > 0
+compound grounded(parts: instances, ground_y: f32)
+    -> (parts: instances, lift: f32)
+    // AABB 底面（instances_bounds_min(parts).y）が ground_y に
+    // 一致するよう垂直移動。原点慣習によらず形状から測る。
+    // 平らな上面に対して接触ちょうど（penetration 0）。
+    // 机上面・棚板へ載せるのにも同じ形。空集合は require 違反
+compound post(name: shape, base: vec3, top: vec3,
+              w: f32, d: f32, embed: f32)
+    -> (parts: instances, len: f32, lift: f32)
+    // 地面に立つ棒。base は接地点、top は見える上端、embed は
+    // 埋め込み深さ（0=上面に立つ、>0=杭のように埋める）。
+    // 最低角が base.y - embed より下へ出ない。垂直なら lift 0
+    // で上端正確、傾くと最低角一点で接し lift > 0（実際の
+    // 上端は top + (0, lift, 0)）。底面は軸に垂直なまま
+    // （水平切りはブーリアンが要るためしない）。
+    // require: embed >= 0、w/d > 0、base != top 相当
 
 ## 最小の実例
 

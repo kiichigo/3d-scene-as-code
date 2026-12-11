@@ -1,0 +1,82 @@
+// Library: ground patches and grounding idioms (v0.58).
+//
+// ground_patch(name, cx, cz, w, d, thickness, top_y)
+//     -> (parts, top_y, frame)
+// grounded(parts, ground_y) -> (parts, lift)
+// post(name, base, top, w, d, embed) -> (parts, len, lift)
+//
+// Experiment 6 (Japanese garden) friction: there was no way to
+// ask how high the ground surface is, so every part's placement
+// y was hand-matched to the soil / gravel / moss top (0 / 0.02 /
+// 0.02), and a segment used as a standing post poked below the
+// ground by its extend and cross-section. The idioms here:
+//
+// - A ground patch is specified by its TOP surface (top_y),
+//   the same top-surface convention as counter_h / table_h
+//   (experiment 4); the slab extends `thickness` below it.
+//   The compound publishes top_y and a frame at the top centre
+//   (+Y up, axes otherwise identity), so placement reads the
+//   height from the port instead of restating the number:
+//     grounded(chair_parts_at_xz, gravel.top_y)
+//   Verification measures the slab itself, by shape name:
+//     instances_bounds_max(instances_filter(garden,
+//                                          "gravel_ground")).y
+//   (filtering by provenance subtree would also catch edging
+//   stones standing on the patch, which are higher.)
+// - grounded() shifts a part set vertically so the bottom of
+//   its AABB (instances_bounds_min(parts).y, the lowest corner
+//   of the transformed unit boxes) sits exactly on ground_y.
+//   It does not trust the part's origin convention: parts whose
+//   origin is the floor centre (chair, desk, wall, ...) get
+//   lift == ground_y, and parts built around their centre or
+//   tilted get whatever lift their geometry needs. Contact is
+//   exact (penetration 0 against a flat ground top), matching
+//   the interference convention. The same helper stacks a part
+//   on any flat support top (a table's top_y, a shelf board).
+//   An empty set has no bottom (+inf), so it is a require
+//   violation rather than a silent infinite lift.
+// - post() is the standing-post form of segment: base is the
+//   ground contact point, top is the intended visible top end,
+//   and the box extends `embed` below the ground surface
+//   (0 = stands on the surface, > 0 = buried like a fence
+//   post). Unlike a raw segment(base, top, ..., extend), the
+//   lowest corner never pokes below base.y - embed: the
+//   segment is built from base - (0, embed, 0) to top and then
+//   grounded to base.y - embed, so a tilted post rests on its
+//   lowest corner. The bottom face stays perpendicular to the
+//   post axis (no flat cut -- that would need a boolean), so a
+//   tilted post touches at one corner. lift reports the
+//   vertical correction: 0 for a vertical post (top exact),
+//   > 0 for a tilted one (actual top end is top + (0, lift, 0)).
+
+import "segment.scene";
+
+compound ground_patch(name: shape, cx: f32, cz: f32,
+                      w: f32, d: f32, thickness: f32, top_y: f32)
+    -> (parts: instances, top_y: f32, frame: mat4) {
+  require "w > 0" w > 0.0;
+  require "d > 0" d > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  let parts = instances_one(name,
+    mat4_translation(vec3(cx, top_y - thickness * 0.5, cz))
+      * mat4_scale(vec3(w, thickness, d)));
+  return (parts: parts, top_y: top_y,
+          frame: mat4_translation(vec3(cx, top_y, cz)));
+}
+
+compound grounded(parts: instances, ground_y: f32)
+    -> (parts: instances, lift: f32) {
+  require "parts not empty" instances_count(parts) > 0.0;
+  let lift = ground_y - instances_bounds_min(parts).y;
+  return (parts: mat4_translation(vec3(0.0, lift, 0.0)) * parts,
+          lift: lift);
+}
+
+compound post(name: shape, base: vec3, top: vec3,
+              w: f32, d: f32, embed: f32)
+    -> (parts: instances, len: f32, lift: f32) {
+  require "embed >= 0" embed >= 0.0;
+  let seg = segment(base - vec3(0.0, embed, 0.0), top, w, d, 0.0);
+  let g = grounded(instances_one(name, seg.m), base.y - embed);
+  return (parts: g.parts, len: seg.len, lift: g.lift);
+}

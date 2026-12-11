@@ -1,0 +1,231 @@
+// Grounding idioms (v0.58): ground patches publish their top
+// height, and parts are grounded against it instead of every
+// placement y being hand-matched to the surface below.
+//
+// A small garden corner: soil (top y=0), a gravel field
+// (top 0.02) and a moss patch (top 0.06), each a ground_patch
+// specified by its top surface. The chair, stepping stones and
+// stone lantern never restate those heights: they read
+// gravel.top_y / moss.top_y and let grounded() work out the
+// lift from their own geometry. The fence posts and bamboo are
+// post() -- standing segments whose lowest corner cannot poke
+// below the ground (the fence posts are buried by `embed`,
+// the tilted bamboo rests on one corner).
+//
+// Verification measures the emitted parts: slab tops by shape
+// name, part bottoms by provenance path, contact penetration
+// against the slab each part stands on.
+//
+// Interference diagnosis:
+//   python3 dcc.py run examples/grounding.scene \
+//     --overlap-by-path 2 \
+//     --overlap-ignore soil_ground,moss_ground
+// reports internal joints only (the fence rail crossing its
+// posts, the chair's own joints) and cross 0. The ignored
+// shapes are the ones posts are intentionally buried into
+// (and the soil the patches overlap).
+
+import "../lib/ground.scene";
+import "../lib/chair.scene";
+import "../lib/paint.scene";
+
+// Stone lantern built around its centre (y in [-0.5, 0.5]),
+// deliberately NOT with a floor origin: grounded() must find
+// the lift from the geometry, not from a convention.
+compound lantern() -> (parts: instances) {
+  let base = instances_one("lantern_base",
+    mat4_translation(vec3(0.0, -0.42, 0.0))
+      * mat4_scale(vec3(0.5, 0.16, 0.5)));
+  let pillar = instances_one("lantern_pillar",
+    mat4_translation(vec3(0.0, -0.1, 0.0))
+      * mat4_scale(vec3(0.16, 0.48, 0.16)));
+  let fire = instances_one("lantern_fire",
+    mat4_translation(vec3(0.0, 0.24, 0.0))
+      * mat4_scale(vec3(0.34, 0.2, 0.34)));
+  let cap = instances_one("lantern_cap",
+    mat4_translation(vec3(0.0, 0.42, 0.0))
+      * mat4_scale(vec3(0.56, 0.16, 0.56)));
+  return base + pillar + fire + cap;
+}
+
+scene {
+  note "ground_tops" "soil 0, gravel and moss above it; read top_y, do not restate";
+  note "garden/fence" "role" "posts buried by embed, rail at nominal top height";
+  note "garden/bamboo" "role" "tilted post rests on its lowest corner";
+
+  // Ground: three patches, each specified by its top surface.
+  let soil = ground_patch("soil_ground", 0.0, 0.0,
+                          9.0, 6.0, 0.2, 0.0);
+  let gravel = ground_patch("gravel_ground", -1.9, 0.9,
+                            4.6, 3.6, 0.22, 0.02);
+  let moss = ground_patch("moss_ground", 2.7, -1.1,
+                          3.4, 3.0, 0.26, 0.06);
+  let ground = instances_prefix(
+    paint_shape(soil.parts, "soil_ground",
+                vec3(0.16, 0.11, 0.07), 1.0, 0.95).parts
+    + paint_shape(gravel.parts, "gravel_ground",
+                  vec3(0.55, 0.52, 0.47), 1.0, 0.9).parts
+    + paint_shape(moss.parts, "moss_ground",
+                  vec3(0.12, 0.3, 0.1), 1.0, 0.95).parts,
+    "garden/ground");
+
+  // Chair on the gravel. The chair's origin is its floor
+  // centre, so the lift is exactly the gravel top height --
+  // read from the port, not written as 0.02 here.
+  let chair_at = grounded(
+    mat4_translation(vec3(-2.6, 0.0, 1.2))
+      * chair(seat_w: 0.45, seat_d: 0.45,
+              seat_h: 0.45, back_h: 0.45).parts,
+    gravel.top_y);
+  let chair_parts = instances_prefix(
+    instances_material(chair_at.parts,
+                       vec3(0.35, 0.2, 0.1), 1.0, 0.6),
+    "garden/chair");
+
+  // Stepping stones across the gravel: flat boxes built around
+  // their centre, each slightly yawed and rolled. grounded()
+  // puts the lowest corner on the gravel top.
+  let stone_x = [-1.2, -0.55, 0.05];
+  let stone_z = [1.9, 1.25, 0.65];
+  let stone_yaw = [0.2, -0.15, 0.3];
+  let stones = collect i in range(3.0) {
+    let stone = instances_one("stepping_stone",
+      mat4_translation(vec3(stone_x[i], 0.0, stone_z[i]))
+        * mat4_rotation_y(stone_yaw[i])
+        * mat4_rotation_z(0.04)
+        * mat4_scale(vec3(0.55, 0.09, 0.42)));
+    instances_prefix_numbered(
+      instances_material(grounded(stone, gravel.top_y).parts,
+                         vec3(0.35, 0.36, 0.38), 1.0, 0.85),
+      "garden/stepping/stone", i + 1.0)
+  };
+
+  // Stone lantern on the moss. Its origin is its centre, so
+  // the lift is moss top + half its height; grounded() derives
+  // it from the bounds.
+  let lantern_at = grounded(
+    mat4_translation(vec3(2.2, 0.0, -1.4)) * lantern().parts,
+    moss.top_y);
+  let lantern_parts = instances_prefix(
+    glow_shape(
+      instances_material(lantern_at.parts,
+                         vec3(0.3, 0.3, 0.32), 1.0, 0.85),
+      "lantern_fire", vec3(2.0, 1.0, 0.35)).parts,
+    "garden/lantern");
+
+  // Fence along the back edge: vertical posts buried 0.18
+  // into the soil, tops exactly at the nominal height so the
+  // rail segment between the end tops lines up.
+  let fence_posts = collect i in range(4.0) {
+    let x = -3.6 + i * 1.2;
+    let p = post("fence_post", vec3(x, soil.top_y, -2.7),
+                 vec3(x, 1.1, -2.7), 0.09, 0.09, 0.18);
+    instances_prefix_numbered(
+      instances_material(p.parts,
+                         vec3(0.25, 0.16, 0.09), 1.0, 0.8),
+      "garden/fence/post", i + 1.0)
+  };
+  let rail_seg = segment(vec3(-3.6, 0.92, -2.7),
+                         vec3(0.0, 0.92, -2.7), 0.05, 0.05, 0.1);
+  let fence = fence_posts
+    + instances_prefix(
+        instances_material(
+          instances_one("fence_rail", rail_seg.m),
+          vec3(0.25, 0.16, 0.09), 1.0, 0.8),
+        "garden/fence");
+
+  // Bamboo on the moss: one tilted post standing on its
+  // lowest corner (embed 0), one near-vertical buried 0.1.
+  let bamboo_tilt = post("bamboo", vec3(3.6, moss.top_y, -0.2),
+                         vec3(3.95, 1.7, -0.35), 0.07, 0.07, 0.0);
+  let bamboo_up = post("bamboo", vec3(3.25, moss.top_y, -0.55),
+                       vec3(3.3, 1.45, -0.6), 0.07, 0.07, 0.1);
+  let bamboo = instances_prefix(
+    instances_material(bamboo_tilt.parts + bamboo_up.parts,
+                       vec3(0.3, 0.45, 0.18), 1.0, 0.7),
+    "garden/bamboo");
+
+  let garden = ground + chair_parts + stones + lantern_parts
+    + fence + bamboo;
+  instance garden;
+
+  // Ground heights, measured from the slabs themselves.
+  assert "soil top is y=0"
+    abs(instances_bounds_max(
+          instances_filter(garden, "soil_ground")).y
+        - soil.top_y) < 0.0001;
+  assert "gravel top measured from slab"
+    abs(instances_bounds_max(
+          instances_filter(garden, "gravel_ground")).y
+        - gravel.top_y) < 0.0001;
+  assert "moss top measured from slab"
+    abs(instances_bounds_max(
+          instances_filter(garden, "moss_ground")).y
+        - moss.top_y) < 0.0001;
+
+  // Grounded parts: bottoms on the surface they stand on.
+  assert "chair lift is the gravel top height"
+    abs(chair_at.lift - gravel.top_y) < 0.0001;
+  assert "chair bottom on gravel top"
+    abs(instances_bounds_min(
+          instances_filter_path(garden, "garden/chair")).y
+        - gravel.top_y) < 0.0001;
+  assert "stone1 bottom on gravel top"
+    abs(instances_bounds_min(
+          instances_filter_path(garden,
+                                "garden/stepping/stone1")).y
+        - gravel.top_y) < 0.0001;
+  assert "stone3 bottom on gravel top"
+    abs(instances_bounds_min(
+          instances_filter_path(garden,
+                                "garden/stepping/stone3")).y
+        - gravel.top_y) < 0.0001;
+  assert "lantern lift exceeds moss top (centre origin)"
+    lantern_at.lift > moss.top_y + 0.4;
+  assert "lantern bottom on moss top"
+    abs(instances_bounds_min(
+          instances_filter_path(garden, "garden/lantern")).y
+        - moss.top_y) < 0.0001;
+
+  // Posts: buried bottoms and exact / corrected tops.
+  assert "fence post1 bottom buried by embed"
+    abs(instances_bounds_min(
+          instances_filter_path(garden,
+                                "garden/fence/post1")).y
+        - (soil.top_y - 0.18)) < 0.0001;
+  assert "fence post1 top at nominal height"
+    abs(instances_bounds_max(
+          instances_filter_path(garden,
+                                "garden/fence/post1")).y
+        - 1.1) < 0.0001;
+  assert "tilted bamboo needed a corner correction"
+    bamboo_tilt.lift > 0.0;
+  assert "tilted bamboo bottom on moss top"
+    abs(instances_bounds_min(bamboo_tilt.parts).y
+        - moss.top_y) < 0.0001;
+  assert "buried bamboo bottom below moss top by embed"
+    abs(instances_bounds_min(bamboo_up.parts).y
+        - (moss.top_y - 0.1)) < 0.0001;
+
+  // Contact, not penetration, against the supporting slab.
+  assert "chair only touches gravel"
+    instances_penetration(
+      instances_filter_path(garden, "garden/chair"),
+      instances_filter(garden, "gravel_ground")) <= 0.0;
+  assert "stones only touch gravel"
+    instances_penetration(
+      instances_filter_path(garden, "garden/stepping"),
+      instances_filter(garden, "gravel_ground")) <= 0.0;
+  assert "lantern only touches moss"
+    instances_penetration(
+      instances_filter_path(garden, "garden/lantern"),
+      instances_filter(garden, "moss_ground")) <= 0.0;
+  assert "tilted bamboo only touches moss"
+    instances_penetration(
+      bamboo_tilt.parts,
+      instances_filter(garden, "moss_ground")) <= 0.0;
+
+  assert "every part has an explicit material"
+    instances_unmaterialed_count(garden) == 0.0;
+  output instances_count(garden);
+}

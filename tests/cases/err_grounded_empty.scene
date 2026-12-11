@@ -1,0 +1,12 @@
+// grounded() on an empty set has no bottom to measure, and a
+// negative embed would float a post above its base: both are
+// require violations (v0.58), reported with values, evaluation
+// continues.
+import "../../lib/ground.scene";
+scene {
+  let g = grounded(instances_empty(), 0.0);
+  instance g.parts;
+  let p = post("post", vec3(0.0, 0.0, 0.0),
+               vec3(0.0, 1.0, 0.0), 0.08, 0.08, 0.0 - 0.1);
+  instance p.parts;
+}

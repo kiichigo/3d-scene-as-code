@@ -8,10 +8,10 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.57、2026-12-11）
+## 現在地（v0.58、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン57件（v0.1〜v0.57）を積んだ時点の整理。
+マイルストーン58件（v0.1〜v0.58）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
@@ -24,7 +24,8 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   色・材質属性（発光 v0.57 含む）とカバレッジ問い合わせ、
   意味的注釈（note）、
   前提条件（require）。lib には椅子・机・階段・部屋・壁・IK
-  （6DOF含む）・スキニング・クランク機構・布シミュレーション等。
+  （6DOF含む）・スキニング・クランク機構・布シミュレーション・
+  地面パッチと接地の定型（v0.58）等。
 - 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
   glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
   PLY（3DGS形式）。プロシージャルはベイク前提で、
@@ -38,7 +39,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修、未踏ドメインの新規制作＝日本庭園）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト235ケース全合格＋ツール検証群
+- 規模：言語テスト237ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -151,6 +152,12 @@ python3 tools/render.py examples/materials.scene
 # 陰影なし加算、USDは emissiveColor、glTFは emissiveFactor
 # （1超えは KHR_materials_emissive_strength）、OBJ/MTLは Ke
 python3 tools/render.py examples/emissive.scene
+
+# 接地の定型（v0.58）: lib/ground.scene の ground_patch が
+# 上面高さ top_y を公開し、grounded(parts, gravel.top_y) で
+# 高さを再述せず接地、post は地面に立つ棒（埋め込み可、
+# 傾いても最低角が地面下へ出ない）
+python3 tools/render.py examples/grounding.scene
 python3 tools/preview_iso.py examples/materials.scene
 python3 tools/export_usd.py examples/materials.scene
 

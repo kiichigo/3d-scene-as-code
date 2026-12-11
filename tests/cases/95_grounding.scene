@@ -1,0 +1,41 @@
+// Grounding idioms (v0.58, lib/ground.scene): ground_patch
+// publishes its top height, grounded() shifts a part set so
+// its AABB bottom sits on a given surface height, and post()
+// is a standing segment whose lowest corner cannot poke below
+// base.y - embed.
+import "../../lib/ground.scene";
+scene {
+  let gravel = ground_patch("gravel_ground", -1.0, 0.5,
+                            4.0, 3.0, 0.22, 0.02);
+  output gravel.top_y;                              // 0.02
+  output instances_bounds_max(gravel.parts).y;      // 0.02 (slab top)
+  output instances_bounds_min(gravel.parts).y;      // -0.2 (0.22 below)
+
+  // Crate built around its centre: bottom at -0.3, so the lift
+  // onto the gravel top is 0.32, derived from the bounds.
+  let crate = instances_one("crate",
+    mat4_translation(vec3(2.0, 0.0, 0.0))
+      * mat4_scale(vec3(0.6, 0.6, 0.6)));
+  let g = grounded(crate, gravel.top_y);
+  output g.lift;                                    // 0.32
+  output instances_bounds_min(g.parts).y;           // 0.02
+
+  // Vertical post buried 0.15: bottom at base.y - embed, top
+  // exact, no correction. Segment length includes the embed.
+  let p = post("post", vec3(0.0, 0.02, 0.0),
+               vec3(0.0, 1.02, 0.0), 0.08, 0.08, 0.15);
+  output p.len;                                     // 1.15
+  output p.lift;                                    // 0
+  output instances_bounds_min(p.parts).y;           // -0.13
+  output instances_bounds_max(p.parts).y;           // 1.02
+
+  // Tilted post standing on the surface: a raw segment would
+  // poke its lowest corner below base.y; post() lifts it so
+  // the corner rests exactly on base.y.
+  let t = post("bamboo", vec3(1.0, 0.0, 0.0),
+               vec3(1.5, 1.0, 0.0), 0.1, 0.1, 0.0);
+  output t.lift > 0.0;                              // true
+  output instances_bounds_min(t.parts).y;           // 0
+
+  instance gravel.parts + g.parts + p.parts + t.parts;
+}

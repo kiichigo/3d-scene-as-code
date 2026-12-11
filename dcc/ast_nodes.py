@@ -127,7 +127,8 @@ class Block(Node):
 @dataclass
 class ArrayLit(Node):
     # [expr, expr, ...] -- array literal (v0.27). All elements must
-    # share one element type (f32 / vec3 / mat4). The empty literal
+    # share one element type (f32 / vec3 / mat4 / quat v1.16).
+    # The empty literal
     # [] is an error: its element type cannot be inferred, so empty
     # arrays are written array_empty_f32() etc., mirroring
     # instances_empty() / geometry_empty().
@@ -234,7 +235,7 @@ class Port:
     name: str
     ty: object  # 'f32'|'i32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|
     # 'geometry'|'field'|'shape'|'path'|('array', elem) with elem
-    # f32/i32/vec3/mat4
+    # f32/i32/vec3/mat4/quat (v1.16)
     line: int = 0
     col: int = 0
     # Scene parameters only (v0.64): a declared scene input beyond

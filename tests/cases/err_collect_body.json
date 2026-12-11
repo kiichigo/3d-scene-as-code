@@ -1,1 +1,1 @@
-{"error_contains": "collect body must produce an instances, splats, geometry or field value (merged), or an f32, i32, vec3 or mat4 value"}
+{"error_contains": "collect body must produce an instances, splats, geometry or field value (merged), or an f32, i32, vec3, mat4 or quat value"}

@@ -93,7 +93,15 @@ def main():
                 # field diagnostics (v1.10): probe estimation and
                 # open-mesh queries are integer/sort work plus
                 # the same field evaluation
-                ("examples/field_diagnostics.scene", [])]:
+                ("examples/field_diagnostics.scene", []),
+                # quat[] + keyframe_quat (v1.16): slerp /
+                # smoothstep / spherical-Bezier segments and a
+                # checkpointed quat[] fold, same runtime code
+                ("tests/cases/126_quat_array_keyframe.scene", []),
+                # karakuri head bow via keyframe_quat_smooth
+                # (v1.16 rewrite), mid-bow frame
+                ("experiments/exp_m_karakuri.scene",
+                 ["--time", "0.3"])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

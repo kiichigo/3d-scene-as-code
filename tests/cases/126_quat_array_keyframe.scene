@@ -1,0 +1,130 @@
+// quat[] key poses and keyframe_quat (v1.16): quat as an array
+// element type (literal, ports, indexing, concatenation, collect,
+// fold checkpoint state and captured parameter), and the three
+// keyframe variants over quat[] -- plain shortest-arc slerp,
+// smoothstep-eased slerp (zero angular velocity at keys), and
+// the spherical-Bezier Catmull-Rom analog (continuous angular
+// velocity through keys, the rotation construction of
+// keyframe_mat4_catmull). Experiment 12's hand-written segment
+// slerp was the first concrete demand.
+
+compound angle_between(a: quat, b: quat) -> (angle: f32) {
+  return length(quat_log(quat_inverse(a) * b));
+}
+
+// Key poses through ports, both ways.
+compound pose_at(times: f32[], keys: quat[], t: f32) -> (q: quat) {
+  return keyframe_quat(times, keys, t);
+}
+
+scene {
+  let qy90 = quat_axis_angle(vec3(0.0, 1.0, 0.0), pi * 0.5);
+  let qy180 = quat_axis_angle(vec3(0.0, 1.0, 0.0), pi);
+  let keys = [quat_identity(), qy90, qy180];
+  let times = [0.0, 1.0, 2.0];
+
+  // Array basics: indexing, length, concatenation with the empty
+  // array, collect-built poses.
+  output keys[1];
+  assert "array_len" array_len(keys + array_empty_quat()) == 3.0;
+  let spun = collect i in range(4) {
+    quat_axis_angle(vec3(0.0, 1.0, 0.0), f32(i) * pi * 0.25)
+  };
+  assert "collect quat[]" array_len(spun) == 4.0
+    && angle_between(spun[2], qy90).angle < 0.00001;
+  assert "concat quat[]"
+    angle_between((keys + [qy90])[3], qy90).angle < 0.00001;
+
+  // Plain keyframe_quat: slerp per segment through the port
+  // compound; endpoints exact, midpoint 45 degrees, out-of-range
+  // t clamps to the end keys.
+  output pose_at(times, keys, 0.5).q;
+  assert "keyframe endpoints"
+    angle_between(keyframe_quat(times, keys, 0.0),
+                  quat_identity()).angle < 0.00001
+    && angle_between(keyframe_quat(times, keys, 1.0),
+                     qy90).angle < 0.00001
+    && angle_between(keyframe_quat(times, keys, 2.0),
+                     qy180).angle < 0.00001;
+  assert "keyframe clamps"
+    angle_between(keyframe_quat(times, keys, -3.0),
+                  quat_identity()).angle < 0.00001
+    && angle_between(keyframe_quat(times, keys, 9.0),
+                     qy180).angle < 0.00001;
+  // Constant angular velocity inside a segment: the quarter
+  // point is 22.5 degrees.
+  assert "keyframe constant rate"
+    abs(angle_between(quat_identity(),
+                      keyframe_quat(times, keys, 0.25)).angle
+        - pi / 8.0) < 0.00001;
+  // Shortest arc: a 350-degree key is reached the short way.
+  let long_way = [quat_identity(),
+                  quat_axis_angle(vec3(0.0, 1.0, 0.0),
+                                  pi * 35.0 / 18.0)];
+  assert "keyframe shortest arc"
+    abs(angle_between(quat_identity(),
+                      keyframe_quat([0.0, 1.0], long_way, 0.5)).angle
+        - pi / 36.0) < 0.0001;
+  // Duplicate times are a step to the later key (shared segment
+  // logic with the other keyframe types).
+  assert "keyframe duplicate time steps"
+    angle_between(keyframe_quat([0.0, 1.0, 1.0], keys, 1.0),
+                  qy180).angle < 0.00001;
+
+  // Smooth: smoothstep(0.25) = 0.15625, so the angle at t=0.25
+  // of a 90-degree segment is 90 * 0.15625 degrees; angular
+  // velocity at the keys is zero (finite difference over the
+  // first 1% of the segment is far below the plain rate).
+  output keyframe_quat_smooth([0.0, 1.0],
+                              [quat_identity(), qy90], 0.25);
+  let h = 0.01;
+  let w_smooth = angle_between(
+    keyframe_quat_smooth([0.0, 1.0], [quat_identity(), qy90], 0.0),
+    keyframe_quat_smooth([0.0, 1.0], [quat_identity(), qy90],
+                         h)).angle / h;
+  let w_plain = angle_between(
+    keyframe_quat([0.0, 1.0], [quat_identity(), qy90], 0.0),
+    keyframe_quat([0.0, 1.0], [quat_identity(), qy90],
+                  h)).angle / h;
+  assert "smooth zero velocity at key"
+    w_smooth < 0.1 && abs(w_plain - pi * 0.5) < 0.01;
+
+  // Catmull: constant-rate keys stay constant-rate (midpoint
+  // exact), two keys reduce to plain slerp, and angular velocity
+  // is continuous through a key -- keys rotY 0, pi/2, pi/2 at
+  // t 0,1,3 have tangent angular velocity pi/4 on both sides of
+  // t=1 (the mat4 case 84 construction, without TRS).
+  output keyframe_quat_catmull(times, keys, 0.5);
+  assert "catmull passes through keys"
+    angle_between(keyframe_quat_catmull(times, keys, 1.0),
+                  qy90).angle < 0.00001;
+  assert "catmull two keys is slerp"
+    angle_between(
+      keyframe_quat_catmull([0.0, 2.0], [quat_identity(), qy180],
+                            0.5),
+      keyframe_quat([0.0, 2.0], [quat_identity(), qy180],
+                    0.5)).angle < 0.00001;
+  let atimes = [0.0, 1.0, 3.0];
+  let akeys = [quat_identity(), qy90, qy90];
+  let hh = 0.001;
+  let w_left = angle_between(
+    keyframe_quat_catmull(atimes, akeys, 1.0 - hh),
+    keyframe_quat_catmull(atimes, akeys, 1.0)).angle / hh;
+  let w_right = angle_between(
+    keyframe_quat_catmull(atimes, akeys, 1.0),
+    keyframe_quat_catmull(atimes, akeys, 1.0 + hh)).angle / hh;
+  assert "catmull angular velocity continuous"
+    abs(w_left - pi / 4.0) < 0.01
+    && abs(w_right - pi / 4.0) < 0.01;
+
+  // fold checkpoint: quat[] history scan (growing state) with a
+  // captured quat[] parameter in the cache key.
+  let hist = fold i in range(3) from array_empty_quat() as acc
+      checkpoint 2 {
+    acc + [keys[i]]
+  };
+  assert "fold quat[] checkpoint"
+    array_len(hist) == 3.0
+    && angle_between(hist[2], qy180).angle < 0.00001;
+  output hist[1];
+}

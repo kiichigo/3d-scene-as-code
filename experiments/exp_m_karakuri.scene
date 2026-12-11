@@ -15,8 +15,10 @@
 //     mainspring barrel and wind-up key, all driven by the gait phase
 //   * IK: two-bone IK (lib/ik) for both arms (hands under the tray)
 //     and both legs (knees toward a forward pole)
-//   * quaternion interpolation: head bow via quat_slerp, head sway and
-//     tray levelling via quat_log/exp (quat_exp of a rotation vector)
+//   * quaternion interpolation: head bow via keyframe_quat_smooth
+//     over quat[] key poses (v1.16 rewrite of the hand-written
+//     scalar-normalized quat_slerp; same smoothstep segment curve),
+//     head sway and tray levelling via quat_log/exp
 //
 // The gait phase is tied to travelled distance s (and to yaw during
 // turns), so stance feet do not skate: one gait cycle covers 0.34 m,
@@ -346,10 +348,12 @@ scene(t: f32) {
           * mat4_rotation_y(pi * 0.5),
         brass, 0.35, "karakuri/mechanism/key").parts;
 
-  // ----- head (quat slerp for the bow, log/exp sway on top)
-  let bow_amt = clamp(pose.bow / 0.42, 0.0, 1.0);
-  let q_head_bow = quat_slerp(quat_identity(),
-    quat_axis_angle(vec3(1.0, 0.0, 0.0), 0.24), bow_amt);
+  // ----- head (quat keyframe for the bow, log/exp sway on top)
+  let bow_q = quat_axis_angle(vec3(1.0, 0.0, 0.0), 0.24);
+  let q_head_bow = keyframe_quat_smooth(
+    [0.0, 0.6, 1.2, 10.8, 11.4, 12.0],
+    [quat_identity(), bow_q, quat_identity(),
+     quat_identity(), bow_q, quat_identity()], u);
   let q_head_sway = quat_exp(vec3(
     0.020 * sin(phase) * pose.walk,
     0.045 * sin(phase * 0.5) * pose.walk,
@@ -565,7 +569,7 @@ scene(t: f32) {
   // ---------- notes ----------
   note "period" "12 s loop: bow, walk, turn, walk back, turn, bow";
   note "karakuri" "role" "tea-serving doll; tray stays level, cup rides on it";
-  note "techniques" "keyframe smooth/linear/catmull, gear+cam mechanism, two-bone IK arms and legs, quat slerp and log/exp head and tray";
+  note "techniques" "keyframe smooth/linear/catmull, gear+cam mechanism, two-bone IK arms and legs, quat keyframe head bow and log/exp sway and tray";
   note "gait" "phase tied to travelled distance and yaw; stance foot planted, no skating by construction";
   note "mechanism" "back gear pair meshes via gear_mesh_angle; cam follower, mainspring barrel and wind-up key all turn with the gait phase";
   note "stage" "tatami platform top is y=0; byobu behind, lantern right-back, tea table left-front, walking lane along X at z=0";

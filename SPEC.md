@@ -34,9 +34,10 @@ import     := 'import' STRING ';'        // パスはこのファイル基準の
 compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
 ports      := IDENT ':' type (',' IDENT ':' type)*
 type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
-              | 'instances' | 'splats' | 'geometry' | 'field'
-              | 'shape' | 'path'
-              | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'  // 配列型（v0.27）
+              | 'quat' | 'instances' | 'splats' | 'geometry' | 'field'
+              | 'shape' | 'path' | 'prototypes'
+              | ('f32' | 'i32' | 'vec3' | 'mat4' | 'quat') '[]'
+              // 配列型（v0.27、quat 要素は v1.16）
 scene      := 'scene' ('(' scene_params? ')')? '{' scene_stmt* '}'
 scene_params := scene_param (',' scene_param)*
 scene_param  := IDENT ':' 'f32'
@@ -184,8 +185,9 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   同じ初期状態・パラメータでより大きい n を評価するとき、最も
   近いキャッシュ状態から再開して残りだけ計算する。キャッシュ
   できる状態と、本体が捕捉するパラメータは数値型とその配列
-  （f32/i32/bool/vec3/mat4、f32[]/i32[]/vec3[]/mat4[] とその束。
-  配列は v0.45 から）で、instances/splats/geometry/field は
+  （f32/i32/bool/vec3/mat4/quat、f32[]/i32[]/vec3[]/mat4[]/
+  quat[] とその束。配列は v0.45 から、quat[] は v1.16）で、
+  instances/splats/geometry/field は
   含まない。初期配列・捕捉配列は長さと内容がそのままキャッシュ
   キーに入る。状態配列の長さが初期状態と違ってもよい（履歴を
   貯める scan 形の成長も再開できる）。結果はキャッシュの有無で
@@ -216,7 +218,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `shape` | 形状名の値（v0.51）。文字列リテラルでのみ構築し、受け渡しと比較だけができる |
 | `path` | 由来パスの値（v0.52）。同上。`shape` とは別型で、互いに混ざらない |
 | `prototypes` | 形状名→geometry の束縛表の不変値（v0.94）。`instances_to_geometry(parts, table)` で適用する |
-| `f32[]` / `i32[]` / `vec3[]` / `mat4[]` | 数値・ベクトル・行列の不変リスト（v0.27）。要素型はこの4つだけ |
+| `f32[]` / `i32[]` / `vec3[]` / `mat4[]` / `quat[]` | 数値・ベクトル・行列・回転の不変リスト（v0.27、quat 要素は v1.16）。要素型はこの5つだけ |
 
 演算子（これ以外は無い）：
 
@@ -342,15 +344,17 @@ output row0;  // output path row/0
 
 ### 配列（v0.27）
 
-プロファイル点列・任意長チェーン・曲線の制御点・履歴（scan）の
-ための最小形。要素型は `f32` / `i32` / `vec3` / `mat4` のみで、型表記は
+プロファイル点列・任意長チェーン・曲線の制御点・履歴（scan）・
+キー姿勢列のための最小形。要素型は `f32` / `i32` / `vec3` /
+`mat4` / `quat`（v1.16）のみで、型表記は
 `f32[]` のように後置する（ポート宣言で使う）。値は他の集合型と
 同じく不変で、コンパウンドの入出力ポートに使える。
 
 - リテラル：`[1.0, 2.0, 3.0]`（末尾カンマ可）。要素は全て同じ型。
   空リテラル `[]` は要素型が推論できないためエラー。空配列は
   `array_empty_f32()` / `array_empty_i32()` / `array_empty_vec3()` /
-  `array_empty_mat4()`（`instances_empty()` と同じ流儀）。
+  `array_empty_mat4()` / `array_empty_quat()`
+  （`instances_empty()` と同じ流儀）。
   整数リテラルだけの `[1, 2, 3]` は文脈が無ければ f32[] で、
   i32[] ポートに渡す・i32 要素と混ぜる場合は i32[] になる。
 - 長さ：`array_len(a)`（f32）。
@@ -361,8 +365,8 @@ output row0;  // output path row/0
   クランプはしない（間違った添字がそれらしいシーンを静かに
   生まないため）。
 - 連結：`a + b`（要素型が同じ場合）。末尾追加は `a + [x]`。
-- 構築：`collect i in range(n) { 式 }` の本体が f32/i32/vec3/mat4
-  なら配列になる。走査は添字経由（`collect` / `fold` / `for` の
+- 構築：`collect i in range(n) { 式 }` の本体が
+  f32/i32/vec3/mat4/quat なら配列になる。走査は添字経由（`collect` / `fold` / `for` の
   i と `array_len`）で書く。for-each 構文は無い（添字が要る場面
   ——隣接要素の参照など——が多く、2つの走査形を持つ理由が
   まだ無いため）。
@@ -433,6 +437,11 @@ compound chair_grid(cols: i32, rows: i32, pitch: f32)
   回転はクォータニオン slerp（最短弧）で補間する。同じ slerp は
   `quat_slerp` として著者側にも公開されている（v1.04。回転
   ブレンドを自分で書きたい場合は下記「回転の値 quat」）。
+- `keyframe_quat(times, values, t)`：`values: quat[]`（v1.16）。
+  キー姿勢列を区間ごとに最短弧 slerp で補間する（区間内は
+  等角速度）。姿勢だけを補間するなら TRS 分解を経由する
+  `keyframe_mat4` より直接的で、平行移動・スケールは別途
+  `keyframe_vec3` 等で補間して合成する。
   キー行列のせん断は
   分解で表現できないため落ちる（キー時刻ちょうどでも再合成された
   TRS 行列が返る）。負の行列式（鏡像）は x スケールの符号に
@@ -440,7 +449,9 @@ compound chair_grid(cols: i32, rows: i32, pitch: f32)
 - `_smooth` 版（`keyframe_f32_smooth` 等）：区間パラメータ u を
   smoothstep（`u*u*(3-2u)`）でイージングする。キー位置で速度が
   0 になる（キーで静止してから動き出す）。無印は区間内等速で、
-  キーで速度が不連続に変わる。
+  キーで速度が不連続に変わる。`keyframe_quat_smooth` は
+  イージングした u で slerp する形で、キー位置で角速度が
+  0 になる。
 - `_catmull` 版（`keyframe_f32_catmull` 等、v0.40）：
   Catmull-Rom 接線補間。各キーに接線（時刻に対する速度）
   `m_i = (v_{i+1} - v_{i-1}) / (t_{i+1} - t_{i-1})` を付け、
@@ -454,7 +465,16 @@ compound chair_grid(cols: i32, rows: i32, pitch: f32)
   `keyframe_mat4_catmull` は平行移動／スケールがこの曲線、
   回転は角速度接線（キーでの log 写像の中心差分）から作る
   球面 Bézier で、角速度もキーで連続する。キー2個では通常の
-  slerp に一致する。
+  slerp に一致する。`keyframe_quat_catmull`（v1.16）はその
+  回転部分だけを `quat[]` キーに直接適用する形で、同じ
+  球面 Bézier 構成（接線はキーでの log 写像の中心差分、端は
+  片側割線、キー2個では slerp に一致）。ループさせる場合は
+  t を `mod` で包み、周期末尾に先頭キーを繰り返し置くのが
+  定型だが、端の接線は片側割線なので継ぎ目で角速度が
+  連続するとは限らない（他の `_catmull` 型と同じ）。継ぎ目の
+  角速度まで連続させたい場合は、評価範囲外にファントムキーを
+  置くか、`examples/quat_motion.scene` のように log 写像の
+  接線をシーンコードで書く。
 - **範囲外の t は端の値にクランプ**（保持）。ループや外挿は
   呼び出し側で明示する：`keyframe_f32(times, values, mod(t, 6.0))`
   のように t を包んでから渡す。
@@ -473,10 +493,18 @@ let pose = keyframe_mat4_smooth(
    mat4_translation(vec3(0.0, 0.0, 0.9)) * mat4_rotation_y(pi / 2.0),
    mat4_translation(vec3(1.8, 0.0, 0.9))], t);
 let seat_h = keyframe_f32_smooth([0.0, 3.0, 6.0], [0.45, 0.8, 0.45], t);
+let head_q = keyframe_quat_smooth(
+  [0.0, 0.6, 1.2],
+  [quat_identity(),
+   quat_axis_angle(vec3(1.0, 0.0, 0.0), 0.24),
+   quat_identity()], t);
 ```
 
 実例は `examples/keyframes.scene`（椅子の姿勢キー、ボールの
-位置キー、座面高パラメータキー）と
+位置キー、座面高パラメータキー）、
+`experiments/exp_m_karakuri.scene`（頭のお辞儀を
+`keyframe_quat_smooth` で書く。v1.16 で手書き slerp から
+書き換え、49フレームの数値出力は note 文言以外バイト一致）と
 `examples/catmull_path.scene`（マーカーを止まらずに巡るカート
 vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連続・
 オーバーシュートを assert で明記）。
@@ -2184,8 +2212,11 @@ assert "exit meets upper floor"
 - ポート・let・if の枝・fold 状態（checkpoint キャッシュ
   含む、16バイトで直列化）で受け渡せる。角速度の積分は
   `state * quat_exp(omega * dt)` の fold で書く。
-  `quat[]` 配列と `keyframe_quat` は無い。キー姿勢は
-  ポート／let に保持し、区間選択は if 連鎖で書く。
+  キー姿勢列は `quat[]`（v1.16）に保持でき、
+  `keyframe_quat` / `_smooth` / `_catmull` で補間する
+  （上記「キーフレーム／カーブ補間」）。`quat[]` は配列の
+  通常の操作（リテラル・添字・連結・collect・ポート・
+  fold 状態と checkpoint・捕捉パラメータ）が全部使える。
 - `output q;` は `output quat x y z w` 行を出す。
 
 実例は `examples/quat_motion.scene`（4つの姿勢キーを巡る
@@ -2568,7 +2599,8 @@ array_empty_f32() -> f32[]                     // empty arrays (v0.27)
 array_empty_i32() -> i32[]
 array_empty_vec3() -> vec3[]
 array_empty_mat4() -> mat4[]
-array_len(a) -> f32                            // a: f32[]/vec3[]/mat4[]
+array_empty_quat() -> quat[]                   // key poses (v1.16)
+array_len(a) -> f32                            // a: f32[]/i32[]/vec3[]/mat4[]/quat[]
 vec3_array_separate(positions: vec3[], cols: i32, rows: i32,
                     min_dist) -> vec3[]
     // grid self-collision corrections (v0.54): Jacobi push-apart
@@ -2616,13 +2648,20 @@ keyframe_vec3_catmull(times: f32[], values: vec3[], t) -> vec3
 keyframe_mat4(times: f32[], values: mat4[], t) -> mat4
 keyframe_mat4_smooth(times: f32[], values: mat4[], t) -> mat4
 keyframe_mat4_catmull(times: f32[], values: mat4[], t) -> mat4
+keyframe_quat(times: f32[], values: quat[], t) -> quat
+keyframe_quat_smooth(times: f32[], values: quat[], t) -> quat
+keyframe_quat_catmull(times: f32[], values: quat[], t) -> quat
     // keyframe curves (v0.28): linear per segment, _smooth eases
     // the segment parameter with smoothstep, _catmull (v0.40) is
     // Catmull-Rom tangent interpolation (continuous velocity
     // through keys, may overshoot); mat4 keys decompose to
     // translation/rotation/scale, rotation slerps (spherical
     // Bezier with angular-velocity tangents for _catmull).
-    // t outside the key range clamps to the end values
+    // quat keys (v1.16) slerp directly: plain is constant
+    // angular velocity per segment, _smooth has zero angular
+    // velocity at keys, _catmull is the same spherical Bezier
+    // as mat4's rotation part. t outside the key range clamps
+    // to the end values
 
 field_empty() -> field                         // +inf everywhere
 field_merge(a, b) -> field                     // = field_union
@@ -3893,7 +3932,7 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   `shape[]` / `path[]` は無い）。
   整数は i32 のみ
   （i64・符号なし・ビット演算は無い）
-- 配列の要素型は f32/i32/vec3/mat4 のみ（bool・instances・geometry・
+- 配列の要素型は f32/i32/vec3/mat4/quat のみ（bool・instances・geometry・
   field・shape・path・配列の配列は無い）。for-each 構文、配列の等値比較、
   要素の部分更新（ミューテーション）も無い
 - ミューテーション（再代入）、while ループ、再帰
@@ -3911,7 +3950,7 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   疎な影響リスト、ボーン階層そのものの型（ボーン行列列は
   著者が合成する。geometry_skin は最小形、v0.31）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）
-- クォータニオン型（回転補間は keyframe_mat4 の内部 slerp／
-  球面 Bézier で賄う。著者が回転ブレンドを自作する場面が
-  出たら再検討）、キーごとの接線・補間モード指定
-  （モードは関数名の3択：線形／smoothstep／Catmull-Rom）
+- キーごとの接線・補間モード指定
+  （モードは関数名の3択：線形／smoothstep／Catmull-Rom。
+  クォータニオン型は v1.04、`quat[]` と `keyframe_quat` は
+  v1.16 で入った）

@@ -25,9 +25,10 @@ Grammar (v0.6):
                    with == / !=; no string operations, and the two
                    types do not mix (a shape is one segment, a
                    path is segments joined by '/')
-              | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'
+              | ('f32' | 'i32' | 'vec3' | 'mat4' | 'quat') '[]'
                 -- array of scalars/vectors/matrices (v0.27, i32
-                   element v0.34); element types are numeric only
+                   element v0.34, quat element v1.16 for key poses);
+                   element types are numeric only
   scene      := 'scene' ('(' scene_params? ')')? '{' scene_stmt* '}'
   scene_params := scene_param (',' scene_param)*
   scene_param  := IDENT ':' 'f32'              -- first only, no default:
@@ -111,7 +112,7 @@ from . import ast_nodes as A
 TYPES = {"f32", "i32", "bool", "vec3", "mat4", "frame", "quat", "instances",
          "splats", "geometry", "field", "shape", "path",
          "prototypes"}
-ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4"}
+ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4", "quat"}
 
 
 class Parser:
@@ -213,7 +214,7 @@ class Parser:
                     "instances, splats, geometry, field, shape, path, "
                     "prototypes, "
                     "or f32[] / i32[] / "
-                    "vec3[] / mat4[]), "
+                    "vec3[] / mat4[] / quat[]), "
                     f"got '{tt.text}'", tt)
             ty = tt.text
             if self.peek().kind == "sym" and self.peek().text == "[":
@@ -221,7 +222,8 @@ class Parser:
                 self.expect_sym("]")
                 if ty not in ARRAY_ELEM_TYPES:
                     self.error(
-                        f"array element type must be f32, i32, vec3 or mat4, "
+                        f"array element type must be f32, i32, vec3, "
+                        f"mat4 or quat, "
                         f"got '{ty}[]' (arrays of {ty} are not "
                         "supported yet)", tt)
                 ty = ("array", ty)

@@ -95,10 +95,11 @@
  * a segment-boundary prefix of the full name, anchored at the root of
  * the provenance. --summary counts by shape kind (last segment).
  *
- * Arrays (v0.27): immutable lists of f32 / vec3 / mat4 values,
- * packed as floats (1 / 3 / 16 per element). Literals copy their
+ * Arrays (v0.27): immutable lists of f32 / vec3 / mat4 values
+ * (quat elements since v1.16, for key poses), packed as floats
+ * (1 / 3 / 16 / 4 per element). Literals copy their
  * elements in, a[i] copies one element out, + concatenates, and
- * collect over a scalar/vector/matrix body appends. The index is
+ * collect over a scalar/vector/matrix/quat body appends. The index is
  * f32 like every count: it is rounded to the nearest integer and
  * must lie in [0, length) -- out of range is a runtime error
  * (message on stderr, nonzero exit), never a silent clamp, so a
@@ -110,7 +111,13 @@
  * Catmull-Rom tangent interpolation for the _catmull variants,
  * v0.40); mat4 keys decompose to translation/rotation/scale with
  * quaternion slerp (the same rt_quat_slerp the quat type
- * exposes since v1.04). Out-of-range times
+ * exposes since v1.04). keyframe_quat (v1.16) interpolates quat[]
+ * key poses directly: shortest-arc slerp per segment, the
+ * _smooth variant eases the segment parameter (zero angular
+ * velocity at keys), and _catmull is the spherical-Bezier analog
+ * with log-map angular-velocity tangents -- the same rotation
+ * construction as keyframe_mat4_catmull, without the TRS
+ * decomposition. Out-of-range times
  * clamp to the end values; invalid key data is a runtime error.
  *
  * Material attributes (v0.37): an instances element may carry an
@@ -1957,12 +1964,13 @@ void rt_splats_emit(RtSplats *a) {
 }
 
 
-/* ---- array values (v0.27): immutable f32/vec3/mat4 lists ---- */
+/* ---- array values (v0.27): immutable f32/vec3/mat4 lists
+ * (quat elements v1.16) ---- */
 
 typedef struct {
     int count;
     int cap;         /* see RtInstances.cap */
-    int elem_floats; /* 1 = f32, 3 = vec3, 16 = mat4 */
+    int elem_floats; /* 1 = f32, 3 = vec3, 16 = mat4, 4 = quat */
     float *data;     /* count * elem_floats packed floats */
 } RtArray;
 
@@ -3397,6 +3405,46 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
     quat_angular_velocity(times, i1, b.q, a.q, bp.q, w1);
     quat_catmull(a.q, b.q, w0, w1, dt, u, r.q);
     trs_compose(&r, out);
+}
+
+/* quat key poses (v1.16): values is a quat[] of unit quaternions
+ * (unit by construction in the language, so no renormalization
+ * here -- the plain/smooth path is exactly rt_quat_slerp, which
+ * keeps a hand-written segment slerp and the builtin in
+ * agreement). Mode 0 = shortest-arc slerp per segment (constant
+ * angular velocity); mode 1 = smoothstep-eased segment parameter
+ * (zero angular velocity at keys, keyframe_segment eases u);
+ * mode 2 = spherical-Bezier Catmull-Rom analog: log-map
+ * angular-velocity tangents at the keys (quat_angular_velocity,
+ * one-sided secants at the ends, like the scalar tangents) and
+ * de Casteljau over slerp (quat_catmull) -- the rotation half of
+ * keyframe_mat4_catmull without decomposing poses to TRS. Two
+ * keys reduce to plain slerp. Looping is the author's mod of t
+ * plus a repeated first key at the period end; the end tangents
+ * are one-sided, so angular velocity across the wrap is not
+ * guaranteed continuous (same as the other _catmull types). */
+void rt_keyframe_quat(RtArray *times, RtArray *values, float t,
+                      int mode, float *out) {
+    keyframe_validate(times, values, t, "keyframe_quat");
+    int i0, i1;
+    float u;
+    keyframe_segment(times, t, mode, &i0, &i1, &u);
+    const float *a = values->data + (size_t)i0 * 4;
+    const float *b = values->data + (size_t)i1 * 4;
+    if (mode != 2 || i0 == i1) {
+        quat_slerp(a, b, u, out);
+        return;
+    }
+    int n = times->count;
+    const float *am = values->data
+        + (size_t)(i0 > 0 ? i0 - 1 : 0) * 4;
+    const float *bp = values->data
+        + (size_t)(i1 + 1 < n ? i1 + 1 : n - 1) * 4;
+    float w0[3], w1[3];
+    quat_angular_velocity(times, i0, a, am, b, w0);
+    quat_angular_velocity(times, i1, b, a, bp, w1);
+    quat_catmull(a, b, w0, w1, times->data[i1] - times->data[i0],
+                 u, out);
 }
 
 /* ---- geometry values (v0.12): indexed triangle meshes ----

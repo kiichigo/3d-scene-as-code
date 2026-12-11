@@ -37,8 +37,9 @@ Representation:
                provenance-path string; rt_path_equal for == / !=.
                Shape and path differ only in the checker, which
                keeps the two from being wired into each other.
-  f32[]/vec3[]/mat4[] -> ptr to an immutable runtime array of
-               packed floats (1/3/16 per element); literals copy
+  f32[]/vec3[]/mat4[]/quat[] -> ptr to an immutable runtime
+               array of packed floats (1/3/16/4 per element,
+               quat v1.16); literals copy
                their elements in, indexing copies one element out,
                + concatenates, collect appends (v0.27)
   compound outputs -> struct { ... } returned by value
@@ -59,7 +60,7 @@ def is_array(ty):
     return isinstance(ty, tuple) and ty[0] == "array"
 
 
-ELEM_FLOATS = {"f32": 1, "i32": 1, "vec3": 3, "mat4": 16}
+ELEM_FLOATS = {"f32": 1, "i32": 1, "vec3": 3, "mat4": 16, "quat": 4}
 
 IR_TYPE = {
     "f32": "float",
@@ -431,10 +432,11 @@ class Codegen:
             "declare ptr @rt_vec3_array_self_friction(ptr, ptr, i32, i32, float, float)",
             # keyframe curves (v0.28): times/values arrays + t +
             # mode (0 linear, 1 smooth, 2 catmull v0.40);
-            # vec3/mat4 results via out buffer
+            # vec3/mat4/quat (v1.16) results via out buffer
             "declare float @rt_keyframe_f32(ptr, ptr, float, i32)",
             "declare void @rt_keyframe_vec3(ptr, ptr, float, i32, ptr)",
             "declare void @rt_keyframe_mat4(ptr, ptr, float, i32, ptr)",
+            "declare void @rt_keyframe_quat(ptr, ptr, float, i32, ptr)",
             "declare ptr @rt_geometry_extrude_profile(ptr, float)",
             "declare ptr @rt_geometry_lathe_profile(ptr, float)",
             "declare ptr @rt_geometry_lathe_shell(ptr, float, float)",
@@ -990,6 +992,8 @@ class Codegen:
             return t
         if elem_ty == "vec3":
             return self.build_vec3(fb, comps)
+        if elem_ty == "quat":
+            return self.build_quat(fb, comps)
         return self.build_mat4(fb, comps)
 
     def gen_array_lit(self, fb, expr, env):
@@ -1052,7 +1056,8 @@ class Codegen:
         """collect i in range(n) { body } -> merged set value
         (instances / splats / geometry; for field, merge is union
         and the empty field is the identity), or, when the body is
-        f32 / vec3 / mat4, an array of the body values in iteration
+        f32 / vec3 / mat4 / quat, an array of the body values in
+        iteration
         order (v0.27).
 
         Loop with an accumulator slot holding the value built so far;
@@ -1120,7 +1125,7 @@ class Codegen:
         if ty in ("f32", "i32", "bool", "vec3", "mat4", "quat"):
             return True
         if is_array(ty):
-            return ty[1] in ("f32", "i32", "vec3", "mat4")
+            return ty[1] in ("f32", "i32", "vec3", "mat4", "quat")
         if is_struct(ty):
             comp = self.compounds[ty[1]]
             return all(self.is_serializable(port.ty)
@@ -2119,7 +2124,8 @@ class Codegen:
                     + ", ".join(f"float {c}" for c in color) + ")")
             return t
         if name in ("array_empty_f32", "array_empty_i32",
-                    "array_empty_vec3", "array_empty_mat4"):
+                    "array_empty_vec3", "array_empty_mat4",
+                    "array_empty_quat"):
             elem_ty = name.rsplit("_", 1)[1]
             t = fb.fresh("empty")
             fb.emit(f"{t} = call ptr @rt_array_empty"
@@ -2127,8 +2133,8 @@ class Codegen:
             return t
         if name.startswith("keyframe_"):
             # keyframe_<ty>[_smooth|_catmull](times, values, t)
-            # (v0.28, _catmull v0.40); mode: 0 linear, 1 smooth,
-            # 2 catmull
+            # (v0.28, _catmull v0.40, quat v1.16); mode: 0 linear
+            # (slerp for quat), 1 smooth, 2 catmull
             if name.endswith("_catmull"):
                 mode = 2
             elif name.endswith("_smooth"):

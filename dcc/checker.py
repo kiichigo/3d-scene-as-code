@@ -4,7 +4,7 @@ Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame' | 'quat'
 | 'instances' | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
 | 'prototypes'
 | ('struct', compound_name) | ('array', elem) with elem in
-'f32' | 'i32' | 'vec3' | 'mat4'.
+'f32' | 'i32' | 'vec3' | 'mat4' | 'quat' (v1.16).
 'shape' (v0.51) is a shape name as a value and 'path' (v0.52) a
 provenance path as a value: a string literal in expression
 position, validated against the path grammar, that can be bound
@@ -57,9 +57,13 @@ and fold state. q and -q are the same rotation; extraction
 (quat_of_mat4 / quat_of_frame) canonicalizes to w >= 0,
 quat_log takes the shortest arc (angle in [0, pi]), and
 there is no == on quat (compare the angle between two
-rotations: length(quat_log(quat_inverse(a) * b))). No quat[]
-array or keyframe_quat yet; key poses are held in ports /
-lets and selected by segment logic.
+rotations: length(quat_log(quat_inverse(a) * b))). Since
+v1.16 quat is also an array element type: quat[] holds key
+poses and keyframe_quat / _smooth / _catmull interpolate
+them (slerp per segment, smoothstep-eased slerp, and the
+spherical-Bezier Catmull-Rom analog keyframe_mat4_catmull
+uses for its rotation part) -- experiment 12's hand-written
+segment slerp was the first concrete demand.
 'prototypes' (v0.94) is an immutable shape-name -> geometry
 binding table, built with prototypes_empty / prototypes_bind
 and applied at the conversion site:
@@ -94,7 +98,8 @@ distance field as an immutable expression tree (primitives, CSG,
 smooth blends, domain repetition, transforms): the author writes
 the shape as a field expression and field_to_geometry extracts a
 mesh, so topology management never appears in the authoring text.
-'array' (v0.27) is an immutable list of f32 / vec3 / mat4 values --
+'array' (v0.27) is an immutable list of f32 / vec3 / mat4 values
+(quat elements since v1.16) --
 the missing piece for profile point lists, arbitrary-length IK
 chains, curve sweeps and history (scan) values. Literals are
 [1.0, 2.0], indexing is a[i] with an f32 index rounded to the
@@ -503,6 +508,7 @@ BUILTINS = {
     "array_empty_i32": [([], ("array", "i32"))],
     "array_empty_vec3": [([], ("array", "vec3"))],
     "array_empty_mat4": [([], ("array", "mat4"))],
+    "array_empty_quat": [([], ("array", "quat"))],
     # Grid self-collision (v0.54): Jacobi separation corrections
     # for a row-major vec3 grid (cloth particles) -- non-neighbor
     # pairs (|dc| <= 1 and |dr| <= 1 excluded) closer than
@@ -566,6 +572,18 @@ BUILTINS = {
                                "f32"], "mat4")],
     "keyframe_mat4_catmull": [([("array", "f32"), ("array", "mat4"),
                                 "f32"], "mat4")],
+    # quat keys (v1.16): plain = shortest-arc slerp per segment
+    # (constant angular velocity), _smooth = smoothstep-eased
+    # slerp (zero angular velocity at keys), _catmull = the
+    # spherical-Bezier analog with log-map angular-velocity
+    # tangents (continuous angular velocity through keys, the
+    # same construction as keyframe_mat4_catmull's rotation).
+    "keyframe_quat": [([("array", "f32"), ("array", "quat"), "f32"],
+                       "quat")],
+    "keyframe_quat_smooth": [([("array", "f32"), ("array", "quat"),
+                               "f32"], "quat")],
+    "keyframe_quat_catmull": [([("array", "f32"), ("array", "quat"),
+                                "f32"], "quat")],
     # Geometry from point lists (v0.27): the operations that needed
     # an array type. Profile points are vec3 with the profile plane
     # in .x/.z (extrude) or radius/height in .x/.y (lathe).
@@ -1493,14 +1511,15 @@ class Checker:
             if body_ty in ("instances", "splats", "geometry",
                            "field"):
                 return body_ty  # merge the set each iteration
-            if body_ty in ("f32", "i32", "vec3", "mat4"):
+            if body_ty in ("f32", "i32", "vec3", "mat4", "quat"):
                 # append each iteration's value (v0.27): collect is
                 # also how arrays are built procedurally
                 return ("array", body_ty)
             raise CompileError(
                 f"collect body must produce an instances, splats, "
                 f"geometry or field value (merged), or an f32, i32, "
-                f"vec3 or mat4 value (collected into an array), got "
+                f"vec3, mat4 or quat value (collected into an "
+                f"array), got "
                 f"{type_name(body_ty)}"
                 + (f" ({body_ty} values are passed and compared, "
                    f"not collected; there is no {body_ty}[] yet "
@@ -1514,8 +1533,8 @@ class Checker:
                 raise CompileError(
                     "empty array literal [] has no element type to "
                     "infer; write array_empty_f32(), "
-                    "array_empty_i32(), array_empty_vec3() or "
-                    "array_empty_mat4() "
+                    "array_empty_i32(), array_empty_vec3(), "
+                    "array_empty_mat4() or array_empty_quat() "
                     "(like instances_empty())",
                     expr.line, expr.col)
             elem_expected = expected[1] if is_array(expected) else None
@@ -1528,9 +1547,10 @@ class Checker:
                     if ty == "f32" and self._is_int_lit(e) else ty
                     for e, ty in zip(expr.elems, elem_tys)]
             elem_ty = elem_tys[0]
-            if elem_ty not in ("f32", "i32", "vec3", "mat4"):
+            if elem_ty not in ("f32", "i32", "vec3", "mat4", "quat"):
                 raise CompileError(
-                    f"array elements must be f32, i32, vec3 or mat4, "
+                    f"array elements must be f32, i32, vec3, mat4 "
+                    f"or quat, "
                     f"got {type_name(elem_ty)} (arrays of "
                     f"{type_name(elem_ty)} are not supported yet)",
                     expr.elems[0].line, expr.elems[0].col)
@@ -1595,7 +1615,7 @@ class Checker:
         if ty in ("f32", "i32", "bool", "vec3", "mat4", "quat"):
             return True
         if is_array(ty):
-            return ty[1] in ("f32", "i32", "vec3", "mat4")
+            return ty[1] in ("f32", "i32", "vec3", "mat4", "quat")
         if is_struct(ty):
             return all(self._is_cacheable_type(t)
                        for _, t in self._struct_signature(ty))
@@ -1693,7 +1713,8 @@ class Checker:
                 raise CompileError(
                     f"fold checkpoint state must be numeric or arrays "
                     f"of numbers (f32/i32/bool/vec3/mat4/quat, f32[]/i32[]/"
-                    f"vec3[]/mat4[], or a state bundle of those), "
+                    f"vec3[]/mat4[]/quat[], or a state bundle of "
+                    f"those), "
                     f"got {type_name(initial_ty)}; "
                     f"instances/splats/geometry/field/shape/path/"
                     f"prototypes cannot be checkpoint-cached",
@@ -1709,7 +1730,7 @@ class Checker:
                         f"the checkpoint cache key; captured parameters "
                         f"must be numeric or arrays of numbers "
                         f"(f32/i32/bool/vec3/mat4/quat, f32[]/i32[]/vec3[]/"
-                        f"mat4[], or a bundle of those)",
+                        f"mat4[]/quat[], or a bundle of those)",
                         expr.line, expr.col)
             expr.captured = [(name, env[name]) for name in captured]
         return initial_ty
@@ -1829,7 +1850,8 @@ class Checker:
             if not is_array(arg_ty):
                 raise CompileError(
                     f"array_len expects an array value (f32[], "
-                    f"i32[], vec3[] or mat4[]), got {type_name(arg_ty)}",
+                    f"i32[], vec3[], mat4[] or quat[]), got "
+                    f"{type_name(arg_ty)}",
                     expr.args[0].line, expr.args[0].col)
             return "f32"
         if expr.name in ("instances_one", "instances_one_material"):

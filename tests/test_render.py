@@ -11,7 +11,10 @@ geometry casts no shadow. Geometry materials (v0.38): a merged
 mesh keeps both face materials (green half / red half), and a
 transparent geometry sphere blends and casts no shadow.
 Emissive (v0.57): a black-base emissive box renders bright warm
-next to an identical non-emissive black box.
+next to an identical non-emissive black box. Indirect light
+(v0.71): --gi makes the emissive box warm the ground below it,
+--gi renders are deterministic, and --gi 0 is byte-identical
+to the default.
 
 Run: python3 tests/test_render.py
 """
@@ -211,6 +214,56 @@ scene {
             f"dark half too warm: {left_warm} vs {right_warm}"
         checks += 1
 
+        # indirect light (v0.71): a warm emissive box floating
+        # over the ground warms the ground below it only with
+        # --gi; without it the emissive casts no light
+        lamp_scene = os.path.join(td, "lamp.scene")
+        with open(lamp_scene, "w") as f:
+            f.write("""
+scene {
+  instance instances_one_material("floor",
+      mat4_translation(vec3(0.0, -0.05, 0.0))
+        * mat4_scale(vec3(4.0, 0.1, 4.0)),
+      vec3(0.8, 0.8, 0.8), 1.0, 0.9)
+    + instances_one_material("lamp",
+      mat4_translation(vec3(0.0, 1.0, 0.0))
+        * mat4_scale(vec3(0.8, 0.8, 0.8)),
+      vec3(0.0, 0.0, 0.0), 1.0, 0.6, vec3(3.0, 1.2, 0.3));
+}
+""")
+        img_l0 = render(lamp_scene, os.path.join(td, "lamp0.png"),
+                        ["--elevation", "25"])
+        img_l16 = render(lamp_scene, os.path.join(td, "lamp16.png"),
+                         ["--elevation", "25", "--gi", "16"])
+        # floor band below the box: mean warmth R-B
+        def warmth(img):
+            band = img[95:125, 50:150].astype(float)
+            return band[:, :, 0].mean() - band[:, :, 2].mean()
+        assert warmth(img_l16) > warmth(img_l0) + 8, \
+            f"gi ground warmth {warmth(img_l16):.1f} " \
+            f"vs no-gi {warmth(img_l0):.1f}"
+        checks += 1
+
+        # --gi is deterministic: identical bytes across runs
+        render(lamp_scene, os.path.join(td, "lamp16b.png"),
+               ["--elevation", "25", "--gi", "16"])
+        ha = hashlib.md5(open(os.path.join(td, "lamp16.png"),
+                              "rb").read())
+        hb = hashlib.md5(open(os.path.join(td, "lamp16b.png"),
+                              "rb").read())
+        assert ha.hexdigest() == hb.hexdigest()
+        checks += 1
+
+        # --gi 0 is byte-identical to the default (opt-in)
+        render(lamp_scene, os.path.join(td, "lamp0b.png"),
+               ["--elevation", "25", "--gi", "0"])
+        ha = hashlib.md5(open(os.path.join(td, "lamp0.png"),
+                              "rb").read())
+        hb = hashlib.md5(open(os.path.join(td, "lamp0b.png"),
+                              "rb").read())
+        assert ha.hexdigest() == hb.hexdigest()
+        checks += 1
+
         # missing file: clean error, no traceback
         r = subprocess.run(
             [sys.executable, os.path.join(ROOT, "tools", "render.py"),
@@ -221,7 +274,8 @@ scene {
 
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
-          "geometry materials merged/transparent, emissive")
+          "geometry materials merged/transparent, emissive, "
+          "gi emissive bounce/deterministic/opt-in")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

@@ -8,13 +8,13 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.70、2026-12-11）
+## 現在地（v0.71、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン70件（v0.1〜v0.70、タグ63件）を積んだ時点。
-直近はリアルな造形の部屋（v0.70：lib/furniture.scene の
-家具一式＋布カーテン＋プロシージャル床で部屋1室を制作し、
-箱版の部屋と対比）。その前は丸み付き形状とgeometry部品
+マイルストーン71件（v0.1〜v0.71、タグ64件）を積んだ時点。
+直近はレンダラの間接光（v0.71：--gi オプトインの
+1バウンス拡散、決定的サンプリング）。その前はリアルな
+造形の部屋（v0.70）と丸み付き形状・geometry部品
 ライブラリ（v0.69）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
@@ -45,7 +45,9 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   `--collision` でコリジョンも出せる（USDはUsdPhysics、
   glTFはextras規約。除外は形状名／由来パス。実エディタ
   取り込みは未検証）。
-  自前レンダラと各種プレビューは検証用ビュー。
+  自前レンダラと各種プレビューは検証用ビュー
+  （レンダラは --gi N で1バウンス拡散間接光、v0.71。
+  既定オフで従来とバイト同一）。
   Wasm評価（ブラウザ動作）の実現可能性を検証済み
   （`tools/wasm/`、freestanding wasm32、モジュール数十KB、
   三角関数の最終桁を除きネイティブとバイト一致。v0.63）。
@@ -64,7 +66,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   記録は EXPERIMENTS.md。
 - 規模：言語テスト256ケース全合格＋ツール検証群16本
   （USD 12＋実USD pxr 9 / glTF 7 / OBJ 3 / PLY 6 /
-  レンダラ 12 / 差分 23 / 干渉CLI 7 / collect 7 /
+  レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド20 /
   LTO）。コンパイラ（`dcc/`＋`dcc.py`）約5,500行、
   ツール約7,400行、ランタイムC約5,200行、
@@ -206,7 +208,8 @@ python3 tools/render.py examples/materials.scene
 
 # 発光材質（v0.57）: instances_emissive / geometry_emissive と
 # 全面設定の emissive 引数。発光は線形RGBで [0,100] クランプ
-# （1超えは強度）。自己発光のみで周囲は照らさない。レンダラは
+# （1超えは強度）。自己発光で、--gi（v0.71）有効時のみ周囲を
+# 照らす。レンダラは
 # 陰影なし加算、USDは emissiveColor、glTFは emissiveFactor
 # （1超えは KHR_materials_emissive_strength）、OBJ/MTLは Ke
 python3 tools/render.py examples/emissive.scene

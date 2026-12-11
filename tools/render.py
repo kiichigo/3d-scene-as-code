@@ -3,7 +3,7 @@
 
 Usage: render.py <scene-file> [-o out.png] [--width N] [--height N]
                  [--azimuth DEG] [--elevation DEG] [--distance D]
-                 [--fov DEG] [--ss N] [--time T]
+                 [--fov DEG] [--ss N] [--time T] [--gi N]
                  [--no-ground] [--no-shadow]
 
 Unlike the isometric previews, this is a perspective ray tracer with
@@ -13,6 +13,20 @@ stable view for vision-based quality checks: lighting, camera
 defaults, and sampling are fixed, so the same scene always renders
 byte-identical output. It is still only a view -- the numeric scene
 output remains the source of truth.
+
+Indirect light (v0.71, --gi N, default 0 = off): one diffuse
+bounce estimated with N cosine-weighted hemisphere samples per
+shading point. Sampling is a fixed Hammersley sequence rotated
+per point by a deterministic integer hash of the quantized
+position, so --gi renders are byte-identical across runs too.
+Secondary hits are shaded with direct light only (directional +
+hemisphere ambient + emissive), so emissive parts light their
+neighbors, colored surfaces bleed, and occlusion darkens corners
+(AO as a side effect). When --gi is on, the hemisphere ambient
+term at primary points is replaced by this estimate (miss rays
+return the hemisphere environment color), avoiding double
+counting. Transparent triangles neither bounce nor occlude,
+matching the shadow rule.
 
 Instances (unit boxes under affine transforms, shear included) are
 triangulated with flat normals, which is exact for planar faces;
@@ -24,9 +38,10 @@ face with an explicit material is shaded with its linear-RGB
 color; roughness drives the Blinn-Phong specular (power/strength),
 and opacity < 1 is composited back-to-front over the opaque image
 (depth-peeled, up to 8 layers) and casts no shadow. Emissive
-(v0.57) is added unshaded after lighting -- self-illumination
-only, no light cast on neighbors; shadow behavior is unchanged
-(opaque emissive parts still cast). Elements and faces without
+(v0.57) is added unshaded after lighting; without --gi it casts
+no light on neighbors, with --gi the bounce estimate picks it
+up. Shadow behavior is unchanged (opaque emissive parts still
+cast). Elements and faces without
 a material keep shape-name coloring at the default roughness,
 so existing scenes render byte-identically.
 """
@@ -423,12 +438,18 @@ class BVH:
 
 
 def shade(points, normals, colors, view_dirs, bvh, use_shadow,
-          spec=True, roughness=None, emissive=None):
+          spec=True, roughness=None, emissive=None, indirect=None):
     """Lambert + hemisphere ambient + Blinn-Phong, optional
-    shadows; emissive (v0.57) is added unshaded at the end."""
+    shadows; emissive (v0.57) is added unshaded at the end.
+    indirect (v0.71): incoming diffuse radiance per point from
+    the one-bounce estimate; replaces the hemisphere ambient
+    term when given."""
     ndl = normals @ LIGHT_DIR
-    ambient = (0.5 + 0.5 * normals[:, 1])[:, None] * SKY_COLOR \
-        + (0.5 - 0.5 * normals[:, 1])[:, None] * GROUND_AMBIENT
+    if indirect is not None:
+        ambient = indirect
+    else:
+        ambient = (0.5 + 0.5 * normals[:, 1])[:, None] * SKY_COLOR \
+            + (0.5 - 0.5 * normals[:, 1])[:, None] * GROUND_AMBIENT
     diffuse = np.maximum(ndl, 0.0)[:, None] * LIGHT_COLOR
     if use_shadow:
         eps = 1e-4
@@ -458,8 +479,123 @@ def shade(points, normals, colors, view_dirs, bvh, use_shadow,
     return out
 
 
+def _radical_inverse_2(i):
+    """Van der Corput sequence in base 2 for indices i (array)."""
+    x = i.astype(np.uint64)
+    x = ((x & np.uint64(0x55555555)) << np.uint64(1)) \
+        | ((x >> np.uint64(1)) & np.uint64(0x55555555))
+    x = ((x & np.uint64(0x33333333)) << np.uint64(2)) \
+        | ((x >> np.uint64(2)) & np.uint64(0x33333333))
+    x = ((x & np.uint64(0x0F0F0F0F)) << np.uint64(4)) \
+        | ((x >> np.uint64(4)) & np.uint64(0x0F0F0F0F))
+    x = ((x & np.uint64(0x00FF00FF)) << np.uint64(8)) \
+        | ((x >> np.uint64(8)) & np.uint64(0x00FF00FF))
+    x = (x << np.uint64(16)) | (x >> np.uint64(16))
+    return x.astype(np.float64) / 4294967296.0
+
+
+def _point_rotation(points):
+    """Deterministic per-point rotation in [0, 1) from an integer
+    hash of the quantized position. Decorrelates the fixed
+    Hammersley sequence between neighboring points (banding ->
+    fine grain) while staying byte-identical across runs."""
+    q = np.floor(points * 512.0).astype(np.int64)
+    h = (q[:, 0] * np.int64(0x8DA6B343)
+         ^ q[:, 1] * np.int64(0xD8163841)
+         ^ q[:, 2] * np.int64(0xCB1AB31F))
+    h = h ^ (h >> np.int64(13))
+    h = h * np.int64(0x165667B1)
+    h = h ^ (h >> np.int64(16))
+    return (h & np.int64(0xFFFFFF)).astype(np.float64) / 16777216.0
+
+
+def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
+                   tri_colors, tri_emissive, ground_y, use_ground,
+                   ground_cell, use_shadow, samples):
+    """One-bounce diffuse indirect radiance at each point (v0.71).
+
+    Cosine-weighted hemisphere sampling makes the estimator a
+    plain mean of incoming radiance: hit rays return the
+    secondary surface shaded with direct light only (directional
+    + hemisphere ambient + emissive, shadowed), miss rays return
+    the hemisphere environment color. The ground plane is an
+    analytic secondary surface when enabled."""
+    n_pts = len(points)
+    total = np.zeros((n_pts, 3))
+    if n_pts == 0 or samples <= 0:
+        return total
+    # tangent frame per point
+    helper = np.where(np.abs(normals[:, 1:2]) < 0.9,
+                      np.array([0.0, 1.0, 0.0]),
+                      np.array([1.0, 0.0, 0.0]))
+    tangent = np.cross(helper, normals)
+    tangent /= np.maximum(np.linalg.norm(tangent, axis=1,
+                                         keepdims=True), 1e-20)
+    bitangent = np.cross(normals, tangent)
+    rot = _point_rotation(points)
+    idx = np.arange(samples)
+    u1 = (idx + 0.5) / samples
+    u2 = _radical_inverse_2(idx)
+    r = np.sqrt(u1)
+    z = np.sqrt(1.0 - u1)
+    eps = 1e-4
+    origins_all = points + normals * eps
+    # chunk points so ray batches stay bounded
+    per_chunk = max(1, (1 << 19) // samples)
+    for s in range(0, n_pts, per_chunk):
+        e = min(n_pts, s + per_chunk)
+        m = e - s
+        phi = 2.0 * math.pi * (u2[None, :] + rot[s:e, None])
+        lx = r[None, :] * np.cos(phi)
+        ly = r[None, :] * np.sin(phi)
+        dirs = (lx[:, :, None] * tangent[s:e, None, :]
+                + ly[:, :, None] * bitangent[s:e, None, :]
+                + z[None, :, None] * normals[s:e, None, :])
+        dirs = dirs.reshape(m * samples, 3)
+        origins = np.repeat(origins_all[s:e], samples, axis=0)
+        t_hit, tri_i, u, v = bvh.intersect(origins, dirs)
+        ground_t = np.full(len(dirs), np.inf)
+        if use_ground:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                gt = (ground_y - origins[:, 1]) / dirs[:, 1]
+            gt[(dirs[:, 1] >= -1e-12) | (gt <= 0)] = np.inf
+            ground_t = gt
+        # environment for misses
+        env = (0.5 + 0.5 * dirs[:, 1])[:, None] * SKY_COLOR \
+            + (0.5 - 0.5 * dirs[:, 1])[:, None] * GROUND_AMBIENT
+        incoming = env.copy()
+        hit_mesh = np.isfinite(t_hit) & (t_hit <= ground_t)
+        hit_ground = np.isfinite(ground_t) & (ground_t < t_hit)
+        if hit_mesh.any():
+            sel = np.where(hit_mesh)[0]
+            ti = opaque_idx[tri_i[sel]]
+            wgt = np.stack([1 - u[sel] - v[sel], u[sel], v[sel]],
+                           axis=1)
+            n2 = np.einsum("ij,ijk->ik", wgt, tri_normals[ti])
+            n2 /= np.maximum(np.linalg.norm(n2, axis=1,
+                                             keepdims=True), 1e-20)
+            flip = np.sum(n2 * dirs[sel], axis=1) > 0
+            n2[flip] *= -1
+            p2 = origins[sel] + dirs[sel] * t_hit[sel][:, None]
+            incoming[sel] = shade(
+                p2, n2, tri_colors[ti], dirs[sel], bvh, use_shadow,
+                spec=False, emissive=tri_emissive[ti])
+        if hit_ground.any():
+            sel = np.where(hit_ground)[0]
+            p2 = origins[sel] + dirs[sel] * ground_t[sel][:, None]
+            n2 = np.tile(np.array([0.0, 1.0, 0.0]), (len(sel), 1))
+            chk = ((np.floor(p2[:, 0] / ground_cell)
+                    + np.floor(p2[:, 2] / ground_cell)) % 2) \
+                .astype(np.float64)
+            gcol = GROUND_COLOR[None, :] * (0.94 + 0.10 * chk)[:, None]
+            incoming[sel] = shade(p2, n2, gcol, dirs[sel], bvh,
+                                  use_shadow, spec=False)
+        total[s:e] = incoming.reshape(m, samples, 3).mean(axis=1)
+    return total
+
+
 def render(instances, geometries, width, height, ss, azimuth, elevation,
-           distance, fov_deg, use_ground, use_shadow):
+           distance, fov_deg, use_ground, use_shadow, gi_samples=0):
     (tris, tri_normals, tri_colors, tri_opacity,
      tri_roughness, tri_emissive) = build_triangles(instances,
                                                       geometries)
@@ -504,6 +640,16 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
     bvh = BVH(tris[opaque_idx])
     trans_bvh = BVH(tris[trans_idx]) if len(trans_idx) else None
 
+    ground_cell = max(radius / 6.0, 1e-6)
+
+    def gi_at(p, n):
+        if gi_samples <= 0:
+            return None
+        return indirect_light(p, n, bvh, opaque_idx, tri_normals,
+                              tri_colors, tri_emissive, ground_y,
+                              use_ground, ground_cell, use_shadow,
+                              gi_samples)
+
     def shade_hits(sel, ti_global, u, v, d, o, t_hit):
         wgt = np.stack([1 - u[sel] - v[sel], u[sel], v[sel]], axis=1)
         n = np.einsum("ij,ijk->ik", wgt, tri_normals[ti_global])
@@ -514,7 +660,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         p = o[sel] + d[sel] * t_hit[sel][:, None]
         return shade(p, n, tri_colors[ti_global], d[sel], bvh,
                      use_shadow, roughness=tri_roughness[ti_global],
-                     emissive=tri_emissive[ti_global])
+                     emissive=tri_emissive[ti_global],
+                     indirect=gi_at(p, n))
 
     def trace(fx, fy):
         """Trace rays through fractional pixel coords; return
@@ -552,12 +699,12 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
                 sel = np.where(hit_ground)[0]
                 p = o[sel] + d[sel] * ground_t[sel][:, None]
                 n = np.tile(np.array([0.0, 1.0, 0.0]), (len(sel), 1))
-                cell = max(radius / 6.0, 1e-6)
+                cell = ground_cell
                 chk = ((np.floor(p[:, 0] / cell)
                         + np.floor(p[:, 2] / cell)) % 2).astype(np.float64)
                 gcol = GROUND_COLOR[None, :] * (0.94 + 0.10 * chk)[:, None]
                 img[s + sel] = shade(p, n, gcol, d[sel], bvh, use_shadow,
-                                     spec=False)
+                                     spec=False, indirect=gi_at(p, n))
                 hit_id[s + sel] = -2
             if trans_bvh is not None:
                 # depth-peel transparent layers near-to-far, then
@@ -648,6 +795,11 @@ def main(argv):
                     help="supersampling factor (default 2, adaptive at edges)")
     ap.add_argument("--time", type=float, default=None,
                     help="evaluation time for scene(t) scenes")
+    ap.add_argument("--gi", type=int, default=0, metavar="N",
+                    help="one-bounce diffuse indirect light with N "
+                    "hemisphere samples per shading point "
+                    "(default 0 = off; 16 is a reasonable start, "
+                    "64 for final quality)")
     ap.add_argument("--no-ground", action="store_true",
                     help="do not draw the ground plane")
     ap.add_argument("--no-shadow", action="store_true",
@@ -661,6 +813,9 @@ def main(argv):
         print("error: --width/--height/--ss must be positive",
               file=sys.stderr)
         return 2
+    if args.gi < 0:
+        print("error: --gi must be >= 0", file=sys.stderr)
+        return 2
     out = args.output
     if out is None:
         base = os.path.splitext(os.path.basename(args.scene))[0]
@@ -671,7 +826,8 @@ def main(argv):
     try:
         img = render(instances, geometries, args.width, args.height,
                      args.ss, args.azimuth, args.elevation, args.distance,
-                     args.fov, not args.no_ground, not args.no_shadow)
+                     args.fov, not args.no_ground, not args.no_shadow,
+                     gi_samples=args.gi)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

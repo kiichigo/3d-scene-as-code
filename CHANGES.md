@@ -1718,6 +1718,29 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
 - テスト2ケース追加（99_procedural_materials、
   err_hash01_type）、計246ケース。
 
+## 2026-12-11 v0.63 Wasm評価の実現可能性検証
+
+- ユーザーの関心（Wasmでブラウザ動作）への検証。本実装では
+  なく `tools/wasm/` に実験として置き、既存ビルド経路は
+  無変更。WASI/Emscripten 無し・ダウンロード無しの
+  freestanding 方式：IR → llc -march=wasm32 → runtime.c＋
+  最小libcシム（malloc、正確な `%.9g` printf、double計算の
+  libm、ファイルIOスタブ）を wasm-ld でリンク。import は
+  host_write / host_exit の2本だけ。
+- Node で実行しネイティブと突き合わせ：chair / materials /
+  procedural_materials / cloth / double_pendulum / ik6 は
+  バイト一致。pendulum / geometry / fractal_tree は
+  三角関数の最終桁だけ差が出る（シム側が正しく丸めた値で、
+  glibc sinf/cosf が約1%の入力で1ulpずれることを真値照合で
+  確認）。モジュール23〜76KB、実行時間はネイティブ同程度。
+- 検証で見つけて直したシムのバグ：malloc のフッタが
+  ペイロード末尾を上書き、next_fit がマージで無効化、
+  `__builtin_roundf` が -fno-builtin で自己再帰
+  （wasmに round-half-away 命令が無い）。
+- `tests/test_wasm.py` 追加（完全一致シーンと、三角関数
+  シーンの差が最終桁スケールに収まることを固定）。
+  ブラウザ配布の形とパラメータ入口の課題は DESIGN v0.63 節。
+
 ## 現在の状態
 
 - テスト246ケース全合格＋プレビューZバッファの単体確認

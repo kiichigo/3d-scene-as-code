@@ -40,6 +40,10 @@ python3 tools/preview_iso.py examples/desk_room.scene --hide roof
 python3 dcc.py run examples/pendulum.scene --time 1.0
 python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 
+# レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
+python3 tools/render.py examples/chair.scene
+python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30
+
 # アニメーションGIFプレビュー（+ 任意でフレームストリップPNG）
 python3 tools/preview_gif.py examples/pendulum.scene --strip build/pendulum_strip.png
 
@@ -185,6 +189,9 @@ scene {
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
 - `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）
+- `tools/render.py` — 自前の軽量レイトレーサ（instances＋geometry、
+  影付き方向光・半球環境光・Blinn-Phong、適応的2x2スーパーサンプリング、
+  決定的出力。splatsは対象外）
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
 - `tools/export_usd.py` — USD（USDAテキスト）エクスポート
   （形状名グループ＋部品ごとのXform/Cube、geometry値はMeshプリム、

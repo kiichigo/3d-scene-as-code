@@ -660,6 +660,17 @@ python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 # 等角投影プレビュー（PNG。形状名で色分け、--hide 名前,名前 で除外）
 python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 
+# レイトレーシング・レンダ（v0.15。透視投影、影付き方向光＋半球環境光＋
+# Blinn-Phong、地面プレーン、適応的2x2スーパーサンプリング。照明・
+# カメラ既定値・サンプリングが固定で決定的（同一シーンは同一バイト）。
+# 既定出力 build/<シーン名>_render.png、800x600。
+# --azimuth/--elevation/--distance/--fov/--width/--height/--ss/--time/
+# --no-ground/--no-shadow で調整。instances（箱）とgeometry（メッシュ、
+# スムース法線）が対象で、splatsは描かない（preview_splats.py を使う）。
+# 数値出力が正で、レンダはそのビュー
+python3 tools/render.py examples/chair.scene
+python3 tools/render.py examples/geometry.scene --azimuth 60
+
 # アニメーションGIFプレビュー
 python3 tools/preview_gif.py examples/pendulum.scene
 

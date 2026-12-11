@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""Deterministic ray-traced render of a scene (instances + geometry).
+
+Usage: render.py <scene-file> [-o out.png] [--width N] [--height N]
+                 [--azimuth DEG] [--elevation DEG] [--distance D]
+                 [--fov DEG] [--ss N] [--time T]
+                 [--no-ground] [--no-shadow]
+
+Unlike the isometric previews, this is a perspective ray tracer with
+one shadow-casting directional light, hemisphere ambient light, and
+Blinn-Phong specular, meant to give a good-looking picture and a
+stable view for vision-based quality checks: lighting, camera
+defaults, and sampling are fixed, so the same scene always renders
+byte-identical output. It is still only a view -- the numeric scene
+output remains the source of truth.
+
+Instances (unit boxes under affine transforms, shear included) are
+triangulated with flat normals, which is exact for planar faces;
+geometry meshes get vertex-averaged smooth normals. Splats are not
+rendered here (see preview_splats.py).
+"""
+import argparse
+import math
+import os
+import subprocess
+import sys
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from preview_iso import CORNERS, FACES, shape_color  # noqa: E402
+
+# fixed lighting (world space): direction TO the light
+LIGHT_DIR = np.array([-0.45, 0.85, 0.35], dtype=np.float64)
+LIGHT_DIR /= np.linalg.norm(LIGHT_DIR)
+LIGHT_COLOR = np.array([1.15, 1.08, 0.98])
+SKY_COLOR = np.array([0.38, 0.44, 0.54])
+GROUND_AMBIENT = np.array([0.30, 0.27, 0.24])
+BG_TOP = np.array([0.62, 0.70, 0.80])
+BG_BOTTOM = np.array([0.42, 0.45, 0.49])
+GROUND_COLOR = np.array([0.52, 0.52, 0.50])
+SPEC_STRENGTH = 0.22
+SPEC_POWER = 42.0
+
+
+def srgb_to_linear(rgb255):
+    c = np.asarray(rgb255, dtype=np.float64) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def run_scene(scene, time_t):
+    cmd = [sys.executable, os.path.join(ROOT, "dcc.py"), "run", scene]
+    if time_t is not None:
+        cmd += ["--time", str(time_t)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stdout + r.stderr)
+        raise SystemExit(1)
+    if "assert FAIL" in r.stdout:
+        sys.stderr.write("error: scene has failing asserts; not rendering\n")
+        raise SystemExit(1)
+    return r.stdout
+
+
+def parse_output(text):
+    """Return (instances, geometries).
+
+    instances: list of (name, 16 floats column-major)
+    geometries: list of (name, verts (n,3), faces (m,3) int)
+    """
+    instances, geometries = [], []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        parts = lines[i].split()
+        i += 1
+        if not parts:
+            continue
+        if parts[0] == "instance":
+            rest = parts[1:]
+            name = None
+            try:
+                float(rest[0])
+            except ValueError:
+                name, rest = rest[0], rest[1:]
+            instances.append((name, [float(x) for x in rest[:16]]))
+        elif parts[0] == "geometry":
+            name = None if parts[1] == "(none)" else parts[1]
+            nv, nf = int(parts[2]), int(parts[3])
+            verts = np.empty((nv, 3))
+            faces = np.empty((nf, 3), dtype=np.int64)
+            for k in range(nv):
+                p = lines[i].split(); i += 1
+                verts[k] = [float(p[1]), float(p[2]), float(p[3])]
+            for k in range(nf):
+                p = lines[i].split(); i += 1
+                faces[k] = [int(p[1]), int(p[2]), int(p[3])]
+            geometries.append((name, verts, faces))
+    return instances, geometries
+
+
+def build_triangles(instances, geometries):
+    """Flatten everything to triangles with per-vertex normals/colors."""
+    tris, normals, colors = [], [], []
+
+    def add_mesh(verts, faces, color, smooth):
+        v0 = verts[faces[:, 0]]; v1 = verts[faces[:, 1]]; v2 = verts[faces[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        ln = np.linalg.norm(fn, axis=1, keepdims=True)
+        fn = fn / np.maximum(ln, 1e-20)
+        if smooth:
+            vn = np.zeros_like(verts)
+            for c in range(3):
+                np.add.at(vn, faces[:, c], fn)
+            vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-20)
+            n = np.stack([vn[faces[:, 0]], vn[faces[:, 1]], vn[faces[:, 2]]],
+                         axis=1)
+        else:
+            n = np.repeat(fn[:, None, :], 3, axis=1)
+        tris.append(np.stack([v0, v1, v2], axis=1))
+        normals.append(n)
+        colors.append(np.repeat(color[None, :], len(faces), axis=0))
+
+    corners = np.array(CORNERS, dtype=np.float64)
+    box_faces = []
+    for f in FACES:
+        box_faces.append([f[0], f[1], f[2]])
+        box_faces.append([f[0], f[2], f[3]])
+    box_faces = np.array(box_faces)
+    for name, m in instances:
+        mat = np.array(m, dtype=np.float64).reshape(4, 4, order="F")
+        verts = corners @ mat[:3, :3].T + mat[:3, 3]
+        if np.linalg.det(mat[:3, :3]) < 0:
+            faces = box_faces[:, ::-1]  # mirror: keep outward winding
+        else:
+            faces = box_faces
+        add_mesh(verts, faces, srgb_to_linear(shape_color(name)), smooth=False)
+    for name, verts, faces in geometries:
+        if len(faces):
+            add_mesh(verts, faces, srgb_to_linear(shape_color(name)),
+                     smooth=True)
+    if not tris:
+        return (np.empty((0, 3, 3)), np.empty((0, 3, 3)), np.empty((0, 3)))
+    return (np.concatenate(tris), np.concatenate(normals),
+            np.concatenate(colors))
+
+
+class BVH:
+    """Simple median-split BVH over triangles, vectorized traversal."""
+
+    def __init__(self, tris):
+        self.tris = tris
+        self.v0 = tris[:, 0]
+        self.e1 = tris[:, 1] - tris[:, 0]
+        self.e2 = tris[:, 2] - tris[:, 0]
+        centroids = tris.mean(axis=1)
+        self.bounds_lo = []   # per node
+        self.bounds_hi = []
+        self.left = []        # child node index or -1
+        self.right = []
+        self.start = []       # leaf: range into self.order
+        self.count = []
+        self.order = np.arange(len(tris))
+        self._build(0, len(tris), centroids)
+        self.bounds_lo = np.array(self.bounds_lo)
+        self.bounds_hi = np.array(self.bounds_hi)
+        self.left = np.array(self.left)
+        self.right = np.array(self.right)
+        self.start = np.array(self.start)
+        self.count = np.array(self.count)
+
+    def _build(self, start, count, centroids):
+        node = len(self.left)
+        idx = self.order[start:start + count]
+        pts = self.tris[idx].reshape(-1, 3)
+        self.bounds_lo.append(pts.min(axis=0))
+        self.bounds_hi.append(pts.max(axis=0))
+        self.left.append(-1); self.right.append(-1)
+        self.start.append(start); self.count.append(count)
+        if count <= 8:
+            return node
+        c = centroids[idx]
+        ext = c.max(axis=0) - c.min(axis=0)
+        axis = int(np.argmax(ext))
+        if ext[axis] < 1e-12:
+            return node
+        mid = count // 2
+        part = np.argpartition(c[:, axis], mid)
+        self.order[start:start + count] = idx[part]
+        self.left[node] = self._build(start, mid, centroids)
+        self.right[node] = self._build(start + mid, count - mid, centroids)
+        self.count[node] = 0
+        return node
+
+    def _aabb_hit(self, node, origins, inv_dirs, t_max):
+        lo = self.bounds_lo[node]
+        hi = self.bounds_hi[node]
+        tmin = np.zeros(len(origins))
+        tmax = t_max
+        for k in range(3):
+            a = (lo[k] - origins[:, k]) * inv_dirs[:, k]
+            b = (hi[k] - origins[:, k]) * inv_dirs[:, k]
+            tmin = np.maximum(tmin, np.minimum(a, b))
+            tmax = np.minimum(tmax, np.maximum(a, b))
+        return tmin <= tmax
+
+    def intersect(self, origins, dirs):
+        """Nearest hit: returns (t, tri_index, u, v); t=inf on miss."""
+        n = len(origins)
+        best_t = np.full(n, np.inf)
+        best_i = np.full(n, -1, dtype=np.int64)
+        best_u = np.zeros(n); best_v = np.zeros(n)
+        if n == 0 or len(self.tris) == 0:
+            return best_t, best_i, best_u, best_v
+        inv = 1.0 / np.where(dirs == 0.0, 1e-20, dirs)
+        stack = [(0, np.arange(n))]
+        while stack:
+            node, rays = stack.pop()
+            if len(rays) == 0:
+                continue
+            hit = self._aabb_hit(node, origins[rays],
+                                 inv[rays], best_t[rays])
+            rays = rays[hit]
+            if len(rays) == 0:
+                continue
+            if self.left[node] >= 0:
+                stack.append((self.left[node], rays))
+                stack.append((self.right[node], rays))
+                continue
+            # leaf: test its triangles against these rays
+            o = origins[rays]; d = dirs[rays]
+            for ti in self.order[self.start[node]:
+                                 self.start[node] + self.count[node]]:
+                e2 = self.e2[ti]
+                pvec = np.empty_like(d)
+                pvec[:, 0] = d[:, 1] * e2[2] - d[:, 2] * e2[1]
+                pvec[:, 1] = d[:, 2] * e2[0] - d[:, 0] * e2[2]
+                pvec[:, 2] = d[:, 0] * e2[1] - d[:, 1] * e2[0]
+                det = pvec @ self.e1[ti]
+                ok = np.abs(det) > 1e-14
+                if not ok.any():
+                    continue
+                inv_det = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+                tvec = o - self.v0[ti]
+                u = (tvec[:, 0] * pvec[:, 0] + tvec[:, 1] * pvec[:, 1]
+                     + tvec[:, 2] * pvec[:, 2]) * inv_det
+                e1 = self.e1[ti]
+                qvec = np.empty_like(d)
+                qvec[:, 0] = tvec[:, 1] * e1[2] - tvec[:, 2] * e1[1]
+                qvec[:, 1] = tvec[:, 2] * e1[0] - tvec[:, 0] * e1[2]
+                qvec[:, 2] = tvec[:, 0] * e1[1] - tvec[:, 1] * e1[0]
+                v = (d[:, 0] * qvec[:, 0] + d[:, 1] * qvec[:, 1]
+                     + d[:, 2] * qvec[:, 2]) * inv_det
+                t = (qvec @ e2) * inv_det
+                m = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) \
+                    & (t > 1e-9) & (t < best_t[rays])
+                if m.any():
+                    sel = rays[m]
+                    best_t[sel] = t[m]
+                    best_i[sel] = ti
+                    best_u[sel] = u[m]
+                    best_v[sel] = v[m]
+        return best_t, best_i, best_u, best_v
+
+    def occluded(self, origins, dirs, t_max):
+        """Any-hit test for shadow rays."""
+        n = len(origins)
+        blocked = np.zeros(n, dtype=bool)
+        if n == 0 or len(self.tris) == 0:
+            return blocked
+        inv = 1.0 / np.where(dirs == 0.0, 1e-20, dirs)
+        stack = [(0, np.arange(n))]
+        while stack:
+            node, rays = stack.pop()
+            rays = rays[~blocked[rays]]
+            if len(rays) == 0:
+                continue
+            hit = self._aabb_hit(node, origins[rays],
+                                 inv[rays], t_max[rays])
+            rays = rays[hit]
+            if len(rays) == 0:
+                continue
+            if self.left[node] >= 0:
+                stack.append((self.left[node], rays))
+                stack.append((self.right[node], rays))
+                continue
+            o = origins[rays]; d = dirs[rays]
+            for ti in self.order[self.start[node]:
+                                 self.start[node] + self.count[node]]:
+                e2 = self.e2[ti]
+                pvec = np.empty_like(d)
+                pvec[:, 0] = d[:, 1] * e2[2] - d[:, 2] * e2[1]
+                pvec[:, 1] = d[:, 2] * e2[0] - d[:, 0] * e2[2]
+                pvec[:, 2] = d[:, 0] * e2[1] - d[:, 1] * e2[0]
+                det = pvec @ self.e1[ti]
+                ok = np.abs(det) > 1e-14
+                if not ok.any():
+                    continue
+                inv_det = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+                tvec = o - self.v0[ti]
+                u = (tvec[:, 0] * pvec[:, 0] + tvec[:, 1] * pvec[:, 1]
+                     + tvec[:, 2] * pvec[:, 2]) * inv_det
+                e1 = self.e1[ti]
+                qvec = np.empty_like(d)
+                qvec[:, 0] = tvec[:, 1] * e1[2] - tvec[:, 2] * e1[1]
+                qvec[:, 1] = tvec[:, 2] * e1[0] - tvec[:, 0] * e1[2]
+                qvec[:, 2] = tvec[:, 0] * e1[1] - tvec[:, 1] * e1[0]
+                v = (d[:, 0] * qvec[:, 0] + d[:, 1] * qvec[:, 1]
+                     + d[:, 2] * qvec[:, 2]) * inv_det
+                t = (qvec @ e2) * inv_det
+                m = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) \
+                    & (t > 1e-6) & (t < t_max[rays])
+                if m.any():
+                    blocked[rays[m]] = True
+        return blocked
+
+
+def shade(points, normals, colors, view_dirs, bvh, use_shadow, spec=True):
+    """Lambert + hemisphere ambient + Blinn-Phong, optional shadows."""
+    ndl = normals @ LIGHT_DIR
+    ambient = (0.5 + 0.5 * normals[:, 1])[:, None] * SKY_COLOR \
+        + (0.5 - 0.5 * normals[:, 1])[:, None] * GROUND_AMBIENT
+    diffuse = np.maximum(ndl, 0.0)[:, None] * LIGHT_COLOR
+    if use_shadow:
+        eps = 1e-4
+        origins = points + normals * eps
+        dirs = np.repeat(LIGHT_DIR[None, :], len(points), axis=0)
+        blocked = bvh.occluded(origins, dirs,
+                               np.full(len(points), np.inf))
+        diffuse = diffuse * (~blocked)[:, None]
+    else:
+        blocked = np.zeros(len(points), dtype=bool)
+    out = colors * (ambient + diffuse)
+    if spec:
+        half = LIGHT_DIR[None, :] - view_dirs
+        half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-20)
+        ndh = np.maximum(np.sum(normals * half, axis=1), 0.0)
+        s = SPEC_STRENGTH * ndh ** SPEC_POWER * np.maximum(ndl, 0.0)
+        s = s * (~blocked)
+        out = out + s[:, None] * LIGHT_COLOR
+    return out
+
+
+def render(instances, geometries, width, height, ss, azimuth, elevation,
+           distance, fov_deg, use_ground, use_shadow):
+    tris, tri_normals, tri_colors = build_triangles(instances, geometries)
+    if len(tris) == 0:
+        raise ValueError("no instances or geometry in scene output")
+    pts = tris.reshape(-1, 3)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    center = (lo + hi) / 2
+    radius = max(np.linalg.norm(hi - lo) / 2, 1e-6)
+    ground_y = min(0.0, lo[1])
+
+    az = math.radians(azimuth)
+    el = math.radians(elevation)
+    view_dir = np.array([math.cos(el) * math.sin(az), math.sin(el),
+                         math.cos(el) * math.cos(az)])
+    fwd = -view_dir
+    right = np.cross(fwd, [0.0, 1.0, 0.0])
+    if np.linalg.norm(right) < 1e-9:
+        right = np.array([1.0, 0.0, 0.0])
+    right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    tan_half = math.tan(math.radians(fov_deg) / 2)
+    aspect = width / height
+    if distance is None:
+        # smallest distance that keeps all bbox corners in frame
+        corners = np.array([[x, y, z] for x in (lo[0], hi[0])
+                            for y in (lo[1], hi[1])
+                            for z in (lo[2], hi[2])]) - center
+        margin = 0.92
+        need_x = np.abs(corners @ right) / (margin * tan_half * aspect) \
+            - corners @ fwd
+        need_y = np.abs(corners @ up) / (margin * tan_half) \
+            - corners @ fwd
+        distance = max(float(need_x.max()), float(need_y.max()),
+                       radius * 0.6)
+    eye = center + distance * view_dir
+    bvh = BVH(tris)
+
+    def trace(fx, fy):
+        """Trace rays through fractional pixel coords; return
+        (linear RGB, hit id) where hit id is triangle index, -2 for
+        ground, -1 for background."""
+        gx = (fx / width * 2 - 1) * tan_half * aspect
+        gy = (1 - fy / height * 2) * tan_half
+        dirs = (fwd[None, :] + gx[:, None] * right[None, :]
+                + gy[:, None] * up[None, :])
+        dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+        origins = np.repeat(eye[None, :], len(dirs), axis=0)
+        tgrad = (fy / height)[:, None]
+        img = BG_TOP[None, :] * (1 - tgrad) + BG_BOTTOM[None, :] * tgrad
+        img = img.copy()
+        hit_id = np.full(len(dirs), -1, dtype=np.int64)
+        chunk = 1 << 18
+        for s in range(0, len(dirs), chunk):
+            d = dirs[s:s + chunk]
+            o = origins[s:s + chunk]
+            t_hit, tri_i, u, v = bvh.intersect(o, d)
+            ground_t = np.full(len(d), np.inf)
+            if use_ground:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    gt = (ground_y - o[:, 1]) / d[:, 1]
+                gt[(d[:, 1] >= -1e-12) | (gt <= 0)] = np.inf
+                ground_t = gt
+            hit_mesh = np.isfinite(t_hit) & (t_hit <= ground_t)
+            hit_ground = np.isfinite(ground_t) & (ground_t < t_hit)
+            if hit_mesh.any():
+                sel = np.where(hit_mesh)[0]
+                ti = tri_i[sel]
+                wgt = np.stack([1 - u[sel] - v[sel], u[sel], v[sel]],
+                               axis=1)
+                n = np.einsum("ij,ijk->ik", wgt, tri_normals[ti])
+                n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True),
+                                1e-20)
+                flip = np.sum(n * d[sel], axis=1) > 0
+                n[flip] *= -1
+                p = o[sel] + d[sel] * t_hit[sel][:, None]
+                img[s + sel] = shade(p, n, tri_colors[ti], d[sel], bvh,
+                                     use_shadow)
+                hit_id[s + sel] = ti
+            if hit_ground.any():
+                sel = np.where(hit_ground)[0]
+                p = o[sel] + d[sel] * ground_t[sel][:, None]
+                n = np.tile(np.array([0.0, 1.0, 0.0]), (len(sel), 1))
+                cell = max(radius / 6.0, 1e-6)
+                chk = ((np.floor(p[:, 0] / cell)
+                        + np.floor(p[:, 2] / cell)) % 2).astype(np.float64)
+                gcol = GROUND_COLOR[None, :] * (0.94 + 0.10 * chk)[:, None]
+                img[s + sel] = shade(p, n, gcol, d[sel], bvh, use_shadow,
+                                     spec=False)
+                hit_id[s + sel] = -2
+        return img, hit_id
+
+    if ss <= 1:
+        fx, fy = np.meshgrid(np.arange(width) + 0.5,
+                             np.arange(height) + 0.5)
+        img, _ = trace(fx.ravel(), fy.ravel())
+        img = img.reshape(height, width, 3)
+    elif ss == 2:
+        # adaptive 2x2 supersampling: only edge pixels (hit id or
+        # color change vs. a neighbor) get the extra samples
+        fx, fy = np.meshgrid(np.arange(width) + 0.5,
+                             np.arange(height) + 0.5)
+        img, hit_id = trace(fx.ravel(), fy.ravel())
+        img = img.reshape(height, width, 3)
+        hid = hit_id.reshape(height, width)
+        edge = np.zeros((height, width), dtype=bool)
+        edge[:, :-1] |= hid[:, :-1] != hid[:, 1:]
+        edge[:, 1:] |= hid[:, :-1] != hid[:, 1:]
+        edge[:-1, :] |= hid[:-1, :] != hid[1:, :]
+        edge[1:, :] |= hid[:-1, :] != hid[1:, :]
+        cdiff = np.abs(np.diff(img, axis=1)).max(axis=2) > 0.08
+        edge[:, :-1] |= cdiff
+        edge[:, 1:] |= cdiff
+        cdiff = np.abs(np.diff(img, axis=0)).max(axis=2) > 0.08
+        edge[:-1, :] |= cdiff
+        edge[1:, :] |= cdiff
+        ey, ex = np.where(edge)
+        if len(ex):
+            acc = np.zeros((len(ex), 3))
+            for dx, dy in ((-0.25, -0.25), (0.25, -0.25),
+                           (-0.25, 0.25), (0.25, 0.25)):
+                c, _ = trace(ex + 0.5 + dx, ey + 0.5 + dy)
+                acc += c
+            img[ey, ex] = acc / 4.0
+    else:
+        fx, fy = np.meshgrid((np.arange(width * ss) + 0.5) / ss,
+                             (np.arange(height * ss) + 0.5) / ss)
+        img, _ = trace(fx.ravel(), fy.ravel())
+        img = img.reshape(height, ss, width, ss, 3).mean(axis=(1, 3))
+
+    # soft tone map + gamma
+    img = img / (1.0 + img * 0.55)
+    img = np.clip(img, 0.0, 1.0) ** (1.0 / 2.2)
+    return (img * 255 + 0.5).astype(np.uint8)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="Deterministic ray-traced render of a .scene file "
+                    "(instances + geometry; splats not included).")
+    ap.add_argument("scene", help="scene file (.scene)")
+    ap.add_argument("-o", "--output", help="output PNG "
+                    "(default build/<scene>_render.png)")
+    ap.add_argument("--width", type=int, default=800)
+    ap.add_argument("--height", type=int, default=600)
+    ap.add_argument("--azimuth", type=float, default=35.0,
+                    help="camera azimuth in degrees (default 35)")
+    ap.add_argument("--elevation", type=float, default=24.0,
+                    help="camera elevation in degrees (default 24)")
+    ap.add_argument("--distance", type=float, default=None,
+                    help="camera distance (default: fit bounding box)")
+    ap.add_argument("--fov", type=float, default=40.0,
+                    help="vertical field of view in degrees (default 40)")
+    ap.add_argument("--ss", type=int, default=2,
+                    help="supersampling factor (default 2, adaptive at edges)")
+    ap.add_argument("--time", type=float, default=None,
+                    help="evaluation time for scene(t) scenes")
+    ap.add_argument("--no-ground", action="store_true",
+                    help="do not draw the ground plane")
+    ap.add_argument("--no-shadow", action="store_true",
+                    help="disable shadow rays")
+    args = ap.parse_args(argv[1:])
+
+    if not os.path.exists(args.scene):
+        print(f"error: scene file not found: {args.scene}", file=sys.stderr)
+        return 2
+    if args.width <= 0 or args.height <= 0 or args.ss <= 0:
+        print("error: --width/--height/--ss must be positive",
+              file=sys.stderr)
+        return 2
+    out = args.output
+    if out is None:
+        base = os.path.splitext(os.path.basename(args.scene))[0]
+        out = os.path.join(ROOT, "build", base + "_render.png")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+
+    instances, geometries = parse_output(run_scene(args.scene, args.time))
+    try:
+        img = render(instances, geometries, args.width, args.height,
+                     args.ss, args.azimuth, args.elevation, args.distance,
+                     args.fov, not args.no_ground, not args.no_shadow)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    from PIL import Image
+    Image.fromarray(img, "RGB").save(out)
+    n_faces = sum(len(f) for _, _, f in geometries)
+    print(f"wrote {out} ({len(instances)} instances, "
+          f"{len(geometries)} geometries/{n_faces} faces, "
+          f"{args.width}x{args.height} ss={args.ss})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

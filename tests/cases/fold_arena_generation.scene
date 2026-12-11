@@ -1,0 +1,35 @@
+// Arena generations (v0.45): a fold nested in a fold body and a
+// fold inside collect. Captured values allocated before a fold
+// step's generation mark must survive its pop; only the
+// serialized state crosses. Non-serializable (instances) state
+// folds keep the plain accumulator.
+compound st(xs: f32[]) -> (xs: f32[]) { return xs; }
+
+scene {
+  let base = [1.0, 2.0, 3.0];
+  // each outer step: xs += 4 * base + 1, so after 3 steps
+  // xs = base + 3 * (4 * base + 1) = 13 * base + 3
+  let s = fold i in range(3.0) from st(base) as state {
+    let inner = fold k in range(4.0) from st(state.xs) as cur {
+      st(collect j in range(3.0) { cur.xs[j] + base[j] })
+    };
+    st(collect j in range(3.0) { inner.xs[j] + 1.0 })
+  };
+  output s.xs[0.0];
+  output s.xs[2.0];
+  output base[2.0];
+
+  let rows = collect r in range(3.0) {
+    let f = fold i in range(5.0) from st([r]) as state {
+      st([state.xs[0.0] + 1.0])
+    };
+    f.xs[0.0]
+  };
+  output rows[0.0];
+  output rows[2.0];
+
+  let parts = fold i in range(3.0) from instances_empty() as acc {
+    acc + instances_one("cell", mat4_translation(vec3(i, 0.0, 0.0)))
+  };
+  output instances_count(parts);
+}

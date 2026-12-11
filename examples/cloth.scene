@@ -4,14 +4,13 @@
 // (lib/cloth.scene). Left: a curtain pinned along its top edge,
 // released tilted 35 degrees so it swings and settles. Right: a
 // sheet dropped onto a sphere, draping over it and stopping
-// above the floor. Array state cannot use the checkpoint cache,
-// so each frame re-integrates from t = 0; the result is still
-// deterministic (asserted below).
+// above the floor. Array state checkpoint-caches since v0.45,
+// so a frame sequence only integrates the new steps per frame
+// and intermediates are generation-reset per fold step and per
+// frame; the result is deterministic either way (asserted
+// below, and byte-identical with --no-sim-cache).
 //
 //   python3 tools/render.py examples/cloth.scene --time 3.0
-// (Prefer one process per time over --frames: array state has
-// no checkpoint cache, so frame k re-integrates from t = 0 and
-// the arena-allocated intermediates accumulate -- see DESIGN.md.)
 import "../lib/cloth.scene";
 import "../lib/segment.scene";
 

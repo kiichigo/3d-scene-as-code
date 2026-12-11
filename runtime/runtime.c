@@ -25,8 +25,8 @@
  * Exit code is nonzero if any assert or require failed.
  *
  * Instances values (v0.2): immutable lists of (shape name, mat4) passed
- * by value through compounds. Merge/transform allocate new lists; nothing
- * is ever freed (arena style -- evaluation is one-shot and deterministic).
+ * by value through compounds. Merge/transform allocate new lists in
+ * the arena (generation-managed since v0.45; see the arena section).
  *
  * Time (v0.6): scene_eval(t) takes the evaluation time as an explicit
  * input. main() parses:
@@ -151,6 +151,182 @@
 void scene_eval(float t);
 
 static int assert_failures = 0;
+
+/* ---- arena lifetime management (v0.45) ----
+ *
+ * Language values (instances / splats / geometry / field / arrays
+ * and the strings they carry) are immutable and never freed
+ * individually; they live in a bump arena of reusable blocks.
+ * Until v0.44 the arena only grew, so evaluating a frame sequence
+ * in one process accumulated every intermediate of every frame
+ * (cloth --frames 121 OOM-killed). Two generation boundaries now
+ * bound it, both resting on value semantics -- nothing outside a
+ * generation can reference its allocations except through a copy:
+ *
+ *   - fold step: the generated code pushes a mark before each
+ *     fold body evaluation and pops it after serializing the next
+ *     state out (the state itself is held in malloc'd scratch
+ *     between steps, deep-copied each step; see codegen gen_fold).
+ *     Captured parameters were allocated before the mark and
+ *     survive; body intermediates do not accumulate over steps.
+ *     Only folds whose state is numeric / arrays / a bundle of
+ *     those take part (the same types checkpoint can serialize);
+ *     instances/geometry/splats/field states keep the old
+ *     accumulate-until-frame-end behavior.
+ *   - frame: main resets the arena after each frame's output (and
+ *     --summary) is printed. Emitted records only hold pointers
+ *     into arena strings, and their counts are reset per frame;
+ *     notes / require sites point at string globals; the sim
+ *     checkpoint cache keeps its own malloc'd copies. Nothing
+ *     else crosses a frame boundary.
+ *
+ * Blocks are kept and reused after a pop/reset, so peak RSS is
+ * the high-water mark of one generation, not of the whole run.
+ * arena_live / arena_peak count logical bytes handed out since
+ * the oldest live mark (alignment included); --arena-stats
+ * reports the peak so boundedness is measurable, not asserted.
+ * Scratch allocations (rt_scratch_alloc) are plain malloc for
+ * serialization buffers and fold state arrays: explicitly freed
+ * by the generated code, never part of the arena. */
+
+typedef struct ArenaBlock {
+    struct ArenaBlock *next;
+    size_t cap;  /* usable bytes after the header */
+    size_t used;
+} ArenaBlock;
+
+#define ARENA_BLOCK_BYTES (1024 * 1024)
+#define ARENA_ALIGN 16
+
+static ArenaBlock *arena_first = NULL;
+static ArenaBlock *arena_current = NULL;
+static size_t arena_live = 0;
+static size_t arena_peak = 0;
+static size_t arena_block_bytes = 0; /* total block capacity kept */
+
+typedef struct {
+    ArenaBlock *block;
+    size_t used;
+    size_t live;
+} ArenaMark;
+
+static ArenaMark *arena_marks = NULL;
+static int arena_mark_count = 0;
+static int arena_mark_cap = 0;
+
+static void *xmalloc(size_t size) {
+    void *p = malloc(size ? size : 1);
+    if (!p) {
+        fflush(stdout);
+        fprintf(stderr, "error: out of memory allocating %zu bytes\n",
+                size);
+        exit(1);
+    }
+    return p;
+}
+
+static void *arena_alloc(size_t size) {
+    size_t aligned = (size + ARENA_ALIGN - 1) & ~(size_t)(ARENA_ALIGN - 1);
+    if (!aligned) aligned = ARENA_ALIGN;
+    if (!arena_current && arena_first) {
+        /* popped back to before the first allocation */
+        arena_current = arena_first;
+        arena_current->used = 0;
+    }
+    if (!arena_current ||
+        arena_current->used + aligned > arena_current->cap) {
+        ArenaBlock *next = arena_current ? arena_current->next : NULL;
+        if (next && aligned <= next->cap) {
+            /* Reuse a block kept from before a pop/reset; its old
+             * contents are dead by the generation discipline. */
+            next->used = 0;
+            arena_current = next;
+        } else {
+            size_t cap = aligned > ARENA_BLOCK_BYTES
+                             ? aligned
+                             : ARENA_BLOCK_BYTES;
+            ArenaBlock *block =
+                xmalloc(sizeof(ArenaBlock) + ARENA_ALIGN + cap);
+            block->cap = cap;
+            block->used = 0;
+            block->next = next;
+            if (arena_current)
+                arena_current->next = block;
+            else
+                arena_first = block;
+            arena_current = block;
+            arena_block_bytes += cap;
+        }
+    }
+    char *base = (char *)(arena_current + 1);
+    /* align the payload start (header size may not be a multiple) */
+    size_t offset = (size_t)(base - (char *)arena_current);
+    offset = (offset + ARENA_ALIGN - 1) & ~(size_t)(ARENA_ALIGN - 1);
+    void *p = (char *)arena_current + offset + arena_current->used;
+    arena_current->used += aligned;
+    arena_live += aligned;
+    if (arena_live > arena_peak) arena_peak = arena_live;
+    return p;
+}
+
+static void *arena_alloc_zero(size_t size) {
+    void *p = arena_alloc(size);
+    memset(p, 0, size);
+    return p;
+}
+
+/* Grow a buffer that lives in the arena (collect accumulators,
+ * material tables): allocate the new size in the arena and copy.
+ * The old buffer becomes dead space until the generation ends --
+ * geometric growth keeps that waste within 2x of the live size,
+ * and unlike realloc it never moves a block another value might
+ * point into. */
+static void *arena_grow(const void *old, size_t old_bytes,
+                        size_t new_bytes) {
+    void *p = arena_alloc(new_bytes);
+    if (old && old_bytes) memcpy(p, old, old_bytes);
+    return p;
+}
+
+void rt_arena_push(void) {
+    if (arena_mark_count == arena_mark_cap) {
+        arena_mark_cap = arena_mark_cap ? arena_mark_cap * 2 : 16;
+        arena_marks = realloc(arena_marks,
+                              sizeof(ArenaMark) * (size_t)arena_mark_cap);
+        if (!arena_marks) {
+            fflush(stdout);
+            fprintf(stderr, "error: out of memory (arena marks)\n");
+            exit(1);
+        }
+    }
+    ArenaMark *m = &arena_marks[arena_mark_count++];
+    m->block = arena_current;
+    m->used = arena_current ? arena_current->used : 0;
+    m->live = arena_live;
+}
+
+void rt_arena_pop(void) {
+    if (arena_mark_count <= 0) return; /* generated code balances */
+    ArenaMark *m = &arena_marks[--arena_mark_count];
+    arena_current = m->block;
+    if (arena_current) arena_current->used = m->used;
+    arena_live = m->live;
+}
+
+/* Frame boundary: every arena value of the finished frame is
+ * dead (output already printed). Blocks stay for reuse. */
+static void arena_frame_reset(void) {
+    arena_current = arena_first;
+    if (arena_current) arena_current->used = 0;
+    arena_live = 0;
+    arena_mark_count = 0;
+}
+
+void *rt_scratch_alloc(long long size) {
+    return xmalloc(size > 0 ? (size_t)size : 1);
+}
+
+void rt_scratch_free(void *p) { free(p); }
 
 static void print_mat(const float *m) {
     for (int i = 0; i < 16; i++) {
@@ -440,10 +616,10 @@ typedef struct {
 } RtInstances;
 
 static RtInstances *instances_alloc(int count) {
-    RtInstances *r = malloc(sizeof(RtInstances));
+    RtInstances *r = arena_alloc(sizeof(RtInstances));
     r->count = count;
     r->cap = count;
-    r->items = count ? malloc(sizeof(RtInst) * (size_t)count) : NULL;
+    r->items = count ? arena_alloc(sizeof(RtInst) * (size_t)count) : NULL;
     return r;
 }
 
@@ -532,8 +708,8 @@ RtInstances *rt_instances_merge(RtInstances *a, RtInstances *b) {
  * finishes, so appending in place with geometric growth does not
  * break value semantics -- the body value is copied from, never
  * mutated, and no language-level name can alias the accumulator.
- * This replaces merge-per-iteration, whose copy volume and (arena,
- * never freed) memory were both quadratic in the collect length:
+ * This replaces merge-per-iteration, whose copy volume and arena
+ * memory were both quadratic in the collect length:
  * flat collect of 4000 single parts took 546ms / 618MiB RSS and
  * 16000 was OOM-killed (tools/bench.py). */
 RtInstances *rt_instances_collect_append(RtInstances *acc,
@@ -542,7 +718,9 @@ RtInstances *rt_instances_collect_append(RtInstances *acc,
     if (need > acc->cap) {
         int cap = acc->cap ? acc->cap : 16;
         while (cap < need) cap *= 2;
-        acc->items = realloc(acc->items, sizeof(RtInst) * (size_t)cap);
+        acc->items = arena_grow(acc->items,
+                                sizeof(RtInst) * (size_t)acc->count,
+                                sizeof(RtInst) * (size_t)cap);
         acc->cap = cap;
     }
     if (b->count)
@@ -582,11 +760,11 @@ void rt_instances_emit(RtInstances *a) {
             emit_instance(it->shape, it->m);
         } else {
             size_t n = strlen(it->path) + 1 + strlen(it->shape) + 1;
-            char *full = malloc(n);
+            char *full = arena_alloc(n);
             snprintf(full, n, "%s/%s", it->path, it->shape);
             emit_instance(full, it->m);
-            /* full is intentionally not freed: record_emitted keeps
-             * a pointer into it (the kind), arena style. */
+            /* record_emitted keeps a pointer into full (the kind);
+             * the arena frame reset reclaims it after --summary. */
         }
         if (it->has_material) {
             printf("material %.9g %.9g %.9g %.9g %.9g\n",
@@ -615,12 +793,12 @@ void rt_instances_emit(RtInstances *a) {
 static char *path_join(const char *prefix, const char *old) {
     if (!old) {
         size_t n = strlen(prefix) + 1;
-        char *r = malloc(n);
+        char *r = arena_alloc(n);
         memcpy(r, prefix, n);
         return r;
     }
     size_t n = strlen(prefix) + 1 + strlen(old) + 1;
-    char *r = malloc(n);
+    char *r = arena_alloc(n);
     snprintf(r, n, "%s/%s", prefix, old);
     return r;
 }
@@ -872,10 +1050,10 @@ typedef struct {
 } RtSplats;
 
 static RtSplats *splats_alloc(int count) {
-    RtSplats *r = malloc(sizeof(RtSplats));
+    RtSplats *r = arena_alloc(sizeof(RtSplats));
     r->count = count;
     r->cap = count;
-    r->items = count ? malloc(sizeof(RtSplat) * (size_t)count) : NULL;
+    r->items = count ? arena_alloc(sizeof(RtSplat) * (size_t)count) : NULL;
     return r;
 }
 
@@ -925,7 +1103,9 @@ RtSplats *rt_splats_collect_append(RtSplats *acc, RtSplats *b) {
     if (need > acc->cap) {
         int cap = acc->cap ? acc->cap : 16;
         while (cap < need) cap *= 2;
-        acc->items = realloc(acc->items, sizeof(RtSplat) * (size_t)cap);
+        acc->items = arena_grow(acc->items,
+                                sizeof(RtSplat) * (size_t)acc->count,
+                                sizeof(RtSplat) * (size_t)cap);
         acc->cap = cap;
     }
     if (b->count)
@@ -1037,12 +1217,12 @@ typedef struct {
 } RtArray;
 
 static RtArray *array_alloc(int count, int elem_floats) {
-    RtArray *a = malloc(sizeof(RtArray));
+    RtArray *a = arena_alloc(sizeof(RtArray));
     a->count = count;
     a->cap = count;
     a->elem_floats = elem_floats;
-    a->data = count ? malloc(sizeof(float) * (size_t)count *
-                             (size_t)elem_floats)
+    a->data = count ? arena_alloc(sizeof(float) * (size_t)count *
+                                  (size_t)elem_floats)
                     : NULL;
     return a;
 }
@@ -1090,8 +1270,11 @@ RtArray *rt_array_append(RtArray *a, const float *elem) {
 RtArray *rt_array_collect_append(RtArray *acc, const float *elem) {
     if (acc->count == acc->cap) {
         int cap = acc->cap ? acc->cap * 2 : 16;
-        acc->data = realloc(acc->data, sizeof(float) * (size_t)cap *
-                                           (size_t)acc->elem_floats);
+        acc->data = arena_grow(acc->data,
+                               sizeof(float) * (size_t)acc->count *
+                                   (size_t)acc->elem_floats,
+                               sizeof(float) * (size_t)cap *
+                                   (size_t)acc->elem_floats);
         acc->cap = cap;
     }
     memcpy(acc->data + (size_t)acc->count * (size_t)acc->elem_floats,
@@ -1127,6 +1310,54 @@ void rt_array_get(RtArray *a, float index, float *out) {
     }
     memcpy(out, a->data + (size_t)i * (size_t)a->elem_floats,
            sizeof(float) * (size_t)a->elem_floats);
+}
+
+/* Array serialization (v0.45): the byte form used by the fold
+ * checkpoint cache and by the per-step state copy that lets the
+ * arena generation pop. Format: i32 count, then count *
+ * elem_floats packed floats verbatim (i32[] bit patterns ride
+ * along unchanged). The element type is known statically at the
+ * call site, so elem_floats is not stored. rt_array_read with
+ * scratch=1 allocates the array with malloc (fold state held
+ * between steps, freed by rt_array_scratch_free); scratch=0
+ * allocates in the arena (a value escaping into the scene). */
+long long rt_array_serialized_size(RtArray *a) {
+    return 4 + (long long)sizeof(float) * a->count * a->elem_floats;
+}
+
+long long rt_array_write(RtArray *a, unsigned char *dst) {
+    memcpy(dst, &a->count, 4);
+    if (a->count)
+        memcpy(dst + 4, a->data,
+               sizeof(float) * (size_t)a->count *
+                   (size_t)a->elem_floats);
+    return rt_array_serialized_size(a);
+}
+
+RtArray *rt_array_read(const unsigned char *src, int elem_floats,
+                       long long *bytes_out, int scratch) {
+    int count;
+    memcpy(&count, src, 4);
+    if (count < 0) count = 0; /* corrupt cache bytes: empty, and
+                               * the length check upstream will
+                               * treat the entry as a miss */
+    RtArray *a = scratch ? xmalloc(sizeof(RtArray))
+                         : arena_alloc(sizeof(RtArray));
+    a->count = count;
+    a->cap = count;
+    a->elem_floats = elem_floats;
+    size_t bytes = sizeof(float) * (size_t)count * (size_t)elem_floats;
+    a->data = count ? (scratch ? xmalloc(bytes) : arena_alloc(bytes))
+                    : NULL;
+    if (count) memcpy(a->data, src + 4, bytes);
+    *bytes_out = 4 + (long long)bytes;
+    return a;
+}
+
+void rt_array_scratch_free(RtArray *a) {
+    if (!a) return;
+    free(a->data);
+    free(a);
 }
 
 /* ---- keyframe curves (v0.28, Catmull-Rom v0.40) ----
@@ -1707,17 +1938,20 @@ typedef struct {
 } RtGeometry;
 
 static RtGeometry *geometry_alloc(int vcount, int fcount) {
-    RtGeometry *g = malloc(sizeof(RtGeometry));
+    RtGeometry *g = arena_alloc(sizeof(RtGeometry));
     g->vcount = vcount;
     g->fcount = fcount;
     g->vcap = vcount;
     g->fcap = fcount;
-    g->verts = vcount ? malloc(sizeof(float) * 3 * (size_t)vcount) : NULL;
-    g->faces = fcount ? malloc(sizeof(int) * 3 * (size_t)fcount) : NULL;
+    g->verts = vcount ? arena_alloc(sizeof(float) * 3 * (size_t)vcount)
+                      : NULL;
+    g->faces = fcount ? arena_alloc(sizeof(int) * 3 * (size_t)fcount)
+                      : NULL;
     g->mcount = 0;
     g->mcap = 0;
     g->materials = NULL;
-    g->face_mat = fcount ? malloc(sizeof(int) * (size_t)fcount) : NULL;
+    g->face_mat = fcount ? arena_alloc(sizeof(int) * (size_t)fcount)
+                         : NULL;
     for (int i = 0; i < fcount; i++)
         g->face_mat[i] = -1;
     return g;
@@ -1736,8 +1970,9 @@ static int geometry_add_material(RtGeometry *g, RtMaterial m) {
     }
     if (g->mcount == g->mcap) {
         g->mcap = g->mcap ? g->mcap * 2 : 4;
-        g->materials = realloc(g->materials,
-                               sizeof(RtMaterial) * (size_t)g->mcap);
+        g->materials = arena_grow(g->materials,
+                                  sizeof(RtMaterial) * (size_t)g->mcount,
+                                  sizeof(RtMaterial) * (size_t)g->mcap);
     }
     g->materials[g->mcount] = m;
     return g->mcount++;
@@ -1918,15 +2153,23 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
     if (vneed > acc->vcap) {
         int cap = acc->vcap ? acc->vcap : 64;
         while (cap < vneed) cap *= 2;
-        acc->verts = realloc(acc->verts,
-                             sizeof(float) * 3 * (size_t)cap);
+        acc->verts = arena_grow(acc->verts,
+                                sizeof(float) * 3 *
+                                    (size_t)acc->vcount,
+                                sizeof(float) * 3 * (size_t)cap);
         acc->vcap = cap;
     }
     if (fneed > acc->fcap) {
         int cap = acc->fcap ? acc->fcap : 64;
         while (cap < fneed) cap *= 2;
-        acc->faces = realloc(acc->faces,
-                             sizeof(int) * 3 * (size_t)cap);
+        acc->faces = arena_grow(acc->faces,
+                                sizeof(int) * 3 *
+                                    (size_t)acc->fcount,
+                                sizeof(int) * 3 * (size_t)cap);
+        /* face_mat capacity tracks fcap */
+        acc->face_mat = arena_grow(acc->face_mat,
+                                   sizeof(int) * (size_t)acc->fcount,
+                                   sizeof(int) * (size_t)cap);
         acc->fcap = cap;
     }
     if (b->vcount)
@@ -1935,8 +2178,6 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
     for (int i = 0; i < 3 * b->fcount; i++)
         acc->faces[3 * acc->fcount + i] = b->faces[i] + acc->vcount;
     if (fneed > 0) {
-        acc->face_mat = realloc(acc->face_mat,
-                                sizeof(int) * (size_t)acc->fcap);
         int *rb = geometry_copy_materials(acc, b);
         for (int i = 0; i < b->fcount; i++)
             acc->face_mat[acc->fcount + i] =
@@ -2889,7 +3130,7 @@ typedef struct RtField {
 } RtField;
 
 static RtField *field_node(int kind, RtField *a, RtField *b) {
-    RtField *f = calloc(1, sizeof(RtField));
+    RtField *f = arena_alloc_zero(sizeof(RtField));
     f->kind = kind;
     f->a = a;
     f->b = b;
@@ -3627,7 +3868,7 @@ static void print_summary(void) {
     }
 }
 
-/* ---- simulation checkpoint cache (v0.11) ----
+/* ---- simulation checkpoint cache (v0.11, array state v0.45) ----
  *
  * A checkpointed fold asks, before its loop, for the nearest cached
  * state at or before the target step. The cache key is exact, not
@@ -3643,6 +3884,18 @@ static void print_summary(void) {
  * reuse entirely (for comparison measurements). Resuming is bitwise
  * identical to computing from step 0: same f32 operations, same
  * order, fewer of them.
+ *
+ * State is serialized bytes (numbers verbatim, arrays as count +
+ * packed floats). Since v0.45 the state may contain arrays, whose
+ * length can differ from the initial state's (a growing scan) and
+ * from step to step, so initial_len (part of the key) and
+ * state_len (the stored state's size) are separate, and lookup
+ * hands back a malloc'd copy of the state bytes for the caller to
+ * deserialize and free -- the caller cannot size a buffer for a
+ * state it has not seen yet. Captured parameters may likewise be
+ * arrays; their bytes are part of key_data exactly as numbers are.
+ * Disk format DCCSIM2 stores both lengths; DCCSIM1 files (numeric
+ * state, initial_len == state_len) are still read.
  */
 
 typedef struct SimEntry {
@@ -3650,6 +3903,7 @@ typedef struct SimEntry {
     unsigned char *key_data;
     long long key_len;
     unsigned char *initial;
+    long long initial_len;
     unsigned char *state;
     long long state_len;
     long long step;
@@ -3681,34 +3935,42 @@ static long long sim_target_steps(float count) {
 
 static int sim_key_eq(const SimEntry *e, const char *key_id,
                       const void *key_data, long long key_len,
-                      const void *initial, long long state_len) {
-    return e->state_len == state_len && e->key_len == key_len &&
+                      const void *initial, long long initial_len) {
+    return e->initial_len == initial_len && e->key_len == key_len &&
            strcmp(e->key_id, key_id) == 0 &&
-           (key_len == 0 || memcmp(e->key_data, key_data, (size_t)key_len) == 0) &&
-           memcmp(e->initial, initial, (size_t)state_len) == 0;
+           (key_len == 0 ||
+            memcmp(e->key_data, key_data, (size_t)key_len) == 0) &&
+           memcmp(e->initial, initial, (size_t)initial_len) == 0;
 }
 
 static void sim_memory_put(const char *key_id, const void *key_data,
                            long long key_len, const void *initial,
-                           const void *state, long long state_len,
-                           long long step) {
+                           long long initial_len, const void *state,
+                           long long state_len, long long step) {
     for (SimEntry *e = sim_entries; e; e = e->next) {
         if (e->step == step &&
-            sim_key_eq(e, key_id, key_data, key_len, initial, state_len)) {
+            sim_key_eq(e, key_id, key_data, key_len, initial,
+                       initial_len)) {
+            if (e->state_len != state_len) {
+                free(e->state);
+                e->state = xmalloc((size_t)state_len);
+                e->state_len = state_len;
+            }
             memcpy(e->state, state, (size_t)state_len);
             return;
         }
     }
-    SimEntry *e = malloc(sizeof(SimEntry));
+    SimEntry *e = xmalloc(sizeof(SimEntry));
     e->key_id = strdup(key_id);
     e->key_len = key_len;
-    e->key_data = malloc((size_t)(key_len ? key_len : 1));
+    e->key_data = xmalloc((size_t)(key_len ? key_len : 1));
     if (key_len) memcpy(e->key_data, key_data, (size_t)key_len);
-    e->initial = malloc((size_t)state_len);
-    memcpy(e->initial, initial, (size_t)state_len);
-    e->state = malloc((size_t)state_len);
-    memcpy(e->state, state, (size_t)state_len);
+    e->initial_len = initial_len;
+    e->initial = xmalloc((size_t)initial_len);
+    memcpy(e->initial, initial, (size_t)initial_len);
     e->state_len = state_len;
+    e->state = xmalloc((size_t)state_len);
+    memcpy(e->state, state, (size_t)state_len);
     e->step = step;
     e->next = sim_entries;
     sim_entries = e;
@@ -3717,7 +3979,7 @@ static void sim_memory_put(const char *key_id, const void *key_data,
 static unsigned long long sim_hash(const char *key_id,
                                    const void *key_data, long long key_len,
                                    const void *initial,
-                                   long long state_len) {
+                                   long long initial_len) {
     unsigned long long h = 1469598103934665603ULL; /* FNV-1a 64 */
     const unsigned char *p;
     for (p = (const unsigned char *)key_id; *p; p++) {
@@ -3730,7 +3992,7 @@ static unsigned long long sim_hash(const char *key_id,
         h *= 1099511628211ULL;
     }
     p = initial;
-    for (long long i = 0; i < state_len; i++) {
+    for (long long i = 0; i < initial_len; i++) {
         h ^= p[i];
         h *= 1099511628211ULL;
     }
@@ -3762,45 +4024,65 @@ static void sim_disk_path(char *buf, size_t cap, unsigned long long hash,
     snprintf(buf, cap, "%s/%016llx-%lld.bin", sim_cache_dir(), hash, step);
 }
 
-/* File format: magic, hash, step, state_len, key_id_len, key_len,
- * then key_id, key_data, initial, state. The exact key material is
- * stored and verified on load, so a hash collision cannot resume
- * from a wrong state. */
+/* File format v2: magic, hash, step, initial_len, state_len,
+ * key_id_len, key_len, then key_id, key_data, initial, state.
+ * v1 lacks initial_len (it equals state_len). The exact key
+ * material is stored and verified on load, so a hash collision
+ * cannot resume from a wrong state. On success *state_out is a
+ * malloc'd copy of the state bytes (caller frees). */
 static int sim_disk_load(const char *key_id, const void *key_data,
                          long long key_len, const void *initial,
-                         void *state, long long state_len, long long step) {
+                         long long initial_len, unsigned char **state_out,
+                         long long *state_len_out, long long step) {
     char path[1200];
     unsigned long long hash =
-        sim_hash(key_id, key_data, key_len, initial, state_len);
+        sim_hash(key_id, key_data, key_len, initial, initial_len);
     sim_disk_path(path, sizeof(path), hash, step);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     char magic[8];
     unsigned long long file_hash;
-    long long file_step, file_state_len, file_key_id_len, file_key_len;
-    int ok = fread(magic, 1, 8, f) == 8 &&
-             memcmp(magic, "DCCSIM1\0", 8) == 0 &&
+    long long file_step, file_initial_len, file_state_len;
+    long long file_key_id_len, file_key_len;
+    int version = 0;
+    if (fread(magic, 1, 8, f) == 8) {
+        if (memcmp(magic, "DCCSIM2\0", 8) == 0) version = 2;
+        else if (memcmp(magic, "DCCSIM1\0", 8) == 0) version = 1;
+    }
+    int ok = version != 0 &&
              fread(&file_hash, 8, 1, f) == 1 && file_hash == hash &&
-             fread(&file_step, 8, 1, f) == 1 && file_step == step &&
-             fread(&file_state_len, 8, 1, f) == 1 &&
-             file_state_len == state_len &&
+             fread(&file_step, 8, 1, f) == 1 && file_step == step;
+    if (ok && version == 2)
+        ok = fread(&file_initial_len, 8, 1, f) == 1;
+    if (ok)
+        ok = fread(&file_state_len, 8, 1, f) == 1 &&
              fread(&file_key_id_len, 8, 1, f) == 1 &&
              file_key_id_len == (long long)strlen(key_id) &&
-             fread(&file_key_len, 8, 1, f) == 1 && file_key_len == key_len;
+             fread(&file_key_len, 8, 1, f) == 1 &&
+             file_key_len == key_len && file_state_len >= 0 &&
+             file_key_id_len >= 0;
+    if (ok && version == 1)
+        file_initial_len = file_state_len;
+    if (ok)
+        ok = file_initial_len == initial_len;
     if (ok) {
-        char *buf = malloc((size_t)(file_key_id_len + key_len +
-                                    2 * state_len + 1));
-        ok = fread(buf, 1,
-                   (size_t)(file_key_id_len + key_len + 2 * state_len),
-                   f) == (size_t)(file_key_id_len + key_len + 2 * state_len) &&
+        long long head = file_key_id_len + key_len + initial_len;
+        char *buf = xmalloc((size_t)(head + file_state_len + 1));
+        ok = fread(buf, 1, (size_t)(head + file_state_len), f) ==
+                 (size_t)(head + file_state_len) &&
              memcmp(buf, key_id, (size_t)file_key_id_len) == 0 &&
              (key_len == 0 ||
-              memcmp(buf + file_key_id_len, key_data, (size_t)key_len) == 0) &&
+              memcmp(buf + file_key_id_len, key_data,
+                     (size_t)key_len) == 0) &&
              memcmp(buf + file_key_id_len + key_len, initial,
-                    (size_t)state_len) == 0;
-        if (ok)
-            memcpy(state, buf + file_key_id_len + key_len + state_len,
-                   (size_t)state_len);
+                    (size_t)initial_len) == 0;
+        if (ok) {
+            *state_out = xmalloc((size_t)(file_state_len
+                                              ? file_state_len
+                                              : 1));
+            memcpy(*state_out, buf + head, (size_t)file_state_len);
+            *state_len_out = file_state_len;
+        }
         free(buf);
     }
     fclose(f);
@@ -3809,26 +4091,27 @@ static int sim_disk_load(const char *key_id, const void *key_data,
 
 static void sim_disk_store(const char *key_id, const void *key_data,
                            long long key_len, const void *initial,
-                           const void *state, long long state_len,
-                           long long step) {
+                           long long initial_len, const void *state,
+                           long long state_len, long long step) {
     sim_mkdirs(sim_cache_dir());
     unsigned long long hash =
-        sim_hash(key_id, key_data, key_len, initial, state_len);
+        sim_hash(key_id, key_data, key_len, initial, initial_len);
     char path[1200], tmp[1240];
     sim_disk_path(path, sizeof(path), hash, step);
     snprintf(tmp, sizeof(tmp), "%s.tmp%ld", path, (long)getpid());
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     long long key_id_len = (long long)strlen(key_id);
-    fwrite("DCCSIM1\0", 1, 8, f);
+    fwrite("DCCSIM2\0", 1, 8, f);
     fwrite(&hash, 8, 1, f);
     fwrite(&step, 8, 1, f);
+    fwrite(&initial_len, 8, 1, f);
     fwrite(&state_len, 8, 1, f);
     fwrite(&key_id_len, 8, 1, f);
     fwrite(&key_len, 8, 1, f);
     fwrite(key_id, 1, (size_t)key_id_len, f);
     if (key_len) fwrite(key_data, 1, (size_t)key_len, f);
-    fwrite(initial, 1, (size_t)state_len, f);
+    fwrite(initial, 1, (size_t)initial_len, f);
     fwrite(state, 1, (size_t)state_len, f);
     if (fclose(f) == 0)
         rename(tmp, path);
@@ -3836,36 +4119,50 @@ static void sim_disk_store(const char *key_id, const void *key_data,
         remove(tmp);
 }
 
+/* Returns the step to resume from (0 = start over). On a hit
+ * *state_out / *state_len_out receive a malloc'd copy of the
+ * state bytes at that step; on a miss they are NULL / 0 and the
+ * caller deserializes the initial state instead. */
 long long rt_sim_cache_lookup(const char *key_id, const void *key_data,
                               long long key_len, const void *initial,
-                              void *state, long long state_len,
+                              long long initial_len,
+                              unsigned char **state_out,
+                              long long *state_len_out,
                               float target_count, long long interval) {
+    *state_out = NULL;
+    *state_len_out = 0;
     if (!sim_cache_enabled()) return 0;
     long long target = sim_target_steps(target_count);
     long long best = 0;
-    const unsigned char *best_state = NULL;
+    const SimEntry *best_entry = NULL;
     for (SimEntry *e = sim_entries; e; e = e->next) {
         if (e->step > best && e->step <= target &&
-            sim_key_eq(e, key_id, key_data, key_len, initial, state_len)) {
+            sim_key_eq(e, key_id, key_data, key_len, initial,
+                       initial_len)) {
             best = e->step;
-            best_state = e->state;
+            best_entry = e;
         }
     }
     /* disk: probe interval multiples downward from the target */
     if (interval > 0) {
         for (long long cand = (target / interval) * interval;
              cand > best; cand -= interval) {
-            if (sim_disk_load(key_id, key_data, key_len, initial, state,
-                              state_len, cand)) {
-                sim_memory_put(key_id, key_data, key_len, initial, state,
-                               state_len, cand);
+            if (sim_disk_load(key_id, key_data, key_len, initial,
+                              initial_len, state_out, state_len_out,
+                              cand)) {
+                sim_memory_put(key_id, key_data, key_len, initial,
+                               initial_len, *state_out, *state_len_out,
+                               cand);
                 sim_hits++;
                 return cand;
             }
         }
     }
     if (best > 0) {
-        memcpy(state, best_state, (size_t)state_len);
+        *state_out = xmalloc((size_t)best_entry->state_len);
+        memcpy(*state_out, best_entry->state,
+               (size_t)best_entry->state_len);
+        *state_len_out = best_entry->state_len;
         sim_hits++;
     } else {
         sim_misses++;
@@ -3875,29 +4172,30 @@ long long rt_sim_cache_lookup(const char *key_id, const void *key_data,
 
 void rt_sim_cache_store_maybe(const char *key_id, const void *key_data,
                               long long key_len, const void *initial,
-                              const void *state, long long state_len,
-                              float completed_step, long long interval) {
+                              long long initial_len, const void *state,
+                              long long state_len, float completed_step,
+                              long long interval) {
     if (!sim_cache_enabled() || interval <= 0) return;
     long long step = llround((double)completed_step);
     if (step <= 0 || step % interval != 0) return;
-    sim_memory_put(key_id, key_data, key_len, initial, state, state_len,
-                   step);
-    sim_disk_store(key_id, key_data, key_len, initial, state, state_len,
-                   step);
+    sim_memory_put(key_id, key_data, key_len, initial, initial_len,
+                   state, state_len, step);
+    sim_disk_store(key_id, key_data, key_len, initial, initial_len,
+                   state, state_len, step);
     sim_stores++;
 }
 
 void rt_sim_cache_remember(const char *key_id, const void *key_data,
                            long long key_len, const void *initial,
-                           const void *state, long long state_len,
-                           float target_count) {
+                           long long initial_len, const void *state,
+                           long long state_len, float target_count) {
     if (!sim_cache_enabled()) return;
     long long step = sim_target_steps(target_count);
     if (step <= 0) return;
     /* exact final state, memory only: the next frame / a later
        arbitrary-time query in this process resumes from here */
-    sim_memory_put(key_id, key_data, key_len, initial, state, state_len,
-                   step);
+    sim_memory_put(key_id, key_data, key_len, initial, initial_len,
+                   state, state_len, step);
 }
 
 void rt_sim_record_steps(float target_count, long long start_step) {
@@ -3910,6 +4208,7 @@ int main(int argc, char **argv) {
     double t0 = 0.0, dt = 0.0;
     long frames = 1;
     int summary = 0;
+    int arena_stats = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
             t0 = strtod(argv[++i], NULL);
@@ -3923,10 +4222,13 @@ int main(int argc, char **argv) {
             sim_stats_flag = 1;
         } else if (strcmp(argv[i], "--no-sim-cache") == 0) {
             sim_no_cache = 1;
+        } else if (strcmp(argv[i], "--arena-stats") == 0) {
+            arena_stats = 1;
         } else {
             fprintf(stderr,
                     "usage: %s [--time <t>] [--frames <n> --dt <dt>] "
-                    "[--summary] [--sim-stats] [--no-sim-cache]\n",
+                    "[--summary] [--sim-stats] [--no-sim-cache] "
+                    "[--arena-stats]\n",
                     argv[0]);
             return 2;
         }
@@ -3948,6 +4250,9 @@ int main(int argc, char **argv) {
         scene_eval((float)t);
         if (summary)
             print_summary();
+        /* frame generation ends: arena values are dead once the
+         * frame (and its summary) is printed (v0.45) */
+        arena_frame_reset();
     }
     if (sim_stats_flag)
         fprintf(stderr,
@@ -3956,5 +4261,9 @@ int main(int argc, char **argv) {
                 "checkpoint_stores=%lld\n",
                 sim_folds, sim_recomputed, sim_hits, sim_misses,
                 sim_stores);
+    if (arena_stats)
+        fprintf(stderr,
+                "arena_stats peak_live_bytes=%zu block_bytes=%zu\n",
+                arena_peak, arena_block_bytes);
     return assert_failures ? 1 : 0;
 }

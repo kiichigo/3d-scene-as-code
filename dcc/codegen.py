@@ -8,7 +8,8 @@ Representation:
   vec3 -> <3 x float>
   mat4 -> <16 x float>, column-major (element col*4+row)
   instances -> ptr to an immutable runtime list of (shape name, mat4);
-               merge/transform allocate new lists (arena, never freed)
+               merge/transform allocate new lists in the arena
+               (generation-managed v0.45: fold-step and frame resets)
   splats    -> ptr to an immutable runtime list of Gaussians (position,
                covariance, opacity, color); same list discipline (v0.10)
   geometry  -> ptr to an immutable runtime mesh (vertex positions +
@@ -251,18 +252,31 @@ class Codegen:
             "declare ptr @rt_field_to_splats(ptr, float, float, "
             "float, float, float, float, float, float, float, "
             "float, float, float)",
-            # simulation checkpoint cache (v0.11): lookup fills the
-            # state buffer with the nearest cached state at or before
-            # the target step and returns that step (0 = start over);
-            # store_maybe records interval checkpoints; remember keeps
-            # the exact final state in memory for continuous evaluation.
-            "declare i64 @rt_sim_cache_lookup(ptr, ptr, i64, ptr, ptr, "
-            "i64, float, i64)",
+            # simulation checkpoint cache (v0.11, array state v0.45):
+            # lookup returns the resume step (0 = start over) and,
+            # on a hit, a malloc'd copy of the serialized state via
+            # the out slots (state length may differ from the
+            # initial state's when arrays grow); store_maybe records
+            # interval checkpoints; remember keeps the exact final
+            # state in memory for continuous evaluation.
+            "declare i64 @rt_sim_cache_lookup(ptr, ptr, i64, ptr, i64, "
+            "ptr, ptr, float, i64)",
             "declare void @rt_sim_cache_store_maybe(ptr, ptr, i64, ptr, "
-            "ptr, i64, float, i64)",
+            "i64, ptr, i64, float, i64)",
             "declare void @rt_sim_cache_remember(ptr, ptr, i64, ptr, "
-            "ptr, i64, float)",
+            "i64, ptr, i64, float)",
             "declare void @rt_sim_record_steps(float, i64)",
+            # arena generations (v0.45): fold steps push/pop around
+            # the body; scratch is malloc for serialization buffers
+            # and the fold state held between steps
+            "declare void @rt_arena_push()",
+            "declare void @rt_arena_pop()",
+            "declare ptr @rt_scratch_alloc(i64)",
+            "declare void @rt_scratch_free(ptr)",
+            "declare i64 @rt_array_serialized_size(ptr)",
+            "declare i64 @rt_array_write(ptr, ptr)",
+            "declare ptr @rt_array_read(ptr, i32, ptr, i32)",
+            "declare void @rt_array_scratch_free(ptr)",
             # arrays (v0.27): immutable packed-float lists; get
             # rounds the f32 index and errors out of range
             "declare ptr @rt_array_empty(i32)",
@@ -786,25 +800,65 @@ class Codegen:
         fb.emit(f"{result} = load ptr, ptr {acc_slot}")
         return result
 
-    # ---- fold / simulation checkpoints (v0.11) ----
+    # ---- fold / simulation checkpoints (v0.11, arrays v0.45) ----
     def ir_type_of(self, ty):
         return self.ir_type(ty)
 
-    def state_size(self, ty):
-        """Serialized size of a cacheable (numeric) value, in bytes."""
+    def is_serializable(self, ty):
+        """Types that serialize to plain bytes: numbers, bools,
+        vectors, matrices, arrays of those, bundles of those.
+        Mirrors checker._is_cacheable_type; decides both checkpoint
+        eligibility (checker) and per-step arena generation resets
+        with a scratch-held state (here)."""
+        if ty in ("f32", "i32", "bool", "vec3", "mat4"):
+            return True
+        if is_array(ty):
+            return ty[1] in ("f32", "i32", "vec3", "mat4")
+        if is_struct(ty):
+            comp = self.compounds[ty[1]]
+            return all(self.is_serializable(port.ty)
+                       for port in comp.outputs)
+        return False
+
+    def offset_add(self, fb, offset, n):
+        """offset/n are int constants or i64 SSA names."""
+        if isinstance(offset, int) and isinstance(n, int):
+            return offset + n
+        t = fb.fresh("off")
+        fb.emit(f"{t} = add i64 {offset}, {n}")
+        return t
+
+    def serialized_size(self, fb, value, ty):
+        """Serialized size in bytes: int when static, else i64 SSA
+        (array lengths are runtime values)."""
         if ty in ("f32", "i32", "bool"):
             return 4
         if ty == "vec3":
             return 12
         if ty == "mat4":
             return 64
+        if is_array(ty):
+            t = fb.fresh("arrsize")
+            fb.emit(f"{t} = call i64 @rt_array_serialized_size"
+                    f"(ptr {value})")
+            return t
         if is_struct(ty):
             comp = self.compounds[ty[1]]
-            return sum(self.state_size(p.ty) for p in comp.outputs)
-        raise AssertionError(f"not cacheable: {ty}")
+            total = 0
+            for i, port in enumerate(comp.outputs):
+                v = fb.fresh("port")
+                fb.emit(f"{v} = extractvalue "
+                        f"{self.struct_ir_type(comp)} {value}, {i}")
+                total = self.offset_add(
+                    fb, total,
+                    self.serialized_size(fb, v, port.ty))
+            return total
+        raise AssertionError(f"not serializable: {ty}")
 
     def serialize(self, fb, value, ty, buf, offset):
-        """Store a numeric value into buf+offset; returns next offset."""
+        """Store a serializable value into buf+offset; returns the
+        next offset (int or i64 SSA). Arrays write count + packed
+        elements via the runtime, which owns the array layout."""
         def slot_ptr(off):
             p = fb.fresh("sp")
             fb.emit(f"{p} = getelementptr i8, ptr {buf}, i64 {off}")
@@ -812,22 +866,28 @@ class Codegen:
 
         if ty == "f32":
             fb.emit(f"store float {value}, ptr {slot_ptr(offset)}")
-            return offset + 4
+            return self.offset_add(fb, offset, 4)
         if ty == "i32":
             fb.emit(f"store i32 {value}, ptr {slot_ptr(offset)}")
-            return offset + 4
+            return self.offset_add(fb, offset, 4)
         if ty == "bool":
             t = fb.fresh("ok")
             fb.emit(f"{t} = zext i1 {value} to i32")
             fb.emit(f"store i32 {t}, ptr {slot_ptr(offset)}")
-            return offset + 4
+            return self.offset_add(fb, offset, 4)
         if ty in ("vec3", "mat4"):
             n = 3 if ty == "vec3" else 16
             for i in range(n):
                 e = self.extract_n(fb, value, i, n)
                 fb.emit(f"store float {e}, ptr {slot_ptr(offset)}")
-                offset += 4
+                offset = self.offset_add(fb, offset, 4)
             return offset
+        if is_array(ty):
+            dst = slot_ptr(offset)
+            written = fb.fresh("arrbytes")
+            fb.emit(f"{written} = call i64 @rt_array_write"
+                    f"(ptr {value}, ptr {dst})")
+            return self.offset_add(fb, offset, written)
         if is_struct(ty):
             comp = self.compounds[ty[1]]
             for i, port in enumerate(comp.outputs):
@@ -836,10 +896,13 @@ class Codegen:
                         f"{self.struct_ir_type(comp)} {value}, {i}")
                 offset = self.serialize(fb, t, port.ty, buf, offset)
             return offset
-        raise AssertionError(f"not cacheable: {ty}")
+        raise AssertionError(f"not serializable: {ty}")
 
-    def deserialize(self, fb, ty, buf, offset):
-        """Load a numeric value from buf+offset; returns (value, offset)."""
+    def deserialize(self, fb, ty, buf, offset, scratch=False):
+        """Load a serializable value from buf+offset; returns
+        (value, next offset). Array values are allocated in the
+        arena, or in malloc'd scratch when scratch=True (fold state
+        held between steps, freed with free_scratch_arrays)."""
         def slot_ptr(off):
             p = fb.fresh("sp")
             fb.emit(f"{p} = getelementptr i8, ptr {buf}, i64 {off}")
@@ -848,17 +911,17 @@ class Codegen:
         if ty == "f32":
             t = fb.fresh("ld")
             fb.emit(f"{t} = load float, ptr {slot_ptr(offset)}")
-            return t, offset + 4
+            return t, self.offset_add(fb, offset, 4)
         if ty == "i32":
             t = fb.fresh("ld")
             fb.emit(f"{t} = load i32, ptr {slot_ptr(offset)}")
-            return t, offset + 4
+            return t, self.offset_add(fb, offset, 4)
         if ty == "bool":
             t = fb.fresh("ld")
             fb.emit(f"{t} = load i32, ptr {slot_ptr(offset)}")
             b = fb.fresh("b")
             fb.emit(f"{b} = icmp ne i32 {t}, 0")
-            return b, offset + 4
+            return b, self.offset_add(fb, offset, 4)
         if ty in ("vec3", "mat4"):
             n = 3 if ty == "vec3" else 16
             comps = []
@@ -866,21 +929,57 @@ class Codegen:
                 t = fb.fresh("ld")
                 fb.emit(f"{t} = load float, ptr {slot_ptr(offset)}")
                 comps.append(t)
-                offset += 4
+                offset = self.offset_add(fb, offset, 4)
             if ty == "vec3":
                 return self.build_vec3(fb, comps), offset
             return self.build_mat4(fb, comps), offset
+        if is_array(ty):
+            src = slot_ptr(offset)
+            bytes_slot = fb.alloca("i64", "arrbytes")
+            arr = fb.fresh("array")
+            fb.emit(f"{arr} = call ptr @rt_array_read(ptr {src}, "
+                    f"i32 {ELEM_FLOATS[ty[1]]}, ptr {bytes_slot}, "
+                    f"i32 {1 if scratch else 0})")
+            nbytes = fb.fresh("arrnbytes")
+            fb.emit(f"{nbytes} = load i64, ptr {bytes_slot}")
+            return arr, self.offset_add(fb, offset, nbytes)
         if is_struct(ty):
             comp = self.compounds[ty[1]]
             agg = "poison"
             for i, port in enumerate(comp.outputs):
-                v, offset = self.deserialize(fb, port.ty, buf, offset)
+                v, offset = self.deserialize(fb, port.ty, buf, offset,
+                                             scratch)
                 t = fb.fresh("ret")
                 fb.emit(f"{t} = insertvalue {self.struct_ir_type(comp)} "
                         f"{agg}, {self.ir_type(port.ty)} {v}, {i}")
                 agg = t
             return agg, offset
-        raise AssertionError(f"not cacheable: {ty}")
+        raise AssertionError(f"not serializable: {ty}")
+
+    def free_scratch_arrays(self, fb, value, ty):
+        """Free the malloc'd arrays of a scratch-held state value
+        (deserialize with scratch=True). Numeric parts own nothing.
+        Each array field is a distinct allocation even when the
+        state was built from aliased arrays, because serialization
+        copies every field separately."""
+        if is_array(ty):
+            fb.emit(f"call void @rt_array_scratch_free(ptr {value})")
+        elif is_struct(ty):
+            comp = self.compounds[ty[1]]
+            for i, port in enumerate(comp.outputs):
+                t = fb.fresh("port")
+                fb.emit(f"{t} = extractvalue "
+                        f"{self.struct_ir_type(comp)} {value}, {i}")
+                self.free_scratch_arrays(fb, t, port.ty)
+
+    def serialize_to_scratch(self, fb, value, ty):
+        """Serialize into a fresh malloc'd buffer; returns
+        (buf, size). Caller frees buf with rt_scratch_free."""
+        size = self.serialized_size(fb, value, ty)
+        buf = fb.fresh("serbuf")
+        fb.emit(f"{buf} = call ptr @rt_scratch_alloc(i64 {size})")
+        self.serialize(fb, value, ty, buf, 0)
+        return buf, size
 
     def gen_fold(self, fb, expr, env):
         """fold i in range(n) from initial as state [checkpoint K] { body }
@@ -895,7 +994,24 @@ class Codegen:
         memory so continuous evaluation (frame after frame) only
         computes the new steps. Resuming is bitwise identical to
         computing from step 0: the same f32 operations in the same
-        order, just fewer of them.
+        order, just fewer of them. Array state checkpoints the same
+        way since v0.45 (initial/captured bytes include array counts
+        and contents; the stored state's length may differ from the
+        initial's).
+
+        Arena generations (v0.45): when the state is serializable
+        (numeric / arrays / bundle), the state between steps lives
+        in malloc'd scratch -- deep-copied through serialization
+        each step -- and the body evaluates inside an arena
+        push/pop, so body intermediates never accumulate over steps
+        and the previous state generation is freed. Captured
+        parameters were allocated before the push and survive it;
+        only the serialized state crosses the pop, which is exactly
+        the value-semantics boundary. The fold result is
+        deserialized into the arena at the end. Non-serializable
+        states (instances/geometry/splats/field) keep the plain
+        accumulator: their intermediates accumulate until the frame
+        reset in main.
         """
         count = self.gen_expr(fb, expr.count, env)
         # the checkpoint runtime speaks float step counts
@@ -905,37 +1021,48 @@ class Codegen:
             fb.emit(f"{count_f} = sitofp i32 {count} to float")
         initial = self.gen_expr(fb, expr.initial, env)
         state_ty = expr.ty
+        relocatable = self.is_serializable(state_ty)
         acc_slot = fb.alloca(self.ir_type_of(state_ty), "fold_acc")
         slot = fb.alloca(IR_TYPE[expr.var_ty], "loopvar")
         checkpoint = expr.checkpoint
-        key_id = key_buf = key_len = init_buf = state_buf = None
-        state_len = 0
+        key_id = key_buf = key_len = init_buf = init_len = None
         start_slot = None
         if checkpoint is not None:
-            state_len = self.state_size(state_ty)
-            state_buf = fb.alloca(f"[{state_len} x i8]", "sim_state")
-            init_buf = fb.alloca(f"[{state_len} x i8]", "sim_initial")
-            self.serialize(fb, initial, state_ty, init_buf, 0)
-            self.serialize(fb, initial, state_ty, state_buf, 0)
-            key_len = sum(self.state_size(ty)
-                          for _, ty in expr.captured)
-            key_buf = fb.alloca(f"[{max(key_len, 1)} x i8]", "sim_key")
+            init_buf, init_len = self.serialize_to_scratch(
+                fb, initial, state_ty)
+            key_len = 0
+            for name, ty in expr.captured:
+                key_len = self.offset_add(
+                    fb, key_len,
+                    self.serialized_size(fb, env[name], ty))
+            key_buf = fb.fresh("simkey")
+            fb.emit(f"{key_buf} = call ptr @rt_scratch_alloc"
+                    f"(i64 {key_len})")
             offset = 0
             for name, ty in expr.captured:
-                offset = self.serialize(fb, env[name], ty, key_buf, offset)
-            sig = ",".join(
-                f"{p.name}:{p.ty[1] + '[]' if is_array(p.ty) else p.ty}"
-                for p in self.compounds[state_ty[1]].outputs) \
-                if is_struct(state_ty) else state_ty
+                offset = self.serialize(fb, env[name], ty, key_buf,
+                                        offset)
+            if is_struct(state_ty):
+                sig = ",".join(
+                    f"{p.name}:"
+                    f"{p.ty[1] + '[]' if is_array(p.ty) else p.ty}"
+                    for p in self.compounds[state_ty[1]].outputs)
+            elif is_array(state_ty):
+                sig = state_ty[1] + "[]"
+            else:
+                sig = state_ty
             key_id = self.string_global(
                 f"sim:{self.program.cache_key}:{expr.line}:{expr.col}:"
                 f"{sig}:{checkpoint}")
             start_slot = fb.alloca("i64", "sim_start")
+            state_out_slot = fb.alloca("ptr", "sim_state_out")
+            state_len_slot = fb.alloca("i64", "sim_state_len")
             start = fb.fresh("simstart")
             fb.emit(
                 f"{start} = call i64 @rt_sim_cache_lookup(ptr {key_id}, "
                 f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
-                f"ptr {state_buf}, i64 {state_len}, float {count_f}, "
+                f"i64 {init_len}, ptr {state_out_slot}, "
+                f"ptr {state_len_slot}, float {count_f}, "
                 f"i64 {checkpoint})")
             fb.emit(f"store i64 {start}, ptr {start_slot}")
             if expr.var_ty == "i32":
@@ -946,9 +1073,27 @@ class Codegen:
                 start_f = fb.fresh("simstartf")
                 fb.emit(f"{start_f} = sitofp i64 {start} to float")
                 fb.emit(f"store float {start_f}, ptr {slot}")
-            resumed, _ = self.deserialize(fb, state_ty, state_buf, 0)
+            state_out = fb.fresh("simstateout")
+            fb.emit(f"{state_out} = load ptr, ptr {state_out_slot}")
+            hit = fb.fresh("simhit")
+            fb.emit(f"{hit} = icmp ne ptr {state_out}, null")
+            src = fb.fresh("simsrc")
+            fb.emit(f"{src} = select i1 {hit}, ptr {state_out}, "
+                    f"ptr {init_buf}")
+            resumed, _ = self.deserialize(fb, state_ty, src, 0,
+                                          scratch=True)
             fb.emit(f"store {self.ir_type_of(state_ty)} {resumed}, "
                     f"ptr {acc_slot}")
+            fb.emit(f"call void @rt_scratch_free(ptr {state_out})")
+        elif relocatable:
+            buf, _ = self.serialize_to_scratch(fb, initial, state_ty)
+            scratch_state, _ = self.deserialize(fb, state_ty, buf, 0,
+                                                scratch=True)
+            fb.emit(f"call void @rt_scratch_free(ptr {buf})")
+            fb.emit(f"store {self.ir_type_of(state_ty)} "
+                    f"{scratch_state}, ptr {acc_slot}")
+            zero = "0" if expr.var_ty == "i32" else "0.0"
+            fb.emit(f"store {IR_TYPE[expr.var_ty]} {zero}, ptr {slot}")
         else:
             fb.emit(f"store {self.ir_type_of(state_ty)} {initial}, "
                     f"ptr {acc_slot}")
@@ -961,43 +1106,68 @@ class Codegen:
         cond_block = fb.blocks[-2]
         acc = fb.fresh("state")
         fb.emit(f"{acc} = load {self.ir_type_of(state_ty)}, ptr {acc_slot}")
+        if relocatable:
+            fb.emit("call void @rt_arena_push()")
         inner = dict(env)
         inner[expr.var] = cur
         inner[expr.state_var] = acc
         body_val = self.gen_expr(fb, expr.body, inner)
-        fb.emit(f"store {self.ir_type_of(state_ty)} {body_val}, "
-                f"ptr {acc_slot}")
-        if checkpoint is not None:
-            self.serialize(fb, body_val, state_ty, state_buf, 0)
-            cur_f = cur
-            if expr.var_ty == "i32":
-                cur_f = fb.fresh("curf")
-                fb.emit(f"{cur_f} = sitofp i32 {cur} to float")
-            done_step = fb.fresh("simstep")
-            fb.emit(f"{done_step} = fadd float {cur_f}, 1.0")
-            fb.emit(
-                f"call void @rt_sim_cache_store_maybe(ptr {key_id}, "
-                f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
-                f"ptr {state_buf}, i64 {state_len}, "
-                f"float {done_step}, i64 {checkpoint})")
+        if relocatable:
+            buf, size = self.serialize_to_scratch(fb, body_val,
+                                                  state_ty)
+            if checkpoint is not None:
+                cur_f = cur
+                if expr.var_ty == "i32":
+                    cur_f = fb.fresh("curf")
+                    fb.emit(f"{cur_f} = sitofp i32 {cur} to float")
+                done_step = fb.fresh("simstep")
+                fb.emit(f"{done_step} = fadd float {cur_f}, 1.0")
+                fb.emit(
+                    f"call void @rt_sim_cache_store_maybe"
+                    f"(ptr {key_id}, ptr {key_buf}, i64 {key_len}, "
+                    f"ptr {init_buf}, i64 {init_len}, ptr {buf}, "
+                    f"i64 {size}, float {done_step}, "
+                    f"i64 {checkpoint})")
+            fb.emit("call void @rt_arena_pop()")
+            next_state, _ = self.deserialize(fb, state_ty, buf, 0,
+                                             scratch=True)
+            fb.emit(f"call void @rt_scratch_free(ptr {buf})")
+            self.free_scratch_arrays(fb, acc, state_ty)
+            fb.emit(f"store {self.ir_type_of(state_ty)} {next_state}, "
+                    f"ptr {acc_slot}")
+        else:
+            fb.emit(f"store {self.ir_type_of(state_ty)} {body_val}, "
+                    f"ptr {acc_slot}")
         self.loop_step(fb, slot, expr.var_ty, cur)
         fb.emit(f"br label %{cond_label}")
         exit_label = fb.start_block()
         cond_block[1].append(
             f"  br i1 {cmpv}, label %{body_label}, label %{exit_label}")
-        result = fb.fresh("fold")
-        fb.emit(f"{result} = load {self.ir_type_of(state_ty)}, "
+        result_acc = fb.fresh("fold")
+        fb.emit(f"{result_acc} = load {self.ir_type_of(state_ty)}, "
                 f"ptr {acc_slot}")
+        if relocatable:
+            buf, size = self.serialize_to_scratch(fb, result_acc,
+                                                  state_ty)
+            if checkpoint is not None:
+                fb.emit(
+                    f"call void @rt_sim_cache_remember(ptr {key_id}, "
+                    f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
+                    f"i64 {init_len}, ptr {buf}, i64 {size}, "
+                    f"float {count_f})")
+                start = fb.fresh("simstart")
+                fb.emit(f"{start} = load i64, ptr {start_slot}")
+                fb.emit(f"call void @rt_sim_record_steps"
+                        f"(float {count_f}, i64 {start})")
+            result, _ = self.deserialize(fb, state_ty, buf, 0,
+                                         scratch=False)
+            fb.emit(f"call void @rt_scratch_free(ptr {buf})")
+            self.free_scratch_arrays(fb, result_acc, state_ty)
+        else:
+            result = result_acc
         if checkpoint is not None:
-            self.serialize(fb, result, state_ty, state_buf, 0)
-            fb.emit(
-                f"call void @rt_sim_cache_remember(ptr {key_id}, "
-                f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
-                f"ptr {state_buf}, i64 {state_len}, float {count_f})")
-            start = fb.fresh("simstart")
-            fb.emit(f"{start} = load i64, ptr {start_slot}")
-            fb.emit(f"call void @rt_sim_record_steps(float {count_f}, "
-                    f"i64 {start})")
+            fb.emit(f"call void @rt_scratch_free(ptr {init_buf})")
+            fb.emit(f"call void @rt_scratch_free(ptr {key_buf})")
         return result
 
     def gen_binary(self, fb, expr, env):

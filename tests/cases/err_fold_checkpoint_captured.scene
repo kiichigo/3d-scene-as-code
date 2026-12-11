@@ -1,0 +1,9 @@
+// Captured instances cannot enter the checkpoint cache key,
+// even though captured arrays now can (v0.45).
+scene {
+  let parts = instances_one("cell", mat4_identity());
+  let s = fold i in range(3.0) from 0.0 as acc checkpoint 2 {
+    acc + instances_count(parts)
+  };
+  output s;
+}

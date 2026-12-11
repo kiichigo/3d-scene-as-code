@@ -252,7 +252,10 @@ scene {
   checkpoint 240 { 次状態 }`（v0.11）：状態はコンパウンド出力
   ポートの束で持ち、stepコンパウンドが S(t)→S(t+dt) の純粋関数。
   チェックポイント間隔ごとに状態をキャッシュし、任意時刻の評価や
-  フレーム連続評価で開始から再計算しない
+  フレーム連続評価で開始から再計算しない。配列状態（布の vec3[]
+  束など）もキャッシュ対象で（v0.45）、中間値のメモリは fold
+  ステップとフレームの世代リセットで有界（`--arena-stats` で
+  ピーク表示）
   問い合わせ：`instances_filter(x, "leg")`（形状名で絞った部分集合）、
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
@@ -314,8 +317,8 @@ scene {
   `examples/cloth.scene`（布シミュレーション v0.44。格子質点＋
   距離拘束を Verlet＋Jacobi 射影で解く fold。上辺ピン留め
   カーテンの揺れと球ドレープ、ピン不動・伸び・貫入なしを
-  assert。配列状態は checkpoint キャッシュ対象外で毎回
-  t=0 から積分）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
+  assert。checkpoint 60 でフレーム列も新しいステップだけ
+  積分する v0.45）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
   `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、

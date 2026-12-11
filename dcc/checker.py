@@ -1000,11 +1000,17 @@ class Checker:
 
     def _is_cacheable_type(self, ty):
         """Checkpoint states / captured parameters must serialize to
-        plain bytes: numbers, bools, vectors, matrices, and structs of
-        those. instances/splats/geometry/field are runtime values
-        and cannot."""
+        plain bytes: numbers, bools, vectors, matrices, arrays of
+        those (v0.45: count + packed elements; the length may differ
+        from the initial state's, e.g. a growing scan), and structs
+        of those. instances/splats/geometry/field are runtime values
+        with identity (shape names, paths, tree structure) and
+        cannot. The same predicate decides which folds get per-step
+        arena generation resets in codegen."""
         if ty in ("f32", "i32", "bool", "vec3", "mat4"):
             return True
+        if is_array(ty):
+            return ty[1] in ("f32", "i32", "vec3", "mat4")
         if is_struct(ty):
             return all(self._is_cacheable_type(t)
                        for _, t in self._struct_signature(ty))
@@ -1100,10 +1106,11 @@ class Checker:
         if expr.checkpoint is not None:
             if not self._is_cacheable_type(initial_ty):
                 raise CompileError(
-                    f"fold checkpoint state must be numeric "
-                    f"(f32/i32/bool/vec3/mat4 or a state bundle of those), "
+                    f"fold checkpoint state must be numeric or arrays "
+                    f"of numbers (f32/i32/bool/vec3/mat4, f32[]/i32[]/"
+                    f"vec3[]/mat4[], or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
-                    f"instances/splats/geometry/field/array cannot "
+                    f"instances/splats/geometry/field cannot "
                     f"be checkpoint-cached",
                     expr.initial.line, expr.initial.col)
             captured = []
@@ -1115,8 +1122,9 @@ class Checker:
                         f"fold checkpoint captures '{name}' of type "
                         f"{type_name(env[name])}, which cannot enter "
                         f"the checkpoint cache key; captured parameters "
-                        f"must be numeric (f32/i32/bool/vec3/mat4 or a "
-                        f"bundle of those)",
+                        f"must be numeric or arrays of numbers "
+                        f"(f32/i32/bool/vec3/mat4, f32[]/i32[]/vec3[]/"
+                        f"mat4[], or a bundle of those)",
                         expr.line, expr.col)
             expr.captured = [(name, env[name]) for name in captured]
         return initial_ty

@@ -235,7 +235,7 @@ def main(argv):
               "[--time <t>] [--frames <n> --dt <dt>] [--summary] "
               "[--check-overlap] [--overlap-ignore <name,...>] "
               "[--overlap-eps <eps>] [--overlap-by-path <depth>] "
-              "[--sim-stats] [--no-sim-cache]",
+              "[--sim-stats] [--no-sim-cache] [--arena-stats]",
               file=sys.stderr)
         return 2
     cmd, scene_file = argv[1], argv[2]
@@ -250,7 +250,8 @@ def main(argv):
             run_args += [opt, rest[rest.index(opt) + 1]]
     if "--summary" in rest:
         run_args.append("--summary")
-    for opt in ("--sim-stats", "--no-sim-cache"):
+    for opt in ("--sim-stats", "--no-sim-cache",
+                "--arena-stats"):
         if opt in rest:
             run_args.append(opt)
     # interference diagnostic (v0.17): handled here, not forwarded

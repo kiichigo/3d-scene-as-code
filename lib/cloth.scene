@@ -7,11 +7,12 @@
 // previous positions -- velocity is implicit in their difference),
 // the step compound maps S(t) to S(t + dt) as a pure function, and
 // `fold` applies it from the initial state, exactly like the
-// double pendulum (lib/double_pendulum.scene). The difference is
-// that the state is arrays, so the fold cannot use the checkpoint
-// cache (numeric bundles only, v0.11): evaluating time t always
-// re-integrates from t = 0. Determinism is unaffected -- same
-// inputs, same trajectory, bit for bit.
+// double pendulum (lib/double_pendulum.scene). The state is
+// arrays, which checkpoint-cache like numeric bundles since
+// v0.45 (cloth_at folds with checkpoint 60): evaluating time t
+// resumes from the nearest cached state, and frame sequences
+// only integrate the new steps. Resuming is bitwise identical
+// to integrating from t = 0 -- same inputs, same trajectory.
 //
 // Why Jacobi projection and not explicit spring forces: a stiff
 // spring needs a tiny dt or an implicit solve to stay stable,
@@ -258,8 +259,10 @@ compound cloth_diagnostics(pos: vec3[], prev: vec3[],
 // stiffness 1 are fixed here so callers state only the scene;
 // use cloth_step directly for other solver settings.
 // mesh is the grid surface with a matte material of the given
-// linear-RGB color. No checkpoint cache (array state), so each
-// evaluation re-integrates from t = 0.
+// linear-RGB color. The fold checkpoints every 60 steps
+// (0.25 s); the initial array and the captured parameters are
+// part of the cache key, so a different grid / pin mode /
+// collision setup never resumes from another cloth's state.
 compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
@@ -279,7 +282,7 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
   let rest_y = height / f32(rows - 1);
   let steps = max(0, i32(floor(t / dt + 0.001)));
   let s = fold i in range(steps)
-      from cloth_state(initial, initial) as state {
+      from cloth_state(initial, initial) as state checkpoint 60 {
     cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
                dt, 9.81, 0.01, 20, 1.0, pin_mode,
                sphere_c, sphere_r, floor_y)

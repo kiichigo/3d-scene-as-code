@@ -1,0 +1,39 @@
+// Array-state fold checkpoints (v0.45): a bundle of vec3[] ports
+// (prev aliases the previous pos each step), a growing scan whose
+// state length differs from the initial state's at checkpoints,
+// a captured array parameter in the cache key, and zero steps.
+compound pair_state(pos: vec3[], prev: vec3[])
+    -> (pos: vec3[], prev: vec3[]) {
+  return (pos, prev);
+}
+
+scene {
+  let s = fold i in range(5.0)
+      from pair_state([vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0)],
+                      [vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0)])
+      as state checkpoint 2 {
+    pair_state(collect j in range(2.0) {
+                 state.pos[j] + vec3(0.5, 1.0, 0.0)
+               },
+               state.pos)
+  };
+  output s.pos[0.0];
+  output s.pos[1.0];
+  output s.prev[1.0];
+
+  let weights = [10.0, 20.0, 30.0, 40.0];
+  let hist = fold i in range(4.0) from array_empty_f32() as acc
+      checkpoint 2 {
+    acc + [weights[i] + i]
+  };
+  output array_len(hist);
+  output hist[0.0];
+  output hist[3.0];
+
+  let none = fold i in range(0.0) from [7.0, 8.0] as acc
+      checkpoint 2 {
+    acc + [9.0]
+  };
+  output array_len(none);
+  output none[1.0];
+}

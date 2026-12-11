@@ -2048,14 +2048,44 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
 - 言語・ランタイムは無変更。テストは従来通り全合格
   （下記「現在の状態」）。
 
+## 2026-12-11 v0.75 geometryの由来パス（最小形）
+
+- 実験7（書斎）の摩擦への対処：geometry に面グループ単位の
+  由来パスを追加（材質スロットと同型のパス表＋面スロット）。
+  `geometry_prefix`（番号セグメント形・番号付き命名形含む）／
+  `geometry_filter_path` / `geometry_without_path` /
+  `geometry_count_path`（セグメント境界接頭辞、instances と
+  同じ規約）／`geometry_pathed_face_count` /
+  `geometry_unpathed_face_count`。選択は参照頂点に圧縮され
+  bounds が選択そのものを測る。マージ・collect・変換・
+  weld・skin・材質／UV割り当てで保持。
+- 干渉問い合わせ `geometry_penetration` /
+  `geometry_instances_penetration`：パスグループ AABB
+  プロキシの最深ペア侵入量（正=貫入、0=接触、負=離間、
+  空=-inf）。偽陽性あり・偽陰性なし、正確なメッシュ交差は
+  無し。
+- `instances_to_geometry` が識別子を面グループパスとして
+  保持するようになった（v0.59 の情報損失を解消。形状名色
+  だけは落ちる）。
+- 出力：`geometry_path` 行＋face 行第5要素パススロット。
+  パスなしは従来とバイト同一。USD は GeomSubset
+  （familyName llvm_dcc_path＋llvm_dcc:path 属性、pxr
+  実読み確認）、glTF はプリミティブ分割＋extras、OBJ は
+  `g` グループ。
+- 実例 `examples/geometry_paths.scene`（造形家具3点を
+  名前付きマージ、assert 13件、レンダ目視確認）。
+  言語テスト262ケース（新規3件）＋USD/glTF/OBJ/pxr
+  検証に各1件追加、全合格。境界消去維持。
+  組み込みは167本。
+
 ## 現在の状態
 
-- テスト259ケース全合格＋プレビューZバッファの単体確認
-  ＋USDエクスポート検証12件＋実USD（pxr）検証10件＋PLYエクスポート検証6件
+- テスト262ケース全合格＋プレビューZバッファの単体確認
+  ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証35件（v0.72）
-  ＋glTFエクスポート検証7件
+  ＋glTFエクスポート検証8件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
-  ＋OBJエクスポート検証3件＋ジオメトリプレビュー検証1件
+  ＋OBJエクスポート検証4件＋ジオメトリプレビュー検証1件
   ＋レンダラ検証15件＋干渉チェックCLI検証7件＋構造的差分検証23件
   ＋collect蓄積検証7件＋Wasm検証（v0.63/v0.64）
   ＋ブラウザプレイグラウンド検証20件（v0.65、Node＋

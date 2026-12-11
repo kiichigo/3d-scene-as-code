@@ -859,7 +859,8 @@ assert "furniture vs floor: contact only"
 instances/splats と同じく不変で、
 コンパウンドが値として返せる。法線・UV 等の属性は保持
 しない（法線はプレビュー／エクスポータが面から導出する）。
-保持する属性は材質のみ（v0.38、下記）。
+保持する属性は材質（v0.38）と面グループの由来パス
+（v0.75、下記）。
 
 生成操作（分割数は f32 で渡し、ランタイムが丸めて下限で
 クランプする。プリミティブは中心原点、円柱・押し出しは
@@ -1014,6 +1015,76 @@ let spiral = rail_gold + post_matte;  // 両方の材質が残る
 マットなテラコッタ、螺旋チューブ＋柱のマージ、ガラス球＋
 材質なし台座）。
 
+### geometry の由来パス（v0.75）
+
+geometry の面は、材質スロットと同型の**面グループ由来パス**を
+持てる：パス表（文字列の列）＋面ごとのスロット（-1 = パス
+なし）。同じパスを持つ面の集まりが1つの名前付き部品で、
+家具3点を1つの geometry 値にマージしても
+`room/armchair` / `room/table` / `room/lamp` として後から
+名指しできる（実験7の摩擦：マージで部品識別が消え、材質
+カバレッジと二重管理になっていた）。instances の由来パス
+（v0.20）と同じ規約・同じ命名：部品を作る側は自分を名乗らず、
+配置する側が前置する。内部グループ（`seat` / `back`）は
+前置の下に乗る。
+
+- `geometry_prefix(g, "room/armchair")`：全ての面のパスに
+  前置する。パスなしの面は前置そのものがパスになる。
+  `geometry_prefix(g, "shelf", i)`（番号セグメント形）と
+  `geometry_prefix_numbered(g, "chairs/chair", n)`
+  （番号付き命名形）も instances と同じ意味・同じ丸め／
+  クランプ。パス引数はリテラルでも path 値でもよい。
+- `geometry_filter_path(g, "room/armchair")` /
+  `geometry_without_path(g, "room/armchair")` /
+  `geometry_count_path(g, "room/armchair")`：セグメント境界の
+  接頭辞一致による部分選択（`room/armchair` は
+  `room/armchair/seat` に一致し `room/armchair2` には
+  一致しない。パスなし面は何にも一致しない）。一致なしは
+  空メッシュ／無除去／0。選択結果は参照される頂点だけに
+  圧縮され、材質表・パス表も残った面の分だけに作り直される
+  ので、選択の bounds は選択そのものを測る：
+  `geometry_bounds_min(geometry_filter_path(room,
+  "room/armchair"))`。
+- `geometry_pathed_face_count(g)` /
+  `geometry_unpathed_face_count(g)`：パスを持つ面数／持たない
+  面数（v0.49 の材質カバレッジと同型。和は面数、空は 0/0）。
+  全部品に名前が付いている主張は
+  `geometry_unpathed_face_count(g) == 0.0`。
+- パスはマージ・collect・全体変換・weld・skin・材質／UV
+  割り当てを通して保持される。weld は位置で頂点を統合するが
+  面のパスは各面が保持する（グループをまたぐ溶接でも識別は
+  面単位で残る）。生成操作が作るメッシュはパスなしで、
+  名前付けは常に明示の前置。
+- 干渉問い合わせ（AABBプロキシ）：
+  `geometry_penetration(a, b)` は両メッシュの**パスグループ
+  ごとの AABB**（パスなし面は全体で1グループ）の全ペアの
+  最小軸重なり深さの最大値。`geometry_instances_penetration
+  (g, parts)` はグループ AABB と instances 各要素の箱 AABB
+  の同じ量。正 = 貫入、0 = 接触、負 = 離れている（
+  `instances_penetration` と同じ符号規約）。どちらかが空なら
+  -inf。メッシュ全体の AABB ではなくグループ単位なのは、
+  椅子がテーブルの全体 AABB の中にあるだけで貫入と誤報
+  しないためで、粒度は著者の名前付けで決まる。プロキシの
+  限界：回転・凹形グループの AABB は表面が触れていなくても
+  重なりうる（偽陽性あり）。逆に表面が触れていれば AABB は
+  必ず重なる（偽陰性なし）。正確なメッシュ同士の交差判定は
+  無い。
+- 出力：パス表は `geometry_path <path>` 行として材質表の
+  後に出て、face 行にパススロットが第5要素として付く
+  （材質表が無くても材質スロット -1 が第4要素に付く）。
+  パス表が空ならどちらも出ず、既存出力はバイト同一。
+- 出口の写像：USD はパスごとに GeomSubset
+  （`familyName = "llvm_dcc_path"`、正確なパスは
+  `custom string llvm_dcc:path` 属性。材質 GeomSubset と
+  併存）。glTF はプリミティブを（材質、パスグループ）で
+  分割し `extras: {"llvm_dcc_path": "<path>"}` を付ける。
+  OBJ はパスグループを `g <path>` グループにする。
+  レンダラ／プレビューはパスを無視する（見た目は材質で
+  決まる）。
+
+実例は `examples/geometry_paths.scene`（造形家具3点を
+マージし、部分選択・bounds・干渉・カバレッジを assert）。
+
 ### geometry の UV とテクスチャベイク（v0.72）
 
 geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
@@ -1091,9 +1162,13 @@ GLB 317,356バイト。焼かない素の glTF はシーン全体で
 面ごとの材質スロットになる（完全一致する材質は重複排除、
 発光含む）。材質なしの要素はスロット -1。
 
-**形状名と由来パスは落ちる**：geometry には面ごとの名前が
-無いため、材質なし部品は形状名色を失い geometry 名色に
-落ちる。色が重要ならベイク前にカバレッジを assert する
+**識別子は面グループ由来パスとして残る**（v0.75）：各要素の
+完全名（由来パス＋形状名、例 `room/chair1/leg`。パスなし
+要素は形状名だけ）がその要素の12面のパスになるので、
+ベイク後も `geometry_filter_path` で部品を名指しできる。
+ただし材質なし部品は形状名色を失い geometry 名色に落ちる
+（名前は色キーではなく識別子として残る）。色が重要なら
+ベイク前にカバレッジを assert する
 （`instances_unmaterialed_count(parts) == 0.0`）。
 空集合は空メッシュ。逆方向（geometry → instances）は無い。
 
@@ -1110,11 +1185,13 @@ geometry "garden" whole;
 ```
 
 ベイク後の問い合わせは geometry 側（bounds / volume /
-closed / 材質カバレッジ）で統一され、出力も1つの geometry
-になる。箱同士の干渉チェック（`instances_penetration` 等）は
-ベイク前の instances 値に対して行う（メッシュ部品との干渉
-問い合わせは無い）。著者側の値は分けたままでよい：統一
-されるのは検証と出力の形だけである。実例は
+closed / 材質カバレッジ / 由来パスの部分選択）で統一され、
+出力も1つの geometry になる。干渉はベイク前の
+`instances_penetration`（箱同士）に加え、ベイク後の
+`geometry_penetration` / `geometry_instances_penetration`
+（パスグループ AABB プロキシ、v0.75）でも確認できる。
+著者側の値は分けたままでよい：統一されるのは検証と出力の
+形だけである。実例は
 `examples/garden_mesh.scene`（石灯籠の笠＝回転体・宝珠＝球・
 松の幹＝掃引・葉＝潰した球と、箱部品の砂利・垣根・灯籠本体）。
 
@@ -1703,6 +1780,21 @@ geometry_emissive(g, emissive: vec3) -> geometry
     // 既定 黒 / 1 / 0.6）
 geometry_material_face_count(g) -> f32     // 材質スロットを持つ面数（v0.49）
 geometry_unmaterialed_face_count(g) -> f32 // スロット -1 の面数
+geometry_prefix(g, path: path) -> geometry // 面グループ由来パスを前置（v0.75）
+geometry_prefix(g, path: path, index) -> geometry
+    // 番号セグメント付き（instances_prefix と同じ規約）
+geometry_prefix_numbered(g, stem: path, number) -> geometry
+    // 番号付き命名（"chairs/chair" + 2 -> "chairs/chair2/..."）
+geometry_filter_path(g, path: path) -> geometry  // パス接頭辞で面を絞る
+geometry_without_path(g, path: path) -> geometry // その補集合
+geometry_count_path(g, path: path) -> f32        // パス接頭辞の面数
+geometry_pathed_face_count(g) -> f32       // パスを持つ面数
+geometry_unpathed_face_count(g) -> f32     // パスなし面数
+geometry_penetration(a, b) -> f32
+    // パスグループAABBプロキシの最深ペア侵入量（正=貫入、
+    // 0=接触、負=離間、空は -inf。v0.75）
+geometry_instances_penetration(g, parts) -> f32
+    // グループAABB対 instances 箱AABB の同じ量
 geometry_has_uv(g) -> bool                 // UV属性を持つか（v0.72）
 geometry_uv_planar(g, scale) -> geometry   // uv=(x,z)*scale（v0.72）
 geometry_uv_cylindrical(g, v_scale) -> geometry
@@ -2624,10 +2716,14 @@ geometry_material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]
 vertex <x> <y> <z> [<u> <v>]    // 頂点数だけ続く。UV属性が
                                 // ある場合のみ u v が付く（v0.72。
                                 // glTF規約：(0,0)=左上、v下向き）
-face <a> <b> <c> [<material_slot>]
+geometry_path <path>            // パス表要素ごと、材質表の後
+                                // （v0.75。表が空なら出ない）
+face <a> <b> <c> [<material_slot> [<path_slot>]]
                                 // 面数だけ続く（0始まりインデックス）。
-                                // 材質スロット（-1=なし）はテーブルが
-                                // ある場合のみ第4要素として付く
+                                // 材質スロット（-1=なし）は材質表か
+                                // パス表がある場合に第4要素として
+                                // 付き、パススロット（-1=なし）は
+                                // パス表がある場合のみ第5要素
 splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
                                 // 共分散は対称行列の上三角、opacity/colorは線形値
 output f32 <v>  /  output i32 <v>  /  output bool <0|1>

@@ -205,9 +205,24 @@ def test_geometry_materials():
           "emissive Ke ok")
 
 
+def test_geometry_paths():
+    # v0.75: provenance path groups become OBJ g groups.
+    scene = os.path.join(ROOT, "examples", "geometry_paths.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "gp.obj")
+        r = run_tool([os.path.join(ROOT, "tools", "export_obj.py"),
+                      scene, "-o", out])
+        assert r.returncode == 0, r.stdout + r.stderr
+        with open(out) as f:
+            text = f.read()
+    for path in ("room/armchair", "room/table", "room/lamp"):
+        assert f"\ng {path}\n" in text, path
+    print("  geometry paths: OBJ g groups ok")
+
+
 def main():
     tests = [test_geometry_example, test_geometry_materials,
-             test_errors]
+             test_errors, test_geometry_paths]
     passed = failed = 0
     for test in tests:
         try:

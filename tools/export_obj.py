@@ -85,6 +85,8 @@ def build_obj(geometries, source_name=None, mtl_name=None):
         table = geo[3] if len(geo) > 3 else []
         face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
         uvs = geo[5] if len(geo) > 5 else None
+        paths = geo[6] if len(geo) > 6 else []
+        face_paths = geo[7] if len(geo) > 7 else [-1] * len(faces)
         lines.append(f"o {name if name else 'unnamed'}")
         for v in verts:
             lines.append("v " + " ".join(fmt(c) for c in v))
@@ -93,7 +95,16 @@ def build_obj(geometries, source_name=None, mtl_name=None):
                 lines.append(f"vt {fmt(u)} {fmt(1.0 - vv)}")
         for n in vertex_normals(verts, faces):
             lines.append("vn " + " ".join(fmt(c) for c in n))
-        for (a, b, c), slot in zip(faces, face_mats):
+        current_group = None  # provenance path group (v0.75)
+        for (a, b, c), slot, pslot in zip(faces, face_mats,
+                                          face_paths):
+            group = paths[pslot] if 0 <= pslot < len(paths) \
+                else None
+            if paths and group != current_group:
+                # OBJ group per provenance path; pathless faces
+                # after pathed ones return to the object group
+                lines.append(f"g {group if group else 'unnamed'}")
+                current_group = group
             want = None
             if materials and 0 <= slot < len(table):
                 want = f"mat_{material_index[table[slot]]}"

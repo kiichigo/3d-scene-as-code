@@ -222,7 +222,7 @@ def test_geometry_materials():
     leaves = {path: node for path, node in g.leaves()}
     assert len(leaves) == len(numeric)
     total_prims = 0
-    for name, verts, faces, table, face_mats, _uvs in numeric:
+    for name, verts, faces, table, face_mats, _uvs, _paths, _fp in numeric:
         node = leaves[name]
         mesh = g.json["meshes"][node["mesh"]]
         positions = g.accessor(
@@ -518,11 +518,35 @@ def test_emissive():
           "extension, absent when nothing emits")
 
 
+def test_geometry_paths():
+    # v0.75: primitives split by (material, path group) and
+    # carry extras llvm_dcc_path; pathless scene has none.
+    scene = os.path.join(ROOT, "examples", "geometry_paths.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "gp.glb")
+        export(scene, out)
+        g = Gltf(out)
+    paths = [p["extras"]["llvm_dcc_path"]
+             for m in g.json["meshes"] for p in m["primitives"]
+             if "extras" in p]
+    assert sorted(set(paths)) == ["room/armchair", "room/lamp",
+                                  "room/table"], paths
+    scene = os.path.join(ROOT, "examples", "geometry.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "g.glb")
+        export(scene, out)
+        g = Gltf(out)
+    assert all("extras" not in p
+               for m in g.json["meshes"] for p in m["primitives"])
+    print("  geometry paths: primitive extras llvm_dcc_path ok")
+
+
 def main():
     tests = [test_instances_and_materials,
              test_geometry_materials, test_animation,
              test_morph_targets, test_errors,
-             test_collision_extras, test_emissive]
+             test_collision_extras, test_emissive,
+             test_geometry_paths]
     passed = failed = 0
     for test in tests:
         try:

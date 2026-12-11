@@ -51,6 +51,14 @@ and a direct binding on the Mesh, no subsets. Faces without a
 material keep the geometry-name displayColor. Materials must be
 identical across frames, like instance materials.
 
+Geometry provenance paths (v0.75): each distinct face-group path
+becomes a GeomSubset with familyName "llvm_dcc_path", a sanitized
+prim name (path_<segments joined by _>, suffixed on collision),
+and the exact path in a custom string attribute llvm_dcc:path --
+so the authored part identity survives the bake in a form USD
+tools can select by, alongside (not instead of) the material
+subsets. Pathless meshes emit no path subsets, as before.
+
 Per-instance full matrices are used instead of UsdGeomPointInstancer
 because our mat4 may contain shear or rotation * non-uniform scale,
 which does not decompose losslessly into position/orientation/scale.
@@ -246,8 +254,10 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
                collision_exclude=(), collision_approx="none"):
     """frames: list of {"instances": [(shape_name|None, m16,
     material|None)], "geometries": [(name|None, verts, faces,
-    materials, face_materials)]}. Instance tuples may also be
-    2-tuples and geometry tuples 3-tuples (no material).
+    materials, face_materials, uvs, paths, face_paths)]}.
+    Instance tuples may also be 2-tuples and geometry tuples
+    3-tuples (no material); trailing geometry elements default
+    to no UVs / no paths.
     dt is required iff len(frames) > 1. Returns USDA text.
     collision=True authors UsdPhysics collision on instance
     Cubes / geometry Meshes (v0.53, see module docstring);
@@ -280,7 +290,9 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
             return (geo[0], len(geo[1]), geo[2],
                     geo[3] if len(geo) > 3 else [],
                     geo[4] if len(geo) > 4 else [],
-                    geo[5] if len(geo) > 5 else None)
+                    geo[5] if len(geo) > 5 else None,
+                    geo[6] if len(geo) > 6 else [],
+                    geo[7] if len(geo) > 7 else [])
         first_g = [geo_key(g) for g in frames[0]["geometries"]]
         for i, frame in enumerate(frames[1:], 1):
             got = [geo_key(g) for g in frame["geometries"]]
@@ -597,6 +609,35 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
                     "            rel material:binding = "
                     f"</World/Materials/mat_{material_index[mat]}>")
                 lines.append("        }")
+        # provenance-path subsets (v0.75), after material subsets
+        paths = geo[6] if len(geo) > 6 else []
+        face_paths = geo[7] if len(geo) > 7 else []
+        if paths:
+            used_subset_names = set()
+            for pslot, path in enumerate(paths):
+                idx = ", ".join(str(i) for i, s in
+                                enumerate(face_paths) if s == pslot)
+                if not idx:
+                    continue
+                base = "path_" + "_".join(
+                    sanitize_prim_name(seg) for seg in path.split("/"))
+                sname, n = base, 2
+                while sname in used_subset_names:
+                    sname = f"{base}_{n}"
+                    n += 1
+                used_subset_names.add(sname)
+                lines.append(f'        def GeomSubset "{sname}"')
+                lines.append("        {")
+                lines.append(
+                    '            uniform token elementType = "face"')
+                lines.append(
+                    '            uniform token familyName = '
+                    '"llvm_dcc_path"')
+                lines.append(f"            int[] indices = [{idx}]")
+                lines.append(
+                    f'            custom string llvm_dcc:path = '
+                    f'"{path}"')
+                lines.append("        }")
         lines.append("    }")
     lines.append("}")
     lines.append("")
@@ -641,11 +682,13 @@ def run_scene(scene, frames, dt, t0):
             geo = None
         elif parts[0] == "geometry" and current is not None:
             name = None if parts[1] == "(none)" else parts[1]
-            geo = (name, [], [], [], [], [])
+            geo = (name, [], [], [], [], [], [], [])
             current["geometries"].append(geo)
         elif parts[0] == "geometry_material" and geo is not None:
             geo[3].append(tuple(float(x) for x in parts[1:9])
                              + (0.0,) * (9 - len(parts)))
+        elif parts[0] == "geometry_path" and geo is not None:
+            geo[6].append(parts[1])
         elif parts[0] == "vertex" and geo is not None:
             if len(parts) >= 6:
                 geo[5].append((float(parts[4]),
@@ -654,6 +697,7 @@ def run_scene(scene, frames, dt, t0):
         elif parts[0] == "face" and geo is not None:
             geo[2].append(tuple(int(x) for x in parts[1:4]))
             geo[4].append(int(parts[4]) if len(parts) > 4 else -1)
+            geo[7].append(int(parts[5]) if len(parts) > 5 else -1)
         elif parts[0] == "material" and current is not None \
                 and current["instances"]:
             name, m, _ = current["instances"][-1]

@@ -1,7 +1,8 @@
 // instances_to_geometry (v0.59): bake a part set into a mesh.
 // Each element's unit box becomes 8 vertices / 12 faces under its
 // transform; explicit materials become per-face slots (deduped),
-// unmaterialed elements slot -1; shape names / paths are dropped.
+// unmaterialed elements slot -1; identity survives as face-group
+// provenance paths (v0.75: full element name per element).
 // Box parts then merge with mesh parts into one geometry that a
 // single set of queries covers.
 scene {

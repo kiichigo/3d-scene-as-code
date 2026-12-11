@@ -31,7 +31,11 @@ Mapping:
     node named "unnamed" at the root.
   geometry value -> one node + mesh; primitives are split by
     per-face material slot (material-free faces use the
-    geometry-name color). UVs (v0.72), when present, become
+    geometry-name color) and, when the mesh carries provenance
+    paths (v0.75), by path group as well, each such primitive
+    carrying extras {"llvm_dcc_path": "room/armchair/seat"} so
+    part identity survives the bake. Pathless meshes group by
+    material exactly as before. UVs (v0.72), when present, become
     TEXCOORD_0 verbatim (the geometry value already follows
     the glTF top-left convention). Vertex-averaged smooth
     normals are
@@ -243,7 +247,9 @@ def _check_frames(frames):
             return (geo[0], len(geo[1]), geo[2],
                     geo[3] if len(geo) > 3 else [],
                     geo[4] if len(geo) > 4 else [],
-                    geo[5] if len(geo) > 5 else None)
+                    geo[5] if len(geo) > 5 else None,
+                    geo[6] if len(geo) > 6 else [],
+                    geo[7] if len(geo) > 7 else [])
         if [geo_key(g) for g in frame["geometries"]] != \
                 [geo_key(g) for g in first["geometries"]]:
             raise ValueError(
@@ -436,6 +442,8 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
         table = geo[3] if len(geo) > 3 else []
         face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
         uvs = geo[5] if len(geo) > 5 else None
+        paths = geo[6] if len(geo) > 6 else []
+        face_paths = geo[7] if len(geo) > 7 else [-1] * len(faces)
         normals = vertex_normals(verts, faces)
         pos_acc = buf.add_vecs(verts, "VEC3", target=ARRAY_BUFFER,
                                min_max=True)
@@ -443,14 +451,17 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
                                target=ARRAY_BUFFER)
         uv_acc = buf.add_vecs(uvs, "VEC2", target=ARRAY_BUFFER) \
             if uvs else None
-        # group face indices by material slot, first-appearance
+        # group face indices by (material slot, path slot),
+        # first-appearance; pathless meshes keep the old
+        # material-only grouping (path slot uniformly -1)
         groups = []
         group_pos = {}
-        for face, slot in zip(faces, face_mats):
-            if slot not in group_pos:
-                group_pos[slot] = len(groups)
-                groups.append((slot, []))
-            groups[group_pos[slot]][1].extend(face)
+        for face, slot, pslot in zip(faces, face_mats, face_paths):
+            key = (slot, pslot if paths else -1)
+            if key not in group_pos:
+                group_pos[key] = len(groups)
+                groups.append((key, []))
+            groups[group_pos[key]][1].extend(face)
         # morph targets when vertices move across frames
         targets = None
         if animated and any(
@@ -470,7 +481,7 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
                         "VEC3"),
                 })
         primitives = []
-        for slot, indices in groups:
+        for (slot, pslot), indices in groups:
             mat = table[slot] if 0 <= slot < len(table) else None
             attrs = {"POSITION": pos_acc, "NORMAL": nor_acc}
             if uv_acc is not None:
@@ -481,6 +492,8 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
                         component_type=UNSIGNED_INT,
                         target=ELEMENT_ARRAY_BUFFER),
                     "material": material_for(mat, name, True)}
+            if 0 <= pslot < len(paths):
+                prim["extras"] = {"llvm_dcc_path": paths[pslot]}
             if targets is not None:
                 prim["targets"] = targets
             primitives.append(prim)
@@ -586,11 +599,13 @@ def run_scene(scene, frames, dt, t0):
             geo = None
         elif parts[0] == "geometry" and current is not None:
             name = None if parts[1] == "(none)" else parts[1]
-            geo = (name, [], [], [], [], [])
+            geo = (name, [], [], [], [], [], [], [])
             current["geometries"].append(geo)
         elif parts[0] == "geometry_material" and geo is not None:
             geo[3].append(tuple(float(x) for x in parts[1:9])
                              + (0.0,) * (9 - len(parts)))
+        elif parts[0] == "geometry_path" and geo is not None:
+            geo[6].append(parts[1])
         elif parts[0] == "vertex" and geo is not None:
             geo[1].append(tuple(float(x) for x in parts[1:4]))
             if len(parts) >= 6:
@@ -599,6 +614,7 @@ def run_scene(scene, frames, dt, t0):
         elif parts[0] == "face" and geo is not None:
             geo[2].append(tuple(int(x) for x in parts[1:4]))
             geo[4].append(int(parts[4]) if len(parts) > 4 else -1)
+            geo[7].append(int(parts[5]) if len(parts) > 5 else -1)
         elif parts[0] == "material" and current is not None \
                 and current["instances"]:
             name, m, _ = current["instances"][-1]

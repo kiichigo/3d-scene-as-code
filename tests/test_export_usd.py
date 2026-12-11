@@ -600,6 +600,27 @@ def test_collision():
           "kind/prefix excludes, opt-in default ok")
 
 
+def test_geometry_paths():
+    # v0.75: face-group provenance paths become GeomSubsets with
+    # familyName llvm_dcc_path + exact path in llvm_dcc:path,
+    # alongside material subsets; pathless mesh emits none.
+    frames = [{"instances": [], "geometries": [
+        ("room", [(0,0,0),(1,0,0),(0,1,0),(2,0,0),(3,0,0),(2,1,0)],
+         [(0,1,2),(3,4,5)],
+         [(0.8,0.2,0.1,1.0,0.3,0,0,0)], [0,-1], None,
+         ["room/armchair/seat","room/table"], [0,1]),
+        ("plain", [(0,0,0),(1,0,0),(0,1,0)], [(0,1,2)],
+         [], [-1], None, [], [-1]),
+    ]}]
+    text = export_usd.build_usda(frames)
+    assert text.count('familyName = "llvm_dcc_path"') == 2, text
+    assert 'custom string llvm_dcc:path = "room/armchair/seat"' in text
+    assert 'custom string llvm_dcc:path = "room/table"' in text
+    assert 'def GeomSubset "path_room_armchair_seat"' in text
+    assert 'def GeomSubset "path_room_table"' in text
+    print("  geometry paths: GeomSubset family + llvm_dcc:path ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
              test_materials, test_geometry_materials,
@@ -607,7 +628,7 @@ def main():
              test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,
              test_weird_shape_names, test_empty_scene, test_errors,
-             test_collision]
+             test_collision, test_geometry_paths]
     passed = failed = 0
     for test in tests:
         try:

@@ -1,0 +1,7 @@
+// geometry_prefix on an instances value is a type error:
+// use instances_prefix there.
+scene {
+  let parts = instances_one("leg", mat4_identity());
+  let bad = geometry_prefix(parts, "room/chair1");
+  output instances_count(parts);
+}

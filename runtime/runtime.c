@@ -2432,13 +2432,19 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
  *   geometry_material <r g b> <opacity> <roughness>
  *                               (one per material-table entry,
  *                                v0.38; omitted when empty)
+ *   geometry_path <path>        (one per provenance-path table
+ *                                entry, v0.75; omitted when empty)
  *   vertex <x> <y> <z> [<u> <v>]  (one per vertex; the UV pair
  *                                appears only when the value
  *                                carries UVs, v0.72)
- *   face <a> <b> <c> [<material index or -1>]
+ *   face <a> <b> <c> [<material index or -1>
+ *                     [<path index or -1>]]
  *                               (one per face, 0-based indices;
- *                                the material index appears only
- *                                when the table is non-empty)
+ *                                the material index appears when
+ *                                either table is non-empty, the
+ *                                path index only when the path
+ *                                table is -- so pathless output is
+ *                                byte-identical to before v0.75)
  */
 
 typedef struct {
@@ -2492,6 +2498,17 @@ typedef struct {
     int mcap;
     RtMaterial *materials;
     int *face_mat; /* fcount entries */
+    /* provenance-path table + per-face group slot (v0.75),
+     * isomorphic to the material table: faces sharing a path
+     * are one named part/group (e.g. "room/armchair/seat").
+     * Slot -1 = no path. Author-assigned with geometry_prefix
+     * (the caller that places a piece names it, as with
+     * instances_prefix); merge/collect/transform/weld/skin and
+     * the material/UV setters preserve it. */
+    int pcount;
+    int pcap;
+    const char **paths;
+    int *face_path; /* fcount entries */
 } RtGeometry;
 
 static RtGeometry *geometry_alloc_uv(int vcount, int fcount,
@@ -2518,6 +2535,13 @@ static RtGeometry *geometry_alloc_uv(int vcount, int fcount,
                          : NULL;
     for (int i = 0; i < fcount; i++)
         g->face_mat[i] = -1;
+    g->pcount = 0;
+    g->pcap = 0;
+    g->paths = NULL;
+    g->face_path = fcount ? arena_alloc(sizeof(int) * (size_t)fcount)
+                          : NULL;
+    for (int i = 0; i < fcount; i++)
+        g->face_path[i] = -1;
     return g;
 }
 
@@ -2571,8 +2595,56 @@ static int *geometry_copy_materials(RtGeometry *dst,
     return remap;
 }
 
-/* Copy verts/faces/materials of a into a fresh geometry (the
- * shared start of transform / skin / material assignment). */
+/* Index of path in g's table, appending it if new (exact-string
+ * dedupe, as for materials). The string itself is arena-owned
+ * by the caller (interned literal or path_join result). */
+static int geometry_add_path(RtGeometry *g, const char *path) {
+    for (int i = 0; i < g->pcount; i++)
+        if (strcmp(g->paths[i], path) == 0)
+            return i;
+    if (g->pcount == g->pcap) {
+        g->pcap = g->pcap ? g->pcap * 2 : 4;
+        g->paths = arena_grow(g->paths,
+                              sizeof(const char *) * (size_t)g->pcount,
+                              sizeof(const char *) * (size_t)g->pcap);
+    }
+    g->paths[g->pcount] = path;
+    return g->pcount++;
+}
+
+/* Copy src's path table into dst (dst may already hold paths;
+ * dedupe merges) and return a remap array, or NULL when src has
+ * no paths. Caller frees. */
+static int *geometry_copy_paths(RtGeometry *dst, RtGeometry *src) {
+    if (!src->pcount)
+        return NULL;
+    int *remap = malloc(sizeof(int) * (size_t)src->pcount);
+    for (int i = 0; i < src->pcount; i++)
+        remap[i] = geometry_add_path(dst, src->paths[i]);
+    return remap;
+}
+
+/* Copy per-face material + path slots from src into dst at face
+ * offset dst_off, remapping both tables. dst's tables may
+ * already hold entries (merge / collect append). */
+static void geometry_copy_face_slots(RtGeometry *dst, int dst_off,
+                                     RtGeometry *src) {
+    int *mremap = geometry_copy_materials(dst, src);
+    int *premap = geometry_copy_paths(dst, src);
+    for (int i = 0; i < src->fcount; i++) {
+        dst->face_mat[dst_off + i] =
+            (mremap && src->face_mat[i] >= 0)
+                ? mremap[src->face_mat[i]] : -1;
+        dst->face_path[dst_off + i] =
+            (premap && src->face_path[i] >= 0)
+                ? premap[src->face_path[i]] : -1;
+    }
+    free(mremap);
+    free(premap);
+}
+
+/* Copy verts/faces/materials/paths of a into a fresh geometry
+ * (the shared start of transform / skin / material assignment). */
 static RtGeometry *geometry_clone(RtGeometry *a) {
     RtGeometry *g = geometry_alloc_uv(a->vcount, a->fcount,
                                       a->has_uv);
@@ -2581,13 +2653,7 @@ static RtGeometry *geometry_clone(RtGeometry *a) {
         memcpy(g->verts, a->verts, sizeof(float) * 3 * (size_t)a->vcount);
     if (a->fcount)
         memcpy(g->faces, a->faces, sizeof(int) * 3 * (size_t)a->fcount);
-    int *remap = geometry_copy_materials(g, a);
-    if (remap) {
-        for (int i = 0; i < a->fcount; i++)
-            g->face_mat[i] =
-                a->face_mat[i] < 0 ? -1 : remap[a->face_mat[i]];
-        free(remap);
-    }
+    geometry_copy_face_slots(g, 0, a);
     return g;
 }
 
@@ -2662,20 +2728,10 @@ RtGeometry *rt_geometry_merge(RtGeometry *a, RtGeometry *b) {
         memcpy(g->faces, a->faces, sizeof(int) * 3 * (size_t)a->fcount);
     for (int i = 0; i < 3 * b->fcount; i++)
         g->faces[3 * a->fcount + i] = b->faces[i] + a->vcount;
-    /* Materials: both tables survive (deduplicated); face slots
-     * remap. Neither side wins, nothing is dropped. */
-    int *ra = geometry_copy_materials(g, a);
-    int *rb = geometry_copy_materials(g, b);
-    if (ra)
-        for (int i = 0; i < a->fcount; i++)
-            g->face_mat[i] =
-                a->face_mat[i] < 0 ? -1 : ra[a->face_mat[i]];
-    if (rb)
-        for (int i = 0; i < b->fcount; i++)
-            g->face_mat[a->fcount + i] =
-                b->face_mat[i] < 0 ? -1 : rb[b->face_mat[i]];
-    free(ra);
-    free(rb);
+    /* Materials and paths: both tables survive (deduplicated);
+     * face slots remap. Neither side wins, nothing is dropped. */
+    geometry_copy_face_slots(g, 0, a);
+    geometry_copy_face_slots(g, a->fcount, b);
     return g;
 }
 
@@ -2812,10 +2868,13 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
                                 sizeof(int) * 3 *
                                     (size_t)acc->fcount,
                                 sizeof(int) * 3 * (size_t)cap);
-        /* face_mat capacity tracks fcap */
+        /* face_mat / face_path capacity tracks fcap */
         acc->face_mat = arena_grow(acc->face_mat,
                                    sizeof(int) * (size_t)acc->fcount,
                                    sizeof(int) * (size_t)cap);
+        acc->face_path = arena_grow(acc->face_path,
+                                    sizeof(int) * (size_t)acc->fcount,
+                                    sizeof(int) * (size_t)cap);
         acc->fcap = cap;
     }
     if (b->vcount)
@@ -2823,13 +2882,8 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
                sizeof(float) * 3 * (size_t)b->vcount);
     for (int i = 0; i < 3 * b->fcount; i++)
         acc->faces[3 * acc->fcount + i] = b->faces[i] + acc->vcount;
-    if (fneed > 0) {
-        int *rb = geometry_copy_materials(acc, b);
-        for (int i = 0; i < b->fcount; i++)
-            acc->face_mat[acc->fcount + i] =
-                (rb && b->face_mat[i] >= 0) ? rb[b->face_mat[i]] : -1;
-        free(rb);
-    }
+    if (fneed > 0)
+        geometry_copy_face_slots(acc, acc->fcount, b);
     acc->vcount = vneed;
     acc->fcount = fneed;
     return acc;
@@ -2862,13 +2916,7 @@ RtGeometry *rt_geometry_transform(const float *m, RtGeometry *a) {
         g->faces[3 * i + 1] = det < 0 ? z : y;
         g->faces[3 * i + 2] = det < 0 ? y : z;
     }
-    int *remap = geometry_copy_materials(g, a);
-    if (remap) {
-        for (int i = 0; i < a->fcount; i++)
-            g->face_mat[i] =
-                a->face_mat[i] < 0 ? -1 : remap[a->face_mat[i]];
-        free(remap);
-    }
+    geometry_copy_face_slots(g, 0, a);
     return g;
 }
 
@@ -2890,6 +2938,164 @@ float rt_geometry_unmaterialed_face_count(RtGeometry *a) {
     int n = 0;
     for (int i = 0; i < a->fcount; i++)
         if (a->face_mat[i] < 0) n++;
+    return (float)n;
+}
+
+/* ---- provenance paths on geometry (v0.75) ----
+ *
+ * Face groups carry the same author-assigned provenance paths
+ * instances elements do (v0.20), so a merged furniture mesh can
+ * be selected, bounded, coverage-checked and interference-
+ * checked per named part instead of only as a whole. The
+ * assignment form mirrors instances_prefix: the compound that
+ * builds a piece does not name itself; the caller that places
+ * it prefixes the identity ("room/armchair"), and inner groups
+ * the piece already carries ride along below it
+ * ("room/armchair/seat"). Selection matches a segment-boundary
+ * prefix of the face's path ("room/armchair" matches
+ * "room/armchair/seat" and itself, not "room/armchair2/seat");
+ * pathless faces match nothing. A query matching nothing yields
+ * the empty geometry / removes nothing / counts zero, as on the
+ * instances side. */
+
+RtGeometry *rt_geometry_prefix(RtGeometry *a, const char *prefix) {
+    RtGeometry *out = geometry_clone(a);
+    out->pcount = 0; /* rebuild the table under the prefix */
+    for (int i = 0; i < a->fcount; i++) {
+        const char *old = a->face_path[i] >= 0
+                              ? a->paths[a->face_path[i]] : NULL;
+        out->face_path[i] =
+            geometry_add_path(out, path_join(prefix, old));
+    }
+    return out;
+}
+
+static RtGeometry *geometry_prefix_number(RtGeometry *a,
+                                          const char *name,
+                                          const char *sep,
+                                          float index) {
+    int v = clamp_path_number(index);
+    size_t n = strlen(name) + strlen(sep) + 16;
+    char *segment = arena_alloc(n);
+    snprintf(segment, n, "%s%s%d", name, sep, v);
+    return rt_geometry_prefix(a, segment);
+}
+
+RtGeometry *rt_geometry_prefix_index(RtGeometry *a,
+                                     const char *name, float index) {
+    return geometry_prefix_number(a, name, "/", index);
+}
+
+RtGeometry *rt_geometry_prefix_numbered(RtGeometry *a,
+                                        const char *stem,
+                                        float number) {
+    return geometry_prefix_number(a, stem, "", number);
+}
+
+static int geometry_path_matches(const char *path,
+                                 const char *query) {
+    if (!path)
+        return 0;
+    size_t qlen = strlen(query);
+    return strncmp(path, query, qlen) == 0 &&
+           (path[qlen] == '\0' || path[qlen] == '/');
+}
+
+static int geometry_face_matches(RtGeometry *a, int face,
+                                 const char *query) {
+    return geometry_path_matches(
+        a->face_path[face] >= 0 ? a->paths[a->face_path[face]]
+                                : NULL,
+        query);
+}
+
+/* Keep the faces matching query (or, inverted, the rest),
+ * compacting vertices to those still referenced -- so bounds
+ * of a selection measure the selection, not the source mesh.
+ * UVs ride along; material/path tables are rebuilt from the
+ * kept faces only (first-appearance order), so no table entry
+ * outlives its last face. */
+static RtGeometry *geometry_filter_path_impl(RtGeometry *a,
+                                             const char *query,
+                                             int invert) {
+    int nkept = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (geometry_face_matches(a, i, query) != invert)
+            nkept++;
+    int *vremap = malloc(sizeof(int) *
+                         (size_t)(a->vcount ? a->vcount : 1));
+    for (int i = 0; i < a->vcount; i++)
+        vremap[i] = -1;
+    int nv = 0;
+    for (int i = 0; i < a->fcount; i++) {
+        if (geometry_face_matches(a, i, query) == invert)
+            continue;
+        for (int k = 0; k < 3; k++) {
+            int v = a->faces[3 * i + k];
+            if (vremap[v] < 0)
+                vremap[v] = nv++;
+        }
+    }
+    RtGeometry *g = geometry_alloc_uv(nv, nkept, a->has_uv);
+    for (int i = 0; i < a->vcount; i++) {
+        if (vremap[i] < 0)
+            continue;
+        memcpy(&g->verts[3 * vremap[i]], &a->verts[3 * i],
+               sizeof(float) * 3);
+        if (a->has_uv)
+            memcpy(&g->uvs[2 * vremap[i]], &a->uvs[2 * i],
+                   sizeof(float) * 2);
+    }
+    int j = 0;
+    for (int i = 0; i < a->fcount; i++) {
+        if (geometry_face_matches(a, i, query) == invert)
+            continue;
+        for (int k = 0; k < 3; k++)
+            g->faces[3 * j + k] = vremap[a->faces[3 * i + k]];
+        if (a->face_mat[i] >= 0)
+            g->face_mat[j] = geometry_add_material(
+                g, a->materials[a->face_mat[i]]);
+        if (a->face_path[i] >= 0)
+            g->face_path[j] = geometry_add_path(
+                g, a->paths[a->face_path[i]]);
+        j++;
+    }
+    free(vremap);
+    return g;
+}
+
+RtGeometry *rt_geometry_filter_path(RtGeometry *a,
+                                    const char *path) {
+    return geometry_filter_path_impl(a, path, 0);
+}
+
+RtGeometry *rt_geometry_without_path(RtGeometry *a,
+                                     const char *path) {
+    return geometry_filter_path_impl(a, path, 1);
+}
+
+float rt_geometry_count_path(RtGeometry *a, const char *path) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (geometry_face_matches(a, i, path))
+            n++;
+    return (float)n;
+}
+
+/* Path coverage queries, mirroring the material pair: faces in
+ * a named group vs pathless. Their sum is geometry_face_count;
+ * the empty mesh is 0 / 0. */
+float rt_geometry_pathed_face_count(RtGeometry *a) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_path[i] >= 0) n++;
+    return (float)n;
+}
+
+float rt_geometry_unpathed_face_count(RtGeometry *a) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_path[i] < 0) n++;
     return (float)n;
 }
 
@@ -2924,13 +3130,7 @@ static RtGeometry *geometry_uv_clone(RtGeometry *a) {
     if (a->fcount)
         memcpy(g->faces, a->faces,
                sizeof(int) * 3 * (size_t)a->fcount);
-    int *remap = geometry_copy_materials(g, a);
-    if (remap) {
-        for (int i = 0; i < a->fcount; i++)
-            g->face_mat[i] =
-                a->face_mat[i] < 0 ? -1 : remap[a->face_mat[i]];
-        free(remap);
-    }
+    geometry_copy_face_slots(g, 0, a);
     return g;
 }
 
@@ -2983,6 +3183,112 @@ void rt_geometry_bounds(RtGeometry *a, float *mn, float *mx) {
             if (v < mn[axis]) mn[axis] = v;
             if (v > mx[axis]) mx[axis] = v;
         }
+}
+
+/* ---- geometry interference queries (v0.75) ----
+ *
+ * AABB-proxy penetration, the mesh counterpart of
+ * rt_instances_overlap: faces are grouped by provenance path
+ * (pathless faces form one group), each group gets the AABB of
+ * its face vertices, and the reported value is the deepest
+ * group pair's minimum-axis overlap depth (> 0 interfering,
+ * 0 touching, < 0 separated; empty side = -inf, as for
+ * instances). Grouping by path is what makes the proxy useful
+ * on merged furniture: a whole-mesh AABB would report the
+ * chair inside the table's bounding box even when no part
+ * touches. It stays a proxy -- AABBs of rotated / concave
+ * groups can overlap without the surfaces touching (false
+ * positives), but touching surfaces always overlap in AABB
+ * (no false negatives). Exact mesh-mesh intersection is out of
+ * scope; name the parts with geometry_prefix and the proxy
+ * granularity follows the naming. */
+typedef struct {
+    float mn[3], mx[3];
+} RtAabb;
+
+static RtAabb *geometry_group_bounds(RtGeometry *a, int *out_n) {
+    /* one group per distinct path slot, plus slot -1; indexed
+     * by slot + 1, compacted to the groups that have faces */
+    int slots = a->pcount + 1;
+    RtAabb *all = malloc(sizeof(RtAabb) * (size_t)slots);
+    int *seen = calloc((size_t)slots, sizeof(int));
+    for (int i = 0; i < slots; i++)
+        bounds_init(all[i].mn, all[i].mx);
+    for (int i = 0; i < a->fcount; i++) {
+        int gi = a->face_path[i] + 1;
+        seen[gi] = 1;
+        for (int k = 0; k < 3; k++) {
+            const float *v = &a->verts[3 * a->faces[3 * i + k]];
+            for (int axis = 0; axis < 3; axis++) {
+                if (v[axis] < all[gi].mn[axis])
+                    all[gi].mn[axis] = v[axis];
+                if (v[axis] > all[gi].mx[axis])
+                    all[gi].mx[axis] = v[axis];
+            }
+        }
+    }
+    int n = 0;
+    for (int i = 0; i < slots; i++)
+        if (seen[i])
+            all[n++] = all[i];
+    free(seen);
+    *out_n = n;
+    return all;
+}
+
+static float aabb_penetration(const RtAabb *a, const RtAabb *b) {
+    float pen = INFINITY;
+    for (int axis = 0; axis < 3; axis++) {
+        float hi = a->mx[axis] < b->mx[axis] ? a->mx[axis]
+                                             : b->mx[axis];
+        float lo = a->mn[axis] > b->mn[axis] ? a->mn[axis]
+                                             : b->mn[axis];
+        float depth = hi - lo;
+        if (depth < pen)
+            pen = depth;
+    }
+    return pen;
+}
+
+float rt_geometry_penetration(RtGeometry *a, RtGeometry *b) {
+    if (a->fcount == 0 || b->fcount == 0)
+        return -INFINITY;
+    int na, nb;
+    RtAabb *ga = geometry_group_bounds(a, &na);
+    RtAabb *gb = geometry_group_bounds(b, &nb);
+    float best = -INFINITY;
+    for (int i = 0; i < na; i++)
+        for (int j = 0; j < nb; j++) {
+            float pen = aabb_penetration(&ga[i], &gb[j]);
+            if (pen > best)
+                best = pen;
+        }
+    free(ga);
+    free(gb);
+    return best;
+}
+
+/* Mesh groups against instance parts: each part's AABB is its
+ * transformed unit box, as in rt_instances_overlap. */
+float rt_geometry_instances_penetration(RtGeometry *g,
+                                        RtInstances *parts) {
+    if (g->fcount == 0 || parts->count == 0)
+        return -INFINITY;
+    int ng;
+    RtAabb *groups = geometry_group_bounds(g, &ng);
+    float best = -INFINITY;
+    for (int i = 0; i < parts->count; i++) {
+        RtAabb part;
+        bounds_init(part.mn, part.mx);
+        bounds_grow(parts->items[i].m, part.mn, part.mx);
+        for (int j = 0; j < ng; j++) {
+            float pen = aabb_penetration(&groups[j], &part);
+            if (pen > best)
+                best = pen;
+        }
+    }
+    free(groups);
+    return best;
 }
 
 /* Signed volume by the divergence theorem: sum over faces of
@@ -3111,16 +3417,22 @@ RtGeometry *rt_geometry_weld(RtGeometry *a, float eps) {
         }
     }
     free(kept_src);
-    /* Face materials ride along; degenerate faces drop theirs.
-     * Welding is positional, so no material arbitration arises
-     * (unlike vertex colors, which weld would have to merge). */
-    int *mremap = geometry_copy_materials(g, a);
-    if (mremap) {
+    /* Face materials and paths ride along; degenerate faces
+     * drop theirs. Welding is positional, so no arbitration
+     * arises (unlike vertex colors, which weld would merge). */
+    {
+        int *mremap = geometry_copy_materials(g, a);
+        int *premap = geometry_copy_paths(g, a);
         for (int i = 0; i < nkept; i++) {
             int old = a->face_mat[kept[i]];
-            g->face_mat[i] = old < 0 ? -1 : mremap[old];
+            g->face_mat[i] =
+                (mremap && old >= 0) ? mremap[old] : -1;
+            int pold = a->face_path[kept[i]];
+            g->face_path[i] =
+                (premap && pold >= 0) ? premap[pold] : -1;
         }
         free(mremap);
+        free(premap);
     }
     free(kept);
     return g;
@@ -3179,13 +3491,7 @@ RtGeometry *rt_geometry_skin(RtGeometry *g, RtArray *weights,
     if (g->fcount)
         memcpy(out->faces, g->faces,
                sizeof(int) * 3 * (size_t)g->fcount);
-    int *mremap = geometry_copy_materials(out, g);
-    if (mremap) {
-        for (int i = 0; i < g->fcount; i++)
-            out->face_mat[i] =
-                g->face_mat[i] < 0 ? -1 : mremap[g->face_mat[i]];
-        free(mremap);
-    }
+    geometry_copy_face_slots(out, 0, g);
     for (int i = 0; i < g->vcount; i++) {
         const float *p = &g->verts[3 * i];
         double acc[3] = {0.0, 0.0, 0.0};
@@ -3447,11 +3753,14 @@ RtGeometry *rt_geometry_rounded_box(float sx, float sy, float sz,
  * volume is the sum of |det| over elements. Explicit element
  * materials become per-face slots over the deduplicated material
  * table (emissive included); unmaterialed elements get slot -1.
- * Shape names and provenance paths are dropped: geometry has no
- * per-face name, so an unmaterialed part loses its shape-name
- * palette colour and falls back to the geometry name colour in
- * the views. Assert material coverage before converting when
- * that matters (instances_unmaterialed_count). This is the
+ * Identity survives as face-group provenance (v0.75): each
+ * element's full name (path + shape kind, or the shape kind
+ * alone) becomes the path of its 12 faces, so the baked mesh
+ * stays selectable / interference-checkable per part. An
+ * unmaterialed part still loses its shape-name palette colour
+ * in the views (the name is now a group path, not a colour
+ * key); assert material coverage before converting when that
+ * matters (instances_unmaterialed_count). This is the
  * one-way bridge that lets box parts merge with mesh parts
  * (sphere / lathe / ...) into a single geometry value that one
  * set of queries (bounds / volume / closed / material coverage)
@@ -3483,6 +3792,9 @@ RtGeometry *rt_instances_to_geometry(RtInstances *a) {
             m[4] * (m[1] * m[10] - m[9] * m[2]) +
             m[8] * (m[1] * m[6] - m[5] * m[2]);
         int slot = -1;
+        int pslot = geometry_add_path(
+            g, it->path ? path_join(it->path, it->shape)
+                        : it->shape);
         if (it->has_material)
             slot = geometry_add_material(
                 g, material_make(it->color[0], it->color[1],
@@ -3504,6 +3816,7 @@ RtGeometry *rt_instances_to_geometry(RtInstances *a) {
                 out_faces[3 * f + 1] = det < 0 ? tri[t][2] : tri[t][1];
                 out_faces[3 * f + 2] = det < 0 ? tri[t][1] : tri[t][2];
                 g->face_mat[12 * e + f] = slot;
+                g->face_path[12 * e + f] = pslot;
             }
         }
     }
@@ -4000,6 +4313,8 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
         print_material_line("geometry_material", m->color,
                             m->opacity, m->roughness, m->emissive);
     }
+    for (int i = 0; i < a->pcount; i++)
+        printf("geometry_path %s\n", a->paths[i]);
     for (int i = 0; i < a->vcount; i++)
         if (a->has_uv)
             printf("vertex %.9g %.9g %.9g %.9g %.9g\n",
@@ -4014,7 +4329,11 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
                    (double)a->verts[3 * i + 1],
                    (double)a->verts[3 * i + 2]);
     for (int i = 0; i < a->fcount; i++) {
-        if (a->mcount)
+        if (a->pcount)
+            printf("face %d %d %d %d %d\n", a->faces[3 * i],
+                   a->faces[3 * i + 1], a->faces[3 * i + 2],
+                   a->face_mat[i], a->face_path[i]);
+        else if (a->mcount)
             printf("face %d %d %d %d\n", a->faces[3 * i],
                    a->faces[3 * i + 1], a->faces[3 * i + 2],
                    a->face_mat[i]);

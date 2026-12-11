@@ -1,0 +1,85 @@
+// Geometry provenance paths (v0.75): face groups carry
+// author-assigned paths (material-table-isomorphic), selected
+// by segment-boundary prefix like instances paths.
+scene {
+  // seat + back named as inner groups, then the caller prefixes
+  // the whole chair; table beside it; one pathless box.
+  let seat = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, 0.45, 0.0))
+        * geometry_box(vec3(0.5, 0.1, 0.5)),
+      vec3(0.2, 0.4, 0.3), 1.0, 0.9),
+    "seat");
+  let back = geometry_prefix(
+    mat4_translation(vec3(0.0, 0.8, -0.25))
+      * geometry_box(vec3(0.5, 0.7, 0.1)),
+    "back");
+  let chair = geometry_prefix(seat + back, "room/armchair");
+  let table = geometry_prefix(
+    mat4_translation(vec3(1.5, 0.4, 0.0))
+      * geometry_cylinder(0.4, 0.8, 12.0),
+    "room/table");
+  let loose = mat4_translation(vec3(0.0, 2.0, 0.0))
+    * geometry_box(vec3(0.2, 0.2, 0.2));
+  let room = chair + table + loose;
+
+  output geometry_count_path(room, "room/armchair");      // 24
+  output geometry_count_path(room, "room/armchair/seat"); // 12
+  output geometry_count_path(room, "room/armchair2");     // 0
+  output geometry_count_path(room, "room");               // 24 + table
+  output geometry_pathed_face_count(room);
+  output geometry_unpathed_face_count(room);              // 12
+  output geometry_face_count(
+    geometry_without_path(room, "room/table"));
+
+  // selection bounds measure the selection only
+  let seat_only = geometry_filter_path(room, "room/armchair/seat");
+  output geometry_bounds_min(seat_only);  // (-0.25, 0.4, -0.25)
+  output geometry_bounds_max(seat_only);  // (0.25, 0.5, 0.25)
+  output geometry_vertex_count(seat_only); // 8 (compacted)
+  assert "seat material rides along"
+    geometry_material_face_count(seat_only) == 12.0;
+  assert "back unmaterialed"
+    geometry_unmaterialed_face_count(
+      geometry_filter_path(room, "room/armchair/back")) == 12.0;
+
+  // numbered naming, both forms
+  let chairs = collect i in range(3) {
+    geometry_prefix_numbered(
+      mat4_translation(vec3(f32(i) * 1.0, 0.0, 3.0))
+        * geometry_box(vec3(0.4, 0.4, 0.4)),
+      "chairs/chair", f32(i) + 1.0)
+  };
+  output geometry_count_path(chairs, "chairs/chair2"); // 12
+  output geometry_count_path(chairs, "chairs");        // 36
+  let shelves = collect i in range(2) {
+    geometry_prefix(
+      mat4_translation(vec3(f32(i) * 1.0, 0.0, 5.0))
+        * geometry_box(vec3(0.4, 0.4, 0.4)),
+      "shelf", i)
+  };
+  output geometry_count_path(shelves, "shelf/1"); // 12
+
+  // interference: group-AABB proxy
+  assert "chair/table apart"
+    geometry_penetration(
+      geometry_filter_path(room, "room/armchair"),
+      geometry_filter_path(room, "room/table")) < 0.0;
+  assert "chair/seat self overlap is deep"
+    geometry_penetration(chair, seat_only) > 0.09;
+  assert "empty penetration is -inf"
+    geometry_penetration(geometry_empty(), room) < -1000.0;
+  let probe = instances_one("probe",
+    mat4_translation(vec3(1.5, 0.4, 0.0))
+      * mat4_scale(vec3(0.2, 0.2, 0.2)));
+  assert "probe inside table group"
+    geometry_instances_penetration(room, probe) > 0.0;
+  assert "probe clear of chair"
+    geometry_instances_penetration(chair, probe) < 0.0;
+
+  // path value argument (v0.52 form) works too
+  let p = "room/table";
+  output geometry_count_path(room, p);
+
+  geometry "room" room;
+}

@@ -493,13 +493,35 @@ def test_uv_primvar():
           "[0,1] range, absent without UVs ok")
 
 
+def test_geometry_paths():
+    # v0.75: path GeomSubsets readable via pxr, exact path in
+    # the custom llvm_dcc:path attribute, family llvm_dcc_path.
+    path = os.path.join(ROOT, "examples", "geometry_paths.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    found = {}
+    for prim in stage.Traverse():
+        if prim.GetTypeName() != "GeomSubset":
+            continue
+        subset = UsdGeom.Subset(prim)
+        if subset.GetFamilyNameAttr().Get() != "llvm_dcc_path":
+            continue
+        exact = prim.GetAttribute("llvm_dcc:path").Get()
+        found[exact] = len(subset.GetIndicesAttr().Get())
+    assert set(found) == {"room/armchair", "room/table",
+                          "room/lamp"}, found
+    assert all(n > 0 for n in found.values()), found
+    assert sum(found.values()) == 11832, found
+    print("  geometry paths: pxr GeomSubset family/attr ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
              test_materials, test_geometry_materials,
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox,
-             test_collision, test_uv_primvar]
+             test_collision, test_uv_primvar, test_geometry_paths]
     passed = failed = 0
     for test in tests:
         try:

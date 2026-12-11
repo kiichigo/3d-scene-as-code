@@ -136,6 +136,11 @@ def parse_output(text):
                 p = lines[i].split(); i += 1
                 materials.append(tuple(float(x) for x in p[1:9])
                                + (0.0,) * (9 - len(p)))
+            # provenance-path table (v0.75): identity, not shading;
+            # the renderer ignores it (face path slots likewise)
+            while i < len(lines) and \
+                    lines[i].split()[:1] == ["geometry_path"]:
+                i += 1
             verts = np.empty((nv, 3))
             faces = np.empty((nf, 3), dtype=np.int64)
             face_mats = np.full(nf, -1, dtype=np.int64)

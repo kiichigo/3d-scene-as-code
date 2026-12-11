@@ -46,11 +46,14 @@ Optional keys:
                                 [r,g,b,opacity,roughness,er,eg,eb],
                                 ...],
                   "face_materials": [slot or -1 per face],
-                  "uvs": [[u, v], ...] or null}, ...]
+                  "uvs": [[u, v], ...] or null,
+                  "paths": ["room/armchair", ...],
+                  "face_paths": [slot or -1 per face]}, ...]
       -- expected geometry blocks (header counts; vertex/face lines
          are counted and cross-checked), v0.12; materials /
          face_materials checked only when present, v0.38; uvs
-         checked only when present (null = no UV attribute), v0.72
+         checked only when present (null = no UV attribute), v0.72;
+         paths / face_paths checked only when present, v0.75
 
 Also verifies whole-graph optimization: after opt -O2, no call to a
 compound__ function may remain (boundaries erased by inlining).
@@ -130,7 +133,7 @@ def parse_output(text):
                    "vertices": int(parts[2]), "faces": int(parts[3]),
                    "vertex_lines": 0, "face_lines": 0,
                    "materials": [], "face_materials": [],
-                   "uvs": []}
+                   "uvs": [], "paths": [], "face_paths": []}
             geometries.append(geo)
         elif parts[0] == "vertex":
             assert geo is not None, f"vertex line outside geometry: {line!r}"
@@ -147,20 +150,34 @@ def parse_output(text):
             assert len(parts) in (6, 9), \
                 f"bad geometry_material line: {line!r}"
             geo["materials"].append([float(x) for x in parts[1:]])
+        elif parts[0] == "geometry_path":
+            assert geo is not None, \
+                f"geometry_path outside geometry: {line!r}"
+            assert len(parts) == 2, \
+                f"bad geometry_path line: {line!r}"
+            geo["paths"].append(parts[1])
         elif parts[0] == "face":
             assert geo is not None, f"face line outside geometry: {line!r}"
             idx = [int(x) for x in parts[1:]]
-            assert len(idx) in (3, 4), f"bad face line: {line!r}"
+            assert len(idx) in (3, 4, 5), f"bad face line: {line!r}"
             assert all(0 <= i < geo["vertices"] for i in idx[:3]), \
                 f"face index out of range: {line!r}"
-            if len(idx) == 4:
-                assert -1 <= idx[3] < len(geo["materials"]), \
+            if len(idx) >= 4:
+                assert idx[3] == -1 or 0 <= idx[3] < len(geo["materials"]), \
                     f"face material slot out of range: {line!r}"
                 geo["face_materials"].append(idx[3])
             else:
                 assert not geo["materials"], \
                     f"face line without material slot: {line!r}"
                 geo["face_materials"].append(-1)
+            if len(idx) == 5:
+                assert -1 <= idx[4] < len(geo["paths"]), \
+                    f"face path slot out of range: {line!r}"
+                geo["face_paths"].append(idx[4])
+            else:
+                assert not geo["paths"], \
+                    f"face line without path slot: {line!r}"
+                geo["face_paths"].append(-1)
             geo["face_lines"] += 1
         elif parts[0] == "material":
             assert instances, "material line before any instance"
@@ -362,6 +379,13 @@ def check_case(name, src, expected, workdir):
             assert got["face_materials"] == exp["face_materials"], \
                 f"face materials {got['face_materials']} != " \
                 f"{exp['face_materials']}"
+        if "paths" in exp:
+            assert got["paths"] == exp["paths"], \
+                f"geometry paths {got['paths']} != {exp['paths']}"
+        if "face_paths" in exp:
+            assert got["face_paths"] == exp["face_paths"], \
+                f"face paths {got['face_paths']} != " \
+                f"{exp['face_paths']}"
         if "uvs" in exp:
             if exp["uvs"] is None:
                 assert not got["uvs"], \

@@ -1,0 +1,91 @@
+// Geometry provenance paths (v0.75): shaped furniture pieces
+// merged into one geometry value, each named by the caller that
+// places it -- the mesh counterpart of instances_prefix.
+//
+// Before v0.75 this merge erased part identity: selection,
+// bounds and interference checks could only address the whole
+// mesh, and material coverage was the only per-face query. Now
+// the merged value carries face-group paths, so the armchair
+// can be selected back out, measured, removed, and checked
+// against the table and against instance parts, all from the
+// one merged value.
+
+import "../lib/furniture.scene";
+
+scene {
+  let wood = vec3(0.32, 0.18, 0.09);
+  let fabric = vec3(0.16, 0.30, 0.24);
+  let brass = vec3(0.55, 0.42, 0.18);
+
+  let chair = geometry_prefix(
+    mat4_translation(vec3(-0.95, 0.0, 0.0))
+      * mat4_rotation_y(0.35)
+      * armchair(wood, fabric, brass).parts,
+    "room/armchair");
+  let table = geometry_prefix(
+    mat4_translation(vec3(0.25, 0.0, 0.15))
+      * round_table(0.42, 0.62, wood, brass).parts,
+    "room/table");
+  let lamp = geometry_prefix(
+    mat4_translation(vec3(1.15, 0.0, -0.35))
+      * floor_lamp(1.55, brass, vec3(0.85, 0.72, 0.50),
+                   vec3(1.8, 1.1, 0.45)).parts,
+    "room/lamp");
+
+  // One merged mesh value; identity rides along per face group.
+  let room = chair + table + lamp;
+
+  // Coverage: every face is both materialed and named -- the
+  // two queries experiment 7 had to keep in separate ledgers.
+  assert "fully materialed"
+    geometry_unmaterialed_face_count(room) == 0.0;
+  assert "fully pathed" geometry_unpathed_face_count(room) == 0.0;
+  assert "pathed = total"
+    geometry_pathed_face_count(room) == geometry_face_count(room);
+
+  // Selection by path, segment-boundary matched.
+  assert "armchair faces present"
+    geometry_count_path(room, "room/armchair") > 1000.0;
+  assert "no armchair2"
+    geometry_count_path(room, "room/armchair2") == 0.0;
+  assert "room is everything"
+    geometry_count_path(room, "room") == geometry_face_count(room);
+
+  // Bounds of a selection measure the selection (vertices are
+  // compacted), not the source mesh: the armchair is about
+  // 0.68 wide and 1.05 tall, standing on the floor at x ~ -0.95.
+  let chair_only = geometry_filter_path(room, "room/armchair");
+  assert "chair on floor"
+    geometry_bounds_min(chair_only).y > -0.01
+      && geometry_bounds_min(chair_only).y < 0.01;
+  assert "chair height" geometry_bounds_max(chair_only).y > 1.0
+    && geometry_bounds_max(chair_only).y < 1.1;
+  assert "chair at left" geometry_bounds_max(chair_only).x < -0.4;
+
+  // Removal: the room without the lamp keeps chair + table.
+  assert "without lamp"
+    geometry_face_count(geometry_without_path(room, "room/lamp"))
+      == geometry_count_path(room, "room/armchair")
+        + geometry_count_path(room, "room/table");
+
+  // Interference, AABB proxy per path group: chair and table
+  // are apart; a probe box dropped on the table penetrates.
+  assert "chair/table apart"
+    geometry_penetration(
+      chair_only, geometry_filter_path(room, "room/table")) < 0.0;
+  let probe = instances_one("probe",
+    mat4_translation(vec3(0.25, 0.62, 0.15))
+      * mat4_scale(vec3(0.3, 0.3, 0.3)));
+  assert "probe hits table"
+    geometry_instances_penetration(room, probe) > 0.0;
+  let far_probe = instances_one("probe",
+    mat4_translation(vec3(3.0, 0.5, 3.0))
+      * mat4_scale(vec3(0.3, 0.3, 0.3)));
+  assert "far probe clear"
+    geometry_instances_penetration(room, far_probe) < 0.0;
+
+  note "room/armchair" "role" "reading chair, angled to the table";
+  note "room/lamp" "role" "floor lamp behind the table";
+
+  geometry room;
+}

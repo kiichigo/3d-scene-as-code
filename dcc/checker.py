@@ -211,7 +211,8 @@ BUILTINS = {
     # becomes 8 vertices / 12 faces under its transform, explicit
     # materials become per-face slots (deduplicated), unmaterialed
     # elements get slot -1. Shape names and provenance paths are
-    # dropped -- geometry has no per-face name -- so this is the
+    # identity survives as face-group provenance (v0.75: the
+    # element's full name becomes its faces' path), so this is the
     # one-way bridge that lets box parts merge with mesh parts
     # and be verified / exported as a single geometry. The
     # reverse direction does not exist.
@@ -283,6 +284,19 @@ BUILTINS = {
     # faces with a material slot vs slot -1 (name coloring).
     "geometry_material_face_count": [(["geometry"], "f32")],
     "geometry_unmaterialed_face_count": [(["geometry"], "f32")],
+    # Provenance paths on geometry (v0.75): face groups carry
+    # author-assigned paths (geometry_prefix & friends are
+    # SPECIAL_BUILTINS below, like the instances forms). The
+    # coverage pair mirrors the material pair; the penetration
+    # pair is the AABB-proxy interference query over path
+    # groups (pathless faces = one group), against another
+    # geometry or against instance parts. > 0 interfering,
+    # 0 touching, < 0 separated, empty side -inf.
+    "geometry_pathed_face_count": [(["geometry"], "f32")],
+    "geometry_unpathed_face_count": [(["geometry"], "f32")],
+    "geometry_penetration": [(["geometry", "geometry"], "f32")],
+    "geometry_instances_penetration": [(["geometry", "instances"],
+                                        "f32")],
     "geometry_weld": [(["geometry", "f32"], "geometry")],
     # UV attribute (v0.72): explicit assignment only --
     # generation operations never assign UVs, so existing
@@ -479,13 +493,24 @@ BUILTINS = {
 #   instances_filter_path(parts, "room/chair1")   -> instances
 #   instances_without_path(parts, "room/chair1")  -> instances
 #   instances_count_path(parts, "room/chair1")    -> f32
+#   geometry_prefix(mesh, "room/armchair")        -> geometry
+#   geometry_prefix(mesh, "chair", index)         -> geometry
+#   geometry_prefix_numbered(mesh, "chairs/chair", n) -> geometry
+#   geometry_filter_path(mesh, "room/armchair")   -> geometry
+#   geometry_without_path(mesh, "room/armchair")  -> geometry
+#   geometry_count_path(mesh, "room/armchair")    -> f32
+#       (face-group provenance paths, v0.75; same naming and
+#        segment-boundary selection semantics as instances)
 SPECIAL_BUILTINS = {"array_len", "instances_one",
                     "instances_one_material", "instances_filter",
                     "instances_without", "instances_rename",
                     "instances_count_shape", "instances_prefix",
                     "instances_prefix_numbered",
                     "instances_filter_path", "instances_without_path",
-                    "instances_count_path"}
+                    "instances_count_path",
+                    "geometry_prefix", "geometry_prefix_numbered",
+                    "geometry_filter_path", "geometry_without_path",
+                    "geometry_count_path"}
 ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
 
 # Shape names appear in machine-readable output lines, so they must not
@@ -1366,7 +1391,7 @@ class Checker:
             hint = ("; a provenance path is not a shape name -- "
                     "the two types do not mix (select by path "
                     "with instances_filter_path / "
-                    "instances_without_path / instances_count_path)"
+                    "geometry_filter_path and friends)"
                     if ty == "path" else "")
             raise CompileError(
                 f"{func} expects a shape name (a string literal "
@@ -1536,8 +1561,10 @@ class Checker:
             self._check_shape_arg(expr.name, to_arg, env)
             return "instances"
         if expr.name in ("instances_prefix",
-                         "instances_prefix_numbered"):
-            numbered = expr.name == "instances_prefix_numbered"
+                         "instances_prefix_numbered",
+                         "geometry_prefix",
+                         "geometry_prefix_numbered"):
+            numbered = expr.name.endswith("_numbered")
             if numbered and len(expr.args) != 3:
                 raise CompileError(
                     "instances_prefix_numbered takes 3 arguments "
@@ -1550,9 +1577,12 @@ class Checker:
                     f"got {len(expr.args)}", expr.line, expr.col)
             parts_arg, path_arg = expr.args[0], expr.args[1]
             parts_ty = self._check_expr(parts_arg, env)
-            if parts_ty != "instances":
+            want = ("geometry" if expr.name.startswith("geometry")
+                    else "instances")
+            if parts_ty != want:
                 raise CompileError(
-                    f"{expr.name} expects an instances value as "
+                    f"{expr.name} expects "
+                    f"{'an' if want == 'instances' else 'a'} {want} value as "
                     f"its first argument, got {type_name(parts_ty)}",
                     parts_arg.line, parts_arg.col)
             self._check_path_arg(expr.name, path_arg, env)
@@ -1565,10 +1595,13 @@ class Checker:
                         f"{'number' if numbered else 'index'} "
                         f"as its third argument, got {type_name(index_ty)}",
                         expr.args[2].line, expr.args[2].col)
-            return "instances"
+            return want
         if expr.name in ("instances_filter_path",
                          "instances_without_path",
-                         "instances_count_path"):
+                         "instances_count_path",
+                         "geometry_filter_path",
+                         "geometry_without_path",
+                         "geometry_count_path"):
             if len(expr.args) != 2:
                 raise CompileError(
                     f"{expr.name} takes 2 arguments "
@@ -1576,7 +1609,9 @@ class Checker:
                     expr.line, expr.col)
             parts_arg, path_arg = expr.args
             parts_ty = self._check_expr(parts_arg, env)
-            if parts_ty != "instances":
+            want = ("geometry" if expr.name.startswith("geometry")
+                    else "instances")
+            if parts_ty != want:
                 hint = ""
                 if is_struct(parts_ty):
                     ports = ", ".join(
@@ -1584,12 +1619,13 @@ class Checker:
                         for p in self.compounds[parts_ty[1]].outputs)
                     hint = f"; select an output port ({ports})"
                 raise CompileError(
-                    f"{expr.name} expects an instances value as its "
+                    f"{expr.name} expects "
+                    f"{'an' if want == 'instances' else 'a'} {want} value as its "
                     f"first argument, got {type_name(parts_ty)}{hint}",
                     parts_arg.line, parts_arg.col)
             self._check_path_arg(expr.name, path_arg, env)
-            return "f32" if expr.name == "instances_count_path" \
-                else "instances"
+            return "f32" if expr.name.endswith("_count_path") \
+                else want
         if expr.name in ("instances_filter", "instances_without",
                          "instances_count_shape"):
             if len(expr.args) != 2:

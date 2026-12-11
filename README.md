@@ -8,26 +8,29 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.74、2026-12-11）
+## 現在地（v0.75、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン74件（v0.1〜v0.74、タグ68件）を積んだ時点。
-直近は記述しやすさの実験7（v0.74：造形部品主体の書斎の
-一角を仕様書＋libのみで新規制作、修正2ラウンドで成立）。
-その前はfield評価の加速（v0.73）とUV／テクスチャベイク
-（v0.72）とレンダラの間接光（v0.71）。
+マイルストーン75件（v0.1〜v0.75、タグ69件）を積んだ時点。
+直近はgeometryの由来パス（v0.75：面グループ単位のパス＋
+部分選択＋グループAABB干渉プロキシ。実験7で観測した
+「マージで部品識別が消える」摩擦への対処）。その前は
+記述しやすさの実験7（v0.74：造形部品主体の書斎）と
+field評価の加速（v0.73）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み158本（全一覧は SPEC.md）。
+  組み込み167本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
   `--list-params`、ホスト export `dcc_param_*`、v0.64）、
   由来パス（番号セグメント形と、読みやすい
-  `chair1` 形の番号付き命名 v0.55）と部分差し替え、構造的差分、干渉チェック、接続座標系（接続口の `frame` 型付け v0.60）、
+  `chair1` 形の番号付き命名 v0.55。geometry は面グループ
+  単位の由来パス＋部分選択 v0.75）と部分差し替え、構造的差分、干渉チェック
+  （geometry 同士／instances とのグループAABBプロキシ含む）、接続座標系（接続口の `frame` 型付け v0.60）、
   キーフレーム補間（線形／smoothstep／Catmull-Rom）、
   色・材質属性（発光 v0.57 含む）とカバレッジ問い合わせ、
   意味的注釈（note）、
@@ -69,15 +72,15 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   シーンの改修、未踏ドメインの新規制作＝日本庭園、
   造形部品主体の新規制作＝書斎）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト259ケース全合格＋ツール検証群18本
-  （USD 12＋実USD pxr 10 / glTF 7 / OBJ 3 / PLY 6 /
+- 規模：言語テスト262ケース全合格＋ツール検証群18本
+  （USD 13＋実USD pxr 11 / glTF 8 / OBJ 4 / PLY 6 /
   テクスチャベイク 35 /
   レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド20 /
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約5,500行、
   ツール約7,400行、ランタイムC約6,400行、
-  シーンプログラム（lib 25ファイル・examples 50・
-  experiments 7）約9,200行、テスト（ケース含む）約7,900行。
+  シーンプログラム（lib 25ファイル・examples 54・
+  experiments 7）約9,700行、テスト（ケース含む）約7,900行。
   残候補の優先度は DESIGN.md「v0.67時点の残候補」参照。
 
 ## 実行方法
@@ -228,9 +231,17 @@ python3 tools/render.py examples/grounding.scene
 
 # instances の geometry 化（v0.59）: instances_to_geometry で
 # 箱部品をメッシュにベイクし、メッシュ部品と1つの geometry に
-# マージして検証・出力も一系統に。形状名・由来パスは落ちるので
-# ベイク前に材質カバレッジを assert するのが定型
+# マージして検証・出力も一系統に。識別子は面グループ由来パス
+# として残る（v0.75）が形状名色は落ちるので、ベイク前に
+# 材質カバレッジを assert するのが定型
 python3 tools/render.py examples/garden_mesh.scene --no-ground
+
+# geometryの由来パス（v0.75）: 造形家具3点を名前付きでマージし、
+# geometry_filter_path で部分選択して bounds・干渉を assert。
+# USDは GeomSubset（llvm_dcc_path family）、glTFはプリミティブ
+# extras、OBJは g グループに出る
+python3 dcc.py run examples/geometry_paths.scene --summary
+python3 tools/render.py examples/geometry_paths.scene
 python3 tools/preview_iso.py examples/materials.scene
 python3 tools/export_usd.py examples/materials.scene
 

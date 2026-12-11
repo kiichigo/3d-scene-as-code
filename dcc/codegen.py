@@ -241,6 +241,16 @@ class Codegen:
             "declare float @rt_geometry_face_count(ptr)",
             "declare float @rt_geometry_material_face_count(ptr)",
             "declare float @rt_geometry_unmaterialed_face_count(ptr)",
+            "declare ptr @rt_geometry_prefix(ptr, ptr)",
+            "declare ptr @rt_geometry_prefix_index(ptr, ptr, float)",
+            "declare ptr @rt_geometry_prefix_numbered(ptr, ptr, float)",
+            "declare ptr @rt_geometry_filter_path(ptr, ptr)",
+            "declare ptr @rt_geometry_without_path(ptr, ptr)",
+            "declare float @rt_geometry_count_path(ptr, ptr)",
+            "declare float @rt_geometry_pathed_face_count(ptr)",
+            "declare float @rt_geometry_unpathed_face_count(ptr)",
+            "declare float @rt_geometry_penetration(ptr, ptr)",
+            "declare float @rt_geometry_instances_penetration(ptr, ptr)",
             "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
             "declare float @rt_geometry_volume(ptr)",
             "declare ptr @rt_geometry_material(ptr, float, float, "
@@ -1478,7 +1488,9 @@ class Codegen:
                     f"(ptr {parts}, ptr {from_name}, ptr {to_name})")
             return t
         if expr.name in ("instances_prefix",
-                         "instances_prefix_numbered"):
+                         "instances_prefix_numbered",
+                         "geometry_prefix",
+                         "geometry_prefix_numbered"):
             parts = self.gen_expr(fb, expr.args[0], env)
             # path argument: literal or path value (v0.52)
             gname = self.gen_expr(fb, expr.args[1], env)
@@ -1489,24 +1501,27 @@ class Codegen:
                     conv = fb.fresh("indexf")
                     fb.emit(f"{conv} = sitofp i32 {index} to float")
                     index = conv
-                rt = "rt_instances_prefix_numbered" \
-                    if expr.name == "instances_prefix_numbered" \
-                    else "rt_instances_prefix_index"
+                rt = f"rt_{expr.name}" \
+                    if expr.name.endswith("_numbered") \
+                    else f"rt_{expr.name}_index"
                 fb.emit(f"{t} = call ptr @{rt}"
                         f"(ptr {parts}, ptr {gname}, float {index})")
             else:
-                fb.emit(f"{t} = call ptr @rt_instances_prefix"
+                fb.emit(f"{t} = call ptr @rt_{expr.name}"
                         f"(ptr {parts}, ptr {gname})")
             return t
         if expr.name in ("instances_filter_path",
                          "instances_without_path",
-                         "instances_count_path"):
+                         "instances_count_path",
+                         "geometry_filter_path",
+                         "geometry_without_path",
+                         "geometry_count_path"):
             parts = self.gen_expr(fb, expr.args[0], env)
             # path argument: literal or path value (v0.52)
             gname = self.gen_expr(fb, expr.args[1], env)
-            if expr.name == "instances_count_path":
+            if expr.name.endswith("_count_path"):
                 t = fb.fresh("count")
-                fb.emit(f"{t} = call float @rt_instances_count_path"
+                fb.emit(f"{t} = call float @rt_{expr.name}"
                         f"(ptr {parts}, ptr {gname})")
             else:
                 t = fb.fresh("filtered")
@@ -1994,6 +2009,8 @@ class Codegen:
                     "geometry_vertex_count", "geometry_face_count",
                     "geometry_material_face_count",
                     "geometry_unmaterialed_face_count",
+                    "geometry_pathed_face_count",
+                    "geometry_unpathed_face_count",
                     "geometry_volume"):
             t = fb.fresh("count")
             fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]})")
@@ -2043,6 +2060,12 @@ class Codegen:
                 fb.emit(f"{v} = load float, ptr {p}")
                 comps.append(v)
             return self.build_vec3(fb, comps)
+        if name in ("geometry_penetration",
+                    "geometry_instances_penetration"):
+            t = fb.fresh("penetration")
+            fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]}, "
+                    f"ptr {args[1]})")
+            return t
         if name == "geometry_weld":
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_geometry_weld(ptr {args[0]}, "

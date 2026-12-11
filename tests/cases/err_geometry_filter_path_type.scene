@@ -1,0 +1,7 @@
+// geometry_filter_path on an instances value is a type error:
+// use instances_filter_path there.
+scene {
+  let parts = instances_one("leg", mat4_identity());
+  let bad = geometry_filter_path(parts, "room/chair1");
+  output instances_count(parts);
+}

@@ -1,0 +1,556 @@
+// Library: mechanical watch movement (v0.68).
+//
+// A going train + Swiss-lever-style escapement, animated by
+// scene(t) in real seconds. The kinematic model is deliberately
+// honest about where the motion comes from:
+//
+//   balance angle  beta(t) = A sin(2 pi f t),  f = 2 Hz
+//   beats          at beta zero crossings, 2 per cycle (4 / s)
+//   escape wheel   advances half a tooth pitch per beat, i.e.
+//                  one pitch per balance cycle, during a short
+//                  impulse window after each beat and locked
+//                  between beats (smoothstep, not a discontinuity)
+//   train          every wheel angle is derived *backwards* from
+//                  the stepped escape angle through the exact
+//                  mesh-phase relation (lib/gear.scene), so the
+//                  whole train ticks in small steps like a real
+//                  movement instead of the escape wheel stepping
+//                  against a continuously turning fourth wheel.
+//
+// Equivalent stepped time tau(t) is the time the train has
+// actually advanced; it lags t by at most half a beat. Hand
+// angles are functions of tau, so minute/hour/second ratios are
+// exact by construction and asserted in the example.
+//
+// Train (periods at tau): barrel 80T / center pinion 10T (8 h),
+// center wheel 60T / third pinion 8T (1 h -> 8 min), third wheel
+// 64T / fourth pinion 8T (8 min -> 1 min), fourth wheel 64T /
+// escape pinion 8T (1 min -> 7.5 s; escape wheel 15T at one
+// pitch per 0.5 s cycle). Motion work: cannon pinion 12T /
+// minute wheel 36T, minute pinion 10T / hour wheel 40T, the
+// classic 3 * 4 = 12 : 1 reduction.
+//
+// Layout is a skeleton movement in the XY plane (dial front +Z,
+// 12 o'clock +Y), chapter ring only, so the train stays visible.
+// Approximations, stated plainly: trapezoid tooth flanks (phase
+// exact, profile not conjugate), pallet jewel engagement is
+// geometric placement not contact simulation, the hairspring
+// breathing is a scale/rotation approximation, and there is no
+// mainspring torque or friction model -- tau is prescribed by
+// the balance, as in a regulated movement.
+import "gear.scene";
+import "segment.scene";
+
+// --- constants of the movement -------------------------------------
+// balance frequency 2 Hz (14400 vph), amplitude 4.5 rad (~258 deg)
+
+compound watch_smooth01(x: f32) -> (y: f32) {
+  let s = clamp(x, 0.0, 1.0);
+  return (s * s * (3.0 - 2.0 * s));
+}
+
+// Stepped train time and pallet phase at real time t (seconds).
+// impulse_w is the fraction of a beat interval over which the
+// escape wheel advances; outside it the train is locked.
+compound watch_tau(t: f32)
+    -> (tau: f32, beat: f32, beat_frac: f32, impulse: f32) {
+  let u = 4.0 * t;                       // beats elapsed (2f = 4)
+  let k = floor(u);
+  let frac = u - k;
+  let s = watch_smooth01(frac / 0.22).y;
+  // the step that completes at beat k+1 is the (k+1)-th; tau is
+  // advance/4 shifted so it lags t by at most half a beat
+  return ((k + s - 1.0) * 0.25, k, frac, s);
+}
+
+compound watch_balance_angle(t: f32) -> (angle: f32) {
+  return (4.5 * sin(tau * 2.0 * t));
+}
+
+// Escape wheel angle: half a pitch per beat, CCW positive.
+compound watch_escape_angle(t: f32) -> (angle: f32) {
+  let w = watch_tau(t);
+  return (0.30 + (tau / 15.0) * 0.5 * (w.tau * 4.0));
+}
+
+// Arbor positions (XY plane, z = 0 here; layers added later).
+compound watch_layout()
+    -> (barrel_c: vec3, center_c: vec3, third_c: vec3,
+        fourth_c: vec3, escape_c: vec3, balance_c: vec3,
+        pallet_c: vec3, minute_c: vec3) {
+  let center_c = vec3(0.0, 0.0, 0.0);
+  let barrel_c = vec3(0.45 * cos(2.5307), 0.45 * sin(2.5307), 0.0);
+  let third_c = vec3(0.374 * cos(0.0 - 0.5236),
+                     0.374 * sin(0.0 - 0.5236), 0.0);
+  let fourth_c = third_c
+    + vec3(0.3375 * cos(0.0 - 2.2689), 0.3375 * sin(0.0 - 2.2689),
+           0.0);
+  let escape_c = fourth_c
+    + vec3(0.30375 * cos(3.4907), 0.30375 * sin(3.4907), 0.0);
+  let balance_c = vec3(0.0 - 0.50, 0.0 - 0.32, 0.0);
+  let pallet_c = escape_c
+    + normalize(balance_c - escape_c) * 0.20;
+  // motion-work minute wheel arbor
+  let minute_c = vec3(0.192 * cos(3.7525), 0.192 * sin(3.7525),
+                      0.0);
+  return (barrel_c, center_c, third_c, fourth_c, escape_c,
+          balance_c, pallet_c, minute_c);
+}
+
+// All wheel and hand angles at stepped time tau. Displayed time
+// starts at 10:09:35 when tau = 0.
+compound watch_angles(tau_t: f32)
+    -> (barrel: f32, center: f32, third: f32, fourth: f32,
+        escape: f32, minute: f32, hour: f32, second: f32,
+        minute_wheel: f32, hour_wheel: f32) {
+  let lay = watch_layout();
+  let escape = 0.30 + (tau / 15.0) * 2.0 * tau_t;
+  // backwards through the train: driven/driven swapped reuse of
+  // the mesh relation (the phase invariant is symmetric)
+  let dir_fe = atan2(lay.escape_c.y - lay.fourth_c.y,
+                     lay.escape_c.x - lay.fourth_c.x);
+  let fourth = gear_mesh_angle(escape, 8, 64, dir_fe + pi).angle;
+  let dir_tf = atan2(lay.fourth_c.y - lay.third_c.y,
+                     lay.fourth_c.x - lay.third_c.x);
+  let third = gear_mesh_angle(fourth, 8, 64, dir_tf + pi).angle;
+  let dir_ct = atan2(lay.third_c.y - lay.center_c.y,
+                     lay.third_c.x - lay.center_c.x);
+  let center = gear_mesh_angle(third, 8, 60, dir_ct + pi).angle;
+  let dir_bc = atan2(lay.center_c.y - lay.barrel_c.y,
+                     lay.center_c.x - lay.barrel_c.x);
+  let barrel = gear_mesh_angle(center, 10, 80, dir_bc + pi).angle;
+
+  let shown = 36575.0 + tau_t;           // 10:09:35 + tau
+  let minute = pi * 0.5 - tau * mod(shown, 3600.0) / 3600.0;
+  let hour = pi * 0.5 - tau * mod(shown, 43200.0) / 43200.0;
+  let second = pi * 0.5 - tau * mod(shown, 60.0) / 60.0;
+
+  // motion work: cannon pinion (minute angle) -> minute wheel
+  // -> hour wheel, through the same mesh relation
+  let dir_cm = atan2(lay.minute_c.y, lay.minute_c.x);
+  let minute_wheel = gear_mesh_angle(minute, 12, 36, dir_cm).angle;
+  let hour_wheel = gear_mesh_angle(minute_wheel, 10, 40,
+                                   dir_cm + pi).angle;
+  return (barrel, center, third, fourth, escape,
+          minute, hour, second, minute_wheel, hour_wheel);
+}
+
+// --- small geometry helpers -----------------------------------------
+
+compound watch_disc(r: f32, thick: f32) -> (parts: geometry) {
+  return (mat4_rotation_x(pi * 0.5)
+          * geometry_cylinder(r, thick, 44.0));
+}
+
+compound watch_ring(r_in: f32, r_out: f32, thick: f32)
+    -> (parts: geometry) {
+  let mid_r = (r_in + r_out) * 0.5;
+  let chord = tau * mid_r / 56.0 * 1.06;
+  let parts = collect i in range(56) {
+    mat4_rotation_z(tau * f32(i) / 56.0)
+      * mat4_translation(vec3(mid_r, 0.0, 0.0))
+      * geometry_box(vec3(r_out - r_in, chord, thick))
+  };
+  return (parts);
+}
+
+// Flat bar between two XY points (bridges, pallet arms, spokes).
+compound watch_bar(a: vec3, b: vec3, w: f32, thick: f32)
+    -> (parts: geometry) {
+  let d = b - a;
+  let len = length(d);
+  require "bar a != b" len > 0.0;
+  let mid = (a + b) * 0.5;
+  return (mat4_translation(mid)
+          * mat4_rotation_z(atan2(d.y, d.x))
+          * geometry_box(vec3(len + w * 0.6, w, thick)));
+}
+
+compound watch_hand(len: f32, w: f32, tail: f32, thick: f32)
+    -> (parts: geometry) {
+  return (mat4_rotation_x(0.0 - pi * 0.5)
+    * geometry_extrude_profile(
+        [vec3(0.0 - tail, 0.0, 0.0 - w * 0.7),
+         vec3(len * 0.82, 0.0, 0.0 - w * 0.32),
+         vec3(len, 0.0, 0.0),
+         vec3(len * 0.82, 0.0, w * 0.32),
+         vec3(0.0 - tail, 0.0, w * 0.7)],
+        thick));
+}
+
+// --- the movement ----------------------------------------------------
+// Returns merged gear geometry (materials baked per wheel),
+// instance parts (plate stripes, ticks, jewels, screws, crown),
+// and the kinematic state for assertions.
+
+compound watch_movement(t: f32)
+    -> (gears: geometry, parts: instances, tau_t: f32,
+        balance: f32, escape: f32, minute: f32, hour: f32,
+        second: f32) {
+  let lay = watch_layout();
+  let w = watch_tau(t);
+  let ang = watch_angles(w.tau);
+  let balance = watch_balance_angle(t).angle;
+
+  let brass = vec3(0.55, 0.38, 0.12);
+  let brass_light = vec3(0.62, 0.45, 0.16);
+  let steel = vec3(0.55, 0.58, 0.62);
+  let steel_dark = vec3(0.32, 0.34, 0.38);
+  let blued = vec3(0.05, 0.10, 0.45);
+  let ruby = vec3(0.45, 0.02, 0.05);
+  let plate_col = vec3(0.60, 0.61, 0.63);
+
+  // wheels and pinions, each rotated about its arbor.
+  // z layers: barrel/center pinion 0, center/third pinion and
+  // fourth/escape pinion 0.07, third/fourth pinion and escape
+  // wheel 0.13.
+  let barrel_g = gear(80, 0.010, 0.045, 0.34, 0, 0.03, 0.0);
+  let barrel_parts = mat4_translation(lay.barrel_c)
+    * mat4_rotation_z(ang.barrel)
+    * geometry_material(barrel_g.parts, brass, 1.0, 0.38);
+  let barrel_lid = mat4_translation(
+        lay.barrel_c + vec3(0.0, 0.0, 0.035))
+    * mat4_rotation_z(ang.barrel)
+    * geometry_material(watch_disc(0.36, 0.018).parts,
+                        brass_light, 1.0, 0.42);
+  // mainspring hint: flat spiral on the barrel lid
+  let spring_path = collect i in range(97) {
+    let s = f32(i) / 96.0;
+    let a = s * tau * 5.0;
+    let r = 0.05 + 0.27 * s;
+    vec3(r * cos(a), r * sin(a), 0.0)
+  };
+  let mainspring = mat4_translation(
+        lay.barrel_c + vec3(0.0, 0.0, 0.052))
+    * mat4_rotation_z(ang.barrel)
+    * geometry_material(
+        geometry_sweep_tube(spring_path, 0.009, 6.0),
+        steel_dark, 1.0, 0.45);
+
+  let center_pin = gear(10, 0.010, 0.055, 0.040, 0, 0.02, 0.0);
+  let center_wheel = gear(60, 0.011, 0.032, 0.045, 5, 0.038, 0.0);
+  let center_parts =
+    mat4_translation(lay.center_c + vec3(0.0, 0.0, 0.07))
+      * mat4_rotation_z(ang.center)
+      * geometry_material(center_wheel.parts, brass, 1.0, 0.35)
+    + mat4_translation(lay.center_c)
+      * mat4_rotation_z(ang.center)
+      * geometry_material(center_pin.parts, steel, 1.0, 0.30);
+
+  let third_pin = gear(8, 0.011, 0.055, 0.032, 0, 0.02, 0.0);
+  let third_wheel = gear(64, 0.009375, 0.030, 0.042, 4, 0.034, 0.0);
+  let third_parts =
+    mat4_translation(lay.third_c + vec3(0.0, 0.0, 0.13))
+      * mat4_rotation_z(ang.third)
+      * geometry_material(third_wheel.parts, brass_light, 1.0, 0.35)
+    + mat4_translation(lay.third_c + vec3(0.0, 0.0, 0.07))
+      * mat4_rotation_z(ang.third)
+      * geometry_material(third_pin.parts, steel, 1.0, 0.30);
+
+  let fourth_pin = gear(8, 0.009375, 0.055, 0.028, 0, 0.02, 0.0);
+  let fourth_wheel = gear(64, 0.0084375, 0.028, 0.040, 4, 0.032,
+                          0.0);
+  let fourth_parts =
+    mat4_translation(lay.fourth_c + vec3(0.0, 0.0, 0.07))
+      * mat4_rotation_z(ang.fourth)
+      * geometry_material(fourth_wheel.parts, brass, 1.0, 0.35)
+    + mat4_translation(lay.fourth_c + vec3(0.0, 0.0, 0.13))
+      * mat4_rotation_z(ang.fourth)
+      * geometry_material(fourth_pin.parts, steel, 1.0, 0.30);
+
+  let escape_pin = gear(8, 0.0084375, 0.055, 0.026, 0, 0.02, 0.0);
+  let escape_wheel_g = escape_wheel(15, 0.17, 0.125, 0.024, 0.35);
+  let escape_parts =
+    mat4_translation(lay.escape_c + vec3(0.0, 0.0, 0.13))
+      * mat4_rotation_z(ang.escape)
+      * geometry_material(escape_wheel_g.parts, steel, 1.0, 0.25)
+    + mat4_translation(lay.escape_c + vec3(0.0, 0.0, 0.07))
+      * mat4_rotation_z(ang.escape)
+      * geometry_material(escape_pin.parts, steel_dark, 1.0, 0.30);
+
+  // motion work under the chapter ring
+  let cannon = gear(12, 0.008, 0.04, 0.034, 0, 0.02, 0.0);
+  let minute_wheel_g = gear(36, 0.008, 0.026, 0.036, 4, 0.026, 0.0);
+  let minute_pin = gear(10, 0.00768, 0.04, 0.030, 0, 0.02, 0.0);
+  let hour_wheel_g = gear(40, 0.00768, 0.026, 0.040, 4, 0.028, 0.0);
+  let motion_parts =
+    mat4_translation(lay.center_c + vec3(0.0, 0.0, 0.26))
+      * mat4_rotation_z(ang.minute)
+      * geometry_material(cannon.parts, steel, 1.0, 0.30)
+    + mat4_translation(lay.minute_c + vec3(0.0, 0.0, 0.26))
+      * mat4_rotation_z(ang.minute_wheel)
+      * geometry_material(minute_wheel_g.parts, brass, 1.0, 0.35)
+    + mat4_translation(lay.minute_c + vec3(0.0, 0.0, 0.30))
+      * mat4_rotation_z(ang.minute_wheel)
+      * geometry_material(minute_pin.parts, steel, 1.0, 0.30)
+    + mat4_translation(lay.center_c + vec3(0.0, 0.0, 0.30))
+      * mat4_rotation_z(ang.hour_wheel)
+      * geometry_material(hour_wheel_g.parts, brass_light, 1.0,
+                          0.35);
+
+  // pallet fork: arms to two ruby jewels engaging the escape
+  // wheel, tail toward the balance staff. Snaps between banking
+  // positions with each beat.
+  let beat_sign = if mod(w.beat, 2.0) < 1.0 { 1.0 } else { 0.0 - 1.0 };
+  let pallet_swing = 0.065 * beat_sign * (2.0 * w.impulse - 1.0);
+  let tail_dir = atan2(lay.balance_c.y - lay.pallet_c.y,
+                       lay.balance_c.x - lay.pallet_c.x);
+  let pallet_local =
+    watch_bar(vec3(0.0, 0.0, 0.0), vec3(0.0 - 0.077, 0.086, 0.0),
+              0.030, 0.022).parts
+    + watch_bar(vec3(0.0, 0.0, 0.0), vec3(0.0 - 0.077, 0.0 - 0.086,
+                                            0.0),
+                0.030, 0.022).parts
+    + watch_bar(vec3(0.0, 0.0, 0.0), vec3(0.15, 0.0, 0.0),
+                0.026, 0.022).parts
+    + watch_disc(0.032, 0.03).parts;
+  let pallet_parts = mat4_translation(
+        lay.pallet_c + vec3(0.0, 0.0, 0.13))
+    * mat4_rotation_z(tail_dir + pallet_swing)
+    * geometry_material(pallet_local, steel, 1.0, 0.28);
+  let pallet_jewels =
+    mat4_translation(lay.pallet_c + vec3(0.0, 0.0, 0.13))
+    * mat4_rotation_z(tail_dir + pallet_swing)
+    * (mat4_translation(vec3(0.0 - 0.077, 0.086, 0.0))
+         * mat4_rotation_z(0.6)
+         * geometry_material(geometry_box(vec3(0.055, 0.020, 0.030)),
+                             ruby, 1.0, 0.20, vec3(0.30, 0.01, 0.02))
+       + mat4_translation(vec3(0.0 - 0.077, 0.0 - 0.086, 0.0))
+         * mat4_rotation_z(0.0 - 0.6)
+         * geometry_material(geometry_box(vec3(0.055, 0.020, 0.030)),
+                             ruby, 1.0, 0.20, vec3(0.30, 0.01, 0.02)));
+
+  // balance: gold rim, timing screws, arms, staff, roller jewel;
+  // blued hairspring above it (breathing approximated by a small
+  // scale + rotation following the balance phase)
+  let balance_rim = mat4_rotation_x(pi * 0.5)
+    * geometry_torus(0.285, 0.026, 56.0, 10.0);
+  let timing_screws = collect i in range(12) {
+    let a = tau * f32(i) / 12.0;
+    mat4_translation(vec3(0.285 * cos(a), 0.285 * sin(a), 0.0))
+      * mat4_rotation_z(a - pi * 0.5)
+      * geometry_cylinder(0.020, 0.055, 10.0)
+  };
+  let balance_local =
+    geometry_material(balance_rim, brass_light, 1.0, 0.30)
+    + geometry_material(timing_screws, brass, 1.0, 0.35)
+    + geometry_material(
+        watch_bar(vec3(0.0 - 0.285, 0.0, 0.0), vec3(0.285, 0.0, 0.0),
+                  0.045, 0.024).parts,
+        steel, 1.0, 0.30)
+    + geometry_material(watch_disc(0.045, 0.05).parts,
+                        steel, 1.0, 0.30);
+  let balance_parts = mat4_translation(
+        lay.balance_c + vec3(0.0, 0.0, 0.18))
+    * mat4_rotation_z(balance)
+    * balance_local;
+  let roller = mat4_translation(
+        lay.balance_c + vec3(0.0, 0.0, 0.13))
+    * mat4_rotation_z(balance)
+    * (geometry_material(watch_disc(0.055, 0.020).parts,
+                         steel_dark, 1.0, 0.35)
+       + mat4_translation(vec3(0.048, 0.0, 0.0))
+         * geometry_material(geometry_box(vec3(0.018, 0.018, 0.035)),
+                             ruby, 1.0, 0.20,
+                             vec3(0.30, 0.01, 0.02)));
+  let hair_path = collect i in range(121) {
+    let s = f32(i) / 120.0;
+    let a = s * tau * 6.0;
+    let r = 0.035 + 0.145 * s;
+    vec3(r * cos(a), r * sin(a), 0.0)
+  };
+  let breathe = 1.0 + 0.035 * sin(tau * 2.0 * t);
+  let hairspring = mat4_translation(
+        lay.balance_c + vec3(0.0, 0.0, 0.25))
+    * mat4_rotation_z(balance * 0.12)
+    * mat4_scale(vec3(breathe, breathe, 1.0))
+    * geometry_material(
+        geometry_sweep_tube(hair_path, 0.006, 6.0),
+        blued, 1.0, 0.40);
+
+  // main plate, bridges, chapter ring, case
+  let plate = mat4_translation(vec3(0.0, 0.0, 0.0 - 0.10))
+    * geometry_material(watch_disc(0.99, 0.06).parts,
+                        plate_col, 1.0, 0.55);
+  let bridge_col = vec3(0.52, 0.50, 0.46);
+  let train_bridge =
+    geometry_material(
+      watch_bar(lay.center_c + vec3(0.0, 0.0, 0.20),
+                lay.third_c + vec3(0.0, 0.0, 0.20),
+                0.125, 0.035).parts
+      + watch_bar(lay.third_c + vec3(0.0, 0.0, 0.20),
+                  lay.fourth_c + vec3(0.0, 0.0, 0.20),
+                  0.15, 0.035).parts
+      + mat4_translation(lay.center_c + vec3(0.0, 0.0, 0.20))
+        * watch_disc(0.095, 0.035).parts
+      + mat4_translation(lay.third_c + vec3(0.0, 0.0, 0.20))
+        * watch_disc(0.080, 0.035).parts
+      + mat4_translation(lay.fourth_c + vec3(0.0, 0.0, 0.20))
+        * watch_disc(0.075, 0.035).parts,
+      bridge_col, 1.0, 0.45);
+  let barrel_bridge =
+    geometry_material(
+      watch_bar(vec3(0.0 - 0.88, 0.62, 0.12),
+                lay.barrel_c + vec3(0.0, 0.0, 0.12),
+                0.15, 0.035).parts
+      + mat4_translation(lay.barrel_c + vec3(0.0, 0.0, 0.12))
+        * watch_disc(0.11, 0.035).parts,
+      bridge_col, 1.0, 0.45);
+  let balance_cock =
+    geometry_material(
+      watch_bar(vec3(0.0 - 0.92, 0.0 - 0.02, 0.32),
+                lay.balance_c + vec3(0.0, 0.0, 0.32),
+                0.11, 0.035).parts
+      + mat4_translation(lay.balance_c + vec3(0.0, 0.0, 0.32))
+        * watch_disc(0.085, 0.035).parts,
+      bridge_col, 1.0, 0.45);
+  let pallet_cock =
+    geometry_material(
+      watch_bar(vec3(0.0 - 0.05, 0.0 - 0.88, 0.20),
+                lay.pallet_c + vec3(0.0, 0.0, 0.20),
+                0.085, 0.030).parts
+      + mat4_translation(lay.pallet_c + vec3(0.0, 0.0, 0.20))
+        * watch_disc(0.070, 0.030).parts,
+      bridge_col, 1.0, 0.45);
+  let chapter = mat4_translation(vec3(0.0, 0.0, 0.34))
+    * geometry_material(watch_ring(0.845, 0.985, 0.030).parts,
+                        vec3(0.08, 0.09, 0.11), 1.0, 0.50);
+  let subdial = mat4_translation(lay.fourth_c + vec3(0.0, 0.0, 0.32))
+    * geometry_material(watch_ring(0.255, 0.315, 0.024).parts,
+                        vec3(0.08, 0.09, 0.11), 1.0, 0.50);
+  let case_ring = mat4_translation(vec3(0.0, 0.0, 0.10))
+    * geometry_material(
+        mat4_rotation_x(pi * 0.5)
+          * geometry_torus(1.03, 0.055, 72.0, 12.0),
+        steel, 1.0, 0.22);
+
+  // hands (blued), second hand on the fourth arbor
+  let hands =
+    mat4_translation(vec3(0.0, 0.0, 0.40))
+      * mat4_rotation_z(ang.hour)
+      * geometry_material(watch_hand(0.58, 0.055, 0.14, 0.018).parts,
+                          blued, 1.0, 0.30)
+    + mat4_translation(vec3(0.0, 0.0, 0.44))
+      * mat4_rotation_z(ang.minute)
+      * geometry_material(watch_hand(0.84, 0.042, 0.16, 0.018).parts,
+                          blued, 1.0, 0.30)
+    + mat4_translation(lay.fourth_c + vec3(0.0, 0.0, 0.38))
+      * mat4_rotation_z(ang.second)
+      * geometry_material(watch_hand(0.24, 0.016, 0.09, 0.012).parts,
+                          vec3(0.55, 0.08, 0.06), 1.0, 0.35)
+    + mat4_translation(vec3(0.0, 0.0, 0.42))
+      * geometry_material(watch_disc(0.045, 0.05).parts,
+                          steel, 1.0, 0.25);
+
+  let gears = plate + barrel_parts + barrel_lid + mainspring
+    + center_parts + third_parts + fourth_parts + escape_parts
+    + motion_parts + pallet_parts + pallet_jewels
+    + balance_parts + roller + hairspring
+    + train_bridge + barrel_bridge + balance_cock + pallet_cock
+    + chapter + subdial + case_ring + hands;
+
+  // --- instance parts: stripes, ticks, jewels, screws, crown ---
+  let stripes = collect i in range(11) {
+    let x = (f32(i) - 5.0) * 0.17;
+    let half_chord = sqrt(max(0.98 * 0.98 - x * x, 0.01)) * 0.98;
+    let shade = if mod(f32(i), 2.0) < 1.0 { 0.64 } else { 0.56 };
+    instances_one_material("geneva_stripe",
+      mat4_translation(vec3(x, 0.0, 0.0 - 0.068))
+        * mat4_scale(vec3(0.17, half_chord * 2.0, 0.006)),
+      vec3(shade, shade, shade * 1.02), 1.0, 0.50)
+  };
+  let ticks = collect i in range(60) {
+    let a = tau * f32(i) / 60.0;
+    let is_hour = mod(f32(i), 5.0) < 1.0;
+    let len = if is_hour { 0.105 } else { 0.055 };
+    let wid = if is_hour { 0.030 } else { 0.012 };
+    instances_one_material("tick",
+      mat4_translation(vec3(0.915 * cos(a), 0.915 * sin(a), 0.362))
+        * mat4_rotation_z(a)
+        * mat4_scale(vec3(len, wid, 0.012)),
+      vec3(0.85, 0.85, 0.82), 1.0, 0.45)
+  };
+  let sub_ticks = collect i in range(12) {
+    let a = tau * f32(i) / 12.0;
+    instances_one_material("sub_tick",
+      mat4_translation(lay.fourth_c
+        + vec3(0.285 * cos(a), 0.285 * sin(a), 0.338))
+        * mat4_rotation_z(a)
+        * mat4_scale(vec3(0.045, 0.014, 0.010)),
+      vec3(0.85, 0.85, 0.82), 1.0, 0.45)
+  };
+  // ruby jewel bearings on the bridges (slightly emissive)
+  let jewel_centers = [lay.center_c, lay.third_c, lay.fourth_c,
+                       lay.barrel_c, lay.balance_c, lay.pallet_c];
+  let jewel_zs = [0.225, 0.225, 0.225, 0.145, 0.345, 0.225];
+  let jewel_at = collect i in range(6) {
+    let c = jewel_centers[i];
+    let z = jewel_zs[i];
+    instances_one_material("jewel",
+      mat4_translation(c + vec3(0.0, 0.0, z))
+        * mat4_rotation_z(pi * 0.25)
+        * mat4_rotation_x(pi * 0.5)
+        * mat4_scale(vec3(0.055, 0.020, 0.055)),
+      ruby, 1.0, 0.20, vec3(0.35, 0.01, 0.02))
+  };
+  let screw_centers = [vec3(0.0 - 0.88, 0.62, 0.145),
+                       vec3(0.0 - 0.92, 0.0 - 0.02, 0.345),
+                       vec3(0.0 - 0.05, 0.0 - 0.88, 0.225),
+                       vec3(0.78, 0.55, 0.0 - 0.05),
+                       vec3(0.85, 0.0 - 0.45, 0.0 - 0.05)];
+  let screws = collect i in range(5) {
+    let c = screw_centers[i];
+    instances_one_material("screw",
+      mat4_translation(c)
+        * mat4_rotation_x(pi * 0.5)
+        * mat4_scale(vec3(0.070, 0.025, 0.070)),
+      blued, 1.0, 0.30)
+    + instances_one_material("screw_slot",
+        mat4_translation(c + vec3(0.0, 0.0, 0.014))
+          * mat4_rotation_z(f32(i) * 1.1)
+          * mat4_scale(vec3(0.058, 0.010, 0.006)),
+        steel_dark, 1.0, 0.50)
+  };
+  // arbors (steel pins through the wheels)
+  let arbor_centers = [lay.center_c, lay.third_c, lay.fourth_c,
+                       lay.escape_c, lay.balance_c, lay.pallet_c];
+  let arbors = collect i in range(6) {
+    let c = arbor_centers[i];
+    instances_one_material("arbor",
+      mat4_translation(c + vec3(0.0, 0.0, 0.08))
+        * mat4_rotation_x(pi * 0.5)
+        * mat4_scale(vec3(0.040, 0.30, 0.040)),
+      steel, 1.0, 0.25)
+  };
+  // crown + stem at 3 o'clock, strap pieces top and bottom
+  let crown = instances_one_material("crown",
+      mat4_translation(vec3(1.16, 0.0, 0.10))
+        * mat4_rotation_z(pi * 0.5)
+        * mat4_scale(vec3(0.17, 0.09, 0.17)),
+      steel, 1.0, 0.30)
+    + instances_one_material("stem",
+        mat4_translation(vec3(1.07, 0.0, 0.10))
+          * mat4_rotation_z(pi * 0.5)
+          * mat4_scale(vec3(0.05, 0.12, 0.05)),
+        steel_dark, 1.0, 0.40);
+  let strap = instances_one_material("strap",
+      mat4_translation(vec3(0.0, 1.30, 0.0 - 0.06))
+        * mat4_scale(vec3(0.62, 0.55, 0.05)),
+      vec3(0.16, 0.10, 0.06), 1.0, 0.85)
+    + instances_one_material("strap",
+        mat4_translation(vec3(0.0, 0.0 - 1.30, 0.0 - 0.06))
+          * mat4_scale(vec3(0.62, 0.55, 0.05)),
+        vec3(0.16, 0.10, 0.06), 1.0, 0.85);
+
+  let parts = instances_prefix(stripes, "plate")
+    + instances_prefix(ticks, "dial")
+    + instances_prefix(sub_ticks, "dial")
+    + instances_prefix(jewel_at, "jewels")
+    + instances_prefix(screws, "bridges")
+    + instances_prefix(arbors, "train")
+    + instances_prefix(crown, "case")
+    + instances_prefix(strap, "case");
+
+  return (gears, parts, w.tau, balance, ang.escape,
+          ang.minute, ang.hour, ang.second);
+}

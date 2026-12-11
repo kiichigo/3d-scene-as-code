@@ -8,11 +8,12 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.67、2026-12-11）
+## 現在地（v0.68、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン67件（v0.1〜v0.67、タグ60件）を積んだ時点の
-節目の整理（v0.67自体はドキュメント整理のみ）。
+マイルストーン68件（v0.1〜v0.68、タグ61件）を積んだ時点。
+直近は機械式時計のアニメーション（v0.68：輪列＋脱進機を
+実比で、テンプが運動を規定し全体が小ステップで刻む）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
@@ -59,13 +60,13 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修、未踏ドメインの新規制作＝日本庭園）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト252ケース全合格＋ツール検証群16本
+- 規模：言語テスト253ケース全合格＋ツール検証群16本
   （USD 12＋実USD pxr 9 / glTF 7 / OBJ 3 / PLY 6 /
   レンダラ 12 / 差分 23 / 干渉CLI 7 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド20 /
   LTO）。コンパイラ（`dcc/`＋`dcc.py`）約5,500行、
   ツール約7,400行、ランタイムC約5,200行、
-  シーンプログラム（lib 23ファイル・examples 49・
+  シーンプログラム（lib 25ファイル・examples 50・
   experiments 7）約9,200行、テスト（ケース含む）約7,900行。
   残候補の優先度は DESIGN.md「v0.67時点の残候補」参照。
 
@@ -154,6 +155,13 @@ python3 tools/diff_scenes.py examples/room.scene \
 python3 dcc.py run examples/crank.scene --frames 96 --dt 0.0416667
 python3 tools/preview_gif.py examples/crank.scene --frames 96 --dt 0.0416667
 python3 tools/render.py examples/crank.scene --time 0.35
+
+# 機械式時計（v0.68）: テンプ2Hz・ガンギ車のステップ送り・
+# 輪列実比（香箱8h→二番1h→三番8min→四番1min→ガンギ7.5s）。
+# 中心距離・噛み合い位相・針の比60:1:12・ロックを全フレームassert
+python3 dcc.py run examples/watch.scene --frames 41 --dt 0.05
+python3 tools/render.py examples/watch.scene --time 0.3 \
+  --azimuth 14 --elevation 18 --no-ground
 
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \

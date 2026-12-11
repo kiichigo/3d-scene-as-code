@@ -1,0 +1,62 @@
+// Gear mesh phase and watch train ratios (v0.68): pitch radii,
+// exact mesh-phase invariant, hand ratios over exact spans, and
+// escapement stepping/locking. Counts and angles only -- the
+// full movement is examples/watch.scene.
+import "../../lib/gear.scene";
+import "../../lib/watch.scene";
+
+scene {
+  // pitch radius = module * teeth / 2
+  assert "pitch radius"
+    abs(gear_pitch_radius(60, 0.011).r - 0.33) < 0.000001;
+  let wheel = gear(60, 0.011, 0.032, 0.045, 5, 0.038, 0.0);
+  assert "gear radii"
+    abs(wheel.pitch_r - 0.33) < 0.000001
+    && abs(wheel.tip_r - 0.3399) < 0.0001
+    && abs(wheel.root_r - 0.3179) < 0.0001;
+  assert "gear faces positive" geometry_face_count(wheel.parts) > 500.0;
+  assert "gear bounds are tip circle"
+    abs(geometry_bounds_max(wheel.parts).x - wheel.tip_r) < 0.001;
+
+  // mesh phase: driver tooth meets driven gap on line of centers
+  let dir = 0.7;
+  let driven = gear_mesh_angle(1.3, 60, 8, dir).angle;
+  let phase = 60.0 * (1.3 - dir) + 8.0 * (driven - dir - pi);
+  assert "mesh phase invariant"
+    abs(cos(phase) + 1.0) < 0.0001 && abs(sin(phase)) < 0.0001;
+  // driven runs opposite at the tooth ratio
+  let driven2 = gear_mesh_angle(1.3 + tau, 60, 8, dir).angle;
+  assert "mesh ratio and sense"
+    abs((driven2 - driven) + tau * 60.0 / 8.0) < 0.001;
+
+  // train periods from stepped time
+  let a0 = watch_angles(0.0);
+  assert "fourth period 60s"
+    abs((watch_angles(60.0).fourth - a0.fourth) + tau) < 0.001;
+  assert "center period 1h"
+    abs((watch_angles(3600.0).center - a0.center) + tau) < 0.001;
+  assert "escape period 7.5s"
+    abs((watch_angles(7.5).escape - a0.escape) - tau) < 0.001;
+  assert "hour ratio 12"
+    abs(abs(watch_angles(3600.0).hour - a0.hour)
+        - tau / 12.0) < 0.001;
+
+  // escapement: one pitch per balance cycle, locked between
+  // beats, half pitch per beat
+  assert "escape one pitch per cycle"
+    abs((watch_escape_angle(0.9).angle
+         - watch_escape_angle(0.4).angle) - tau / 15.0) < 0.001;
+  assert "escape locked between beats"
+    abs(watch_escape_angle(0.34).angle
+        - watch_escape_angle(0.32).angle) < 0.000001;
+  assert "escape half pitch per beat"
+    abs((watch_escape_angle(0.32).angle
+         - watch_escape_angle(0.25).angle) - tau / 30.0) < 0.001;
+  assert "balance period"
+    abs(watch_balance_angle(0.9).angle
+        - watch_balance_angle(0.4).angle) < 0.001;
+
+  output gear_pitch_radius(64, 0.0084375).r;
+  output watch_tau(0.3).tau;
+  output watch_escape_angle(0.32).angle;
+}

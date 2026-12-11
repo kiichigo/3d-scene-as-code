@@ -1,0 +1,147 @@
+// Mechanical watch (v0.68): going train + lever escapement
+// under scene(t), real seconds, displayed time starting at
+// 10:09:35. The balance (2 Hz) prescribes the motion; the escape
+// wheel steps half a tooth pitch per beat and locks between
+// beats; every train angle is derived backwards from the stepped
+// escape angle through the exact gear-mesh phase relation, so
+// the second hand ticks in 1.5-degree steps, 4 per second.
+//
+// Still render:  python3 tools/render.py examples/watch.scene
+//   --time 0.3 --azimuth 0 --elevation 14 --no-ground
+// Frames:        python3 dcc.py run examples/watch.scene
+//   --frames 41 --dt 0.05   (asserts checked every frame)
+//
+// Asserted here, from the returned angles themselves: mesh
+// center distances equal pitch-radius sums, mesh phase invariant
+// per pair, hand ratios 60:1:12 over exact time spans, escape
+// advance of one pitch per balance cycle with locking between
+// beats, balance period, stepped-time lag bound, and full
+// material coverage.
+import "../lib/watch.scene";
+import "../lib/gear.scene";
+
+scene(t: f32) {
+  let mov = watch_movement(t);
+  geometry "movement" mov.gears;
+  instance mov.parts;
+
+  note "escapement" "balance 2 Hz, escape steps half pitch per beat";
+  note "train" "barrel 8h, center 1h, third 8min, fourth 1min";
+  note "display" "skeleton chapter ring, train visible";
+
+  let lay = watch_layout();
+  let ang = watch_angles(mov.tau_t);
+
+  // center distances equal pitch-radius sums (module * teeth / 2)
+  assert "barrel-center distance"
+    abs(length(lay.center_c - lay.barrel_c)
+        - (0.010 * 80.0 + 0.010 * 10.0) * 0.5) < 0.001;
+  assert "center-third distance"
+    abs(length(lay.third_c - lay.center_c)
+        - (0.011 * 60.0 + 0.011 * 8.0) * 0.5) < 0.001;
+  assert "third-fourth distance"
+    abs(length(lay.fourth_c - lay.third_c)
+        - (0.009375 * 64.0 + 0.009375 * 8.0) * 0.5) < 0.001;
+  assert "fourth-escape distance"
+    abs(length(lay.escape_c - lay.fourth_c)
+        - (0.0084375 * 64.0 + 0.0084375 * 8.0) * 0.5) < 0.001;
+  assert "motion work distance"
+    abs(length(lay.minute_c - lay.center_c)
+        - (0.008 * 12.0 + 0.008 * 36.0) * 0.5) < 0.001
+    && abs(length(lay.minute_c - lay.center_c)
+        - (0.00768 * 40.0 + 0.00768 * 10.0) * 0.5) < 0.001;
+
+  // mesh phase invariant per pair:
+  // N_d (theta_d - phi) + N_v (theta_v - phi - pi) = pi (mod 2 pi)
+  let dir_bc = atan2(lay.center_c.y - lay.barrel_c.y,
+                     lay.center_c.x - lay.barrel_c.x);
+  let phase_bc = 80.0 * (ang.barrel - dir_bc)
+    + 10.0 * (ang.center - dir_bc - pi);
+  assert "barrel-center mesh phase"
+    abs(cos(phase_bc) + 1.0) < 0.001 && abs(sin(phase_bc)) < 0.001;
+  let dir_ct = atan2(lay.third_c.y - lay.center_c.y,
+                     lay.third_c.x - lay.center_c.x);
+  let phase_ct = 60.0 * (ang.center - dir_ct)
+    + 8.0 * (ang.third - dir_ct - pi);
+  assert "center-third mesh phase"
+    abs(cos(phase_ct) + 1.0) < 0.001 && abs(sin(phase_ct)) < 0.001;
+  let dir_tf = atan2(lay.fourth_c.y - lay.third_c.y,
+                     lay.fourth_c.x - lay.third_c.x);
+  let phase_tf = 64.0 * (ang.third - dir_tf)
+    + 8.0 * (ang.fourth - dir_tf - pi);
+  assert "third-fourth mesh phase"
+    abs(cos(phase_tf) + 1.0) < 0.001 && abs(sin(phase_tf)) < 0.001;
+  let dir_fe = atan2(lay.escape_c.y - lay.fourth_c.y,
+                     lay.escape_c.x - lay.fourth_c.x);
+  let phase_fe = 64.0 * (ang.fourth - dir_fe)
+    + 8.0 * (ang.escape - dir_fe - pi);
+  assert "fourth-escape mesh phase"
+    abs(cos(phase_fe) + 1.0) < 0.001 && abs(sin(phase_fe)) < 0.001;
+
+  // periods and hand ratios over exact spans of stepped time
+  let a0 = watch_angles(0.0);
+  let a60 = watch_angles(60.0);
+  let a3600 = watch_angles(3600.0);
+  let a28800 = watch_angles(28800.0);
+  assert "second hand rate 10s"
+    abs((watch_angles(10.0).second - a0.second)
+        + tau / 6.0) < 0.001;
+  assert "fourth wheel period 60s"
+    abs((a60.fourth - a0.fourth) + tau) < 0.001;
+  assert "minute hand half period 30min"
+    abs((watch_angles(1800.0).minute - a0.minute) + pi) < 0.001;
+  assert "center wheel period 1h"
+    abs((a3600.center - a0.center) + tau) < 0.001;
+  assert "hour hand 12h, ratio 12"
+    abs(abs(a3600.hour - a0.hour) - tau / 12.0) < 0.001;
+  assert "barrel period 8h"
+    abs(abs(a28800.barrel - a0.barrel) - tau) < 0.01;
+  assert "escape period 7.5s"
+    abs((watch_angles(7.5).escape - a0.escape) - tau) < 0.001;
+  assert "third period 8min"
+    abs(abs(watch_angles(480.0).third - a0.third) - tau) < 0.001;
+  // motion work: hour wheel turns at minute/12 (same sense)
+  let a1800 = watch_angles(1800.0);
+  assert "motion work ratio 12"
+    abs((a1800.hour_wheel - a0.hour_wheel)
+        - (a1800.minute - a0.minute) / 12.0) < 0.01;
+
+  // escapement: balance period, escape stepping and locking
+  assert "balance period 0.5s"
+    abs(watch_balance_angle(t + 0.5).angle
+        - watch_balance_angle(t).angle) < 0.001;
+  assert "balance half period flips"
+    abs(watch_balance_angle(t + 0.25).angle
+        + watch_balance_angle(t).angle) < 0.001;
+  assert "escape one pitch per cycle"
+    abs((watch_escape_angle(t + 0.5).angle
+         - watch_escape_angle(t).angle) - tau / 15.0) < 0.001;
+  // locked between beats: t=0.32 and t=0.34 are in the same
+  // beat interval past the impulse window (0.22 of the 0.25s
+  // beat interval, i.e. impulse ends at t=0.305)
+  assert "escape locked between beats"
+    abs(watch_escape_angle(0.34).angle
+        - watch_escape_angle(0.32).angle) < 0.000001;
+  assert "escape half pitch per beat"
+    abs((watch_escape_angle(0.32).angle
+         - watch_escape_angle(0.25).angle) - tau / 30.0) < 0.001;
+  // stepped time lags real time by at most half a beat
+  assert "stepped time lag bounded"
+    mov.tau_t <= t + 0.0001 && mov.tau_t >= t - 0.25;
+
+  // coverage: no hash-colored parts anywhere
+  assert "instance material coverage"
+    instances_unmaterialed_count(mov.parts) == 0.0;
+  assert "geometry material coverage"
+    geometry_unmaterialed_face_count(mov.gears) == 0.0;
+  assert "ticks present"
+    instances_count_path(mov.parts, "dial") == 72.0;
+  assert "jewels present"
+    instances_count_path(mov.parts, "jewels") == 6.0;
+
+  output mov.tau_t;
+  output mov.balance;
+  output mov.escape;
+  output geometry_face_count(mov.gears);
+  output instances_count(mov.parts);
+}

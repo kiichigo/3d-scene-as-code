@@ -1,0 +1,149 @@
+// Library: gears, pinions and an escape wheel (v0.68).
+//
+// A gear is built in its own plane (XY, axis +Z, tooth 0 centered
+// on +X) from three merged pieces: trapezoidal teeth (each one an
+// extruded profile, placed by collect), a rim ring (segment boxes)
+// and spokes + hub. There is no boolean, so a toothed outline with
+// lightening holes cannot be one extrusion; building the rim and
+// teeth separately is what makes the spoked wheel look possible at
+// all. Pinions are the same compound with spokes = 0 and a hub
+// that fills the root circle, which reads as a solid leaf pinion.
+//
+// Tooth proportions (module m, pitch radius r = m * teeth / 2,
+// circular pitch p = pi * m): addendum 0.9 m, dedendum 1.1 m, so
+// meshing tip/root circles clear by 0.2 m. Tooth thickness at the
+// pitch circle is half the circular pitch; the trapezoid flanks
+// approximate a 20-degree pressure angle (half-widths 0.30 p at
+// the root, 0.16 p at the tip), leaving backlash: a mating tip
+// (0.32 p wide) enters a root gap 0.40 p wide. This is a visual
+// trapezoid, not a true involute; the meshing *phase* relation
+// below is exact, the flank shape is not conjugate.
+//
+// Meshing: two external gears with centers along direction phi
+// (driver -> driven) mesh when a driver tooth center meets a
+// driven gap center on the line of centers:
+//   N_d * (theta_d - phi) + N_v * (theta_v - phi - pi) = pi
+// (mod 2 pi). gear_mesh_angle solves it for theta_v. The driven
+// angle runs opposite at the tooth ratio, as it must.
+
+compound gear_pitch_radius(teeth: i32, module_size: f32)
+    -> (r: f32) {
+  require "teeth >= 4" teeth >= 4;
+  require "module_size > 0" module_size > 0.0;
+  return (module_size * f32(teeth) * 0.5);
+}
+
+// Driven angle for an external mesh. center_dir is the direction
+// from the driver center to the driven center, in radians.
+compound gear_mesh_angle(driver_angle: f32, driver_teeth: i32,
+                         driven_teeth: i32, center_dir: f32)
+    -> (angle: f32) {
+  require "driver_teeth >= 4" driver_teeth >= 4;
+  require "driven_teeth >= 4" driven_teeth >= 4;
+  let ratio = f32(driver_teeth) / f32(driven_teeth);
+  return (center_dir + pi + pi / f32(driven_teeth)
+          - ratio * (driver_angle - center_dir));
+}
+
+// Rim ring + spokes + hub shared by gear and escape_wheel.
+// rim_in/rim_out are radii, axis +Z, centered on the origin.
+compound gear_rim(rim_in: f32, rim_out: f32, thickness: f32,
+                  hub_r: f32, spokes: i32, spoke_w: f32)
+    -> (parts: geometry) {
+  require "rim_out > rim_in" rim_out > rim_in;
+  require "rim_in > 0" rim_in > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  require "hub_r > 0" hub_r > 0.0;
+  require "spokes >= 0" spokes >= 0;
+  // The rim ring is a collect of overlapping segment boxes, not a
+  // lathe: geometry_lathe_profile caps profile ends to the axis,
+  // which would fill the ring into a disc.
+  let mid_r = (rim_in + rim_out) * 0.5;
+  let chord = tau * mid_r / 48.0 * 1.10;
+  let ring = collect i in range(48) {
+    mat4_rotation_z(tau * f32(i) / 48.0)
+      * mat4_translation(vec3(mid_r, 0.0, 0.0))
+      * geometry_box(vec3(rim_out - rim_in, chord, thickness))
+  };
+  let spoke_len = rim_in - hub_r + spoke_w;
+  let spoke_cx = (hub_r + rim_in) * 0.5;
+  let spoke_parts = collect i in range(spokes) {
+    let a = tau * f32(i) / f32(max(spokes, 1));
+    mat4_rotation_z(a)
+      * mat4_translation(vec3(spoke_cx, 0.0, 0.0))
+      * geometry_box(vec3(spoke_len, spoke_w, thickness * 0.8))
+  };
+  let hub = mat4_rotation_x(pi * 0.5)
+    * geometry_cylinder(hub_r, thickness * 1.7, 24.0);
+  return (ring + spoke_parts + hub);
+}
+
+// A toothed wheel or pinion. spokes = 0 with hub_r near the root
+// radius gives a solid pinion. lean shifts the tooth tips
+// tangentially (fraction of the circular pitch at the tip
+// circle); 0 for ordinary wheels.
+compound gear(teeth: i32, module_size: f32, thickness: f32,
+              hub_r: f32, spokes: i32, spoke_w: f32, lean: f32)
+    -> (parts: geometry, pitch_r: f32, tip_r: f32,
+        root_r: f32) {
+  require "teeth >= 4" teeth >= 4;
+  require "module_size > 0" module_size > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  require "hub_r > 0" hub_r > 0.0;
+  require "spokes >= 0" spokes >= 0;
+  let pitch_r = module_size * f32(teeth) * 0.5;
+  let tip_r = pitch_r + module_size * 0.9;
+  let root_r = pitch_r - module_size * 1.1;
+  require "root_r > 0" root_r > 0.0;
+  let circ_pitch = pi * module_size;
+  let w_root = circ_pitch * 0.30;
+  let w_tip = circ_pitch * 0.16;
+  let lean_off = lean * circ_pitch;
+  // One tooth pointing +X: profile plane is x (radial) / z
+  // (tangential), extruded along Y, then tipped into the XY plane.
+  let tooth = mat4_rotation_x(0.0 - pi * 0.5)
+    * geometry_extrude_profile(
+        [vec3(root_r - module_size * 0.4, 0.0, 0.0 - w_root),
+         vec3(tip_r, 0.0, lean_off - w_tip),
+         vec3(tip_r, 0.0, lean_off + w_tip),
+         vec3(root_r - module_size * 0.4, 0.0, w_root)],
+        thickness);
+  let teeth_parts = collect i in range(teeth) {
+    mat4_rotation_z(tau * f32(i) / f32(teeth)) * tooth
+  };
+  let rim_in = if spokes > 0 { root_r - module_size * 1.6 }
+               else { hub_r * 0.6 };
+  let rim = gear_rim(rim_in, root_r + module_size * 0.2,
+                     thickness, hub_r, spokes, spoke_w);
+  return (teeth_parts + rim.parts, pitch_r, tip_r, root_r);
+}
+
+// Club-tooth escape wheel: long leaning teeth on a light rim.
+// tip_r/root_r are given directly (the pallet geometry, not a
+// gear mesh, sets them). Teeth lean in the +angle (CCW) sense;
+// mirror with a negative lean for a clockwise escape wheel.
+compound escape_wheel(teeth: i32, tip_r: f32, root_r: f32,
+                      thickness: f32, lean: f32)
+    -> (parts: geometry) {
+  require "teeth >= 8" teeth >= 8;
+  require "tip_r > root_r" tip_r > root_r;
+  require "root_r > 0" root_r > 0.0;
+  require "thickness > 0" thickness > 0.0;
+  let circ_pitch = tau * tip_r / f32(teeth);
+  let w_root = circ_pitch * 0.10;
+  let w_tip = circ_pitch * 0.13;
+  let lean_off = lean * circ_pitch;
+  let tooth = mat4_rotation_x(0.0 - pi * 0.5)
+    * geometry_extrude_profile(
+        [vec3(root_r - 0.02, 0.0, 0.0 - w_root),
+         vec3(tip_r, 0.0, lean_off - w_tip),
+         vec3(tip_r * 0.985, 0.0, lean_off + w_tip),
+         vec3(root_r - 0.02, 0.0, w_root)],
+        thickness);
+  let teeth_parts = collect i in range(teeth) {
+    mat4_rotation_z(tau * f32(i) / f32(teeth)) * tooth
+  };
+  let rim = gear_rim(root_r - 0.035, root_r + 0.01, thickness,
+                     0.035, 4, 0.028);
+  return (teeth_parts + rim.parts);
+}

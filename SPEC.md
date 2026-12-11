@@ -2175,6 +2175,53 @@ compound panel_wall(cols: i32, rows: i32, width: f32,
     // グラデーション＋むらのパネル壁。XY 平面、底辺 y = 0、
     // x 中心、前面 +Z。path は panels/panel<n>
 
+// lib/gear.scene — 歯車・ピニオン・ガンギ車（v0.68）。
+// XY 平面・軸 +Z・歯0は +X 中心。台形歯（押し出しプロファイル
+// の collect）＋リム環＋スポーク＋ハブのマージで、ブーリアン
+// 無しでもスポーク付き車輪が作れる。spokes = 0 でソリッドな
+// ピニオン。歯形は台形近似（共役ではない）だが噛み合い位相は
+// 正確：N_d (theta_d - phi) + N_v (theta_v - phi - pi) = pi
+compound gear_pitch_radius(teeth: i32, module_size: f32)
+    -> (r: f32)
+    // ピッチ半径 = module * teeth / 2。require: teeth >= 4 等
+compound gear_mesh_angle(driver_angle: f32, driver_teeth: i32,
+                         driven_teeth: i32, center_dir: f32)
+    -> (angle: f32)
+    // 外歯車噛み合いの従動角。center_dir は駆動→従動の中心方向
+compound gear(teeth: i32, module_size: f32, thickness: f32,
+              hub_r: f32, spokes: i32, spoke_w: f32, lean: f32)
+    -> (parts: geometry, pitch_r: f32, tip_r: f32, root_r: f32)
+    // 歯先 +0.9 module、歯底 -1.1 module、ピッチ円上の歯厚は
+    // 円ピッチの半分。lean は歯先の接線方向ずれ（円ピッチ比）
+compound escape_wheel(teeth: i32, tip_r: f32, root_r: f32,
+                      thickness: f32, lean: f32)
+    -> (parts: geometry)
+    // クラブ歯ガンギ車。lean 正で歯先が +角度（反時計回り）へ傾く
+
+// lib/watch.scene — 機械式時計ムーブメント（v0.68）。
+// テンプ 2 Hz が運動を規定し、ガンギ車は1拍に半ピッチ進んで
+// 拍間はロック、輪列の全角度はステップしたガンギ角から
+// 噛み合い関係を逆向きに辿って導出する（秒針も小ステップで
+// 刻む）。香箱 8h → 二番車 1h → 三番車 8min → 四番車 1min →
+// ガンギ車 7.5s、モーション作業は 12:1。実例 examples/watch.scene
+compound watch_tau(t: f32)
+    -> (tau: f32, beat: f32, beat_frac: f32, impulse: f32)
+    // ステップした輪列時間 tau（実時間から最大半拍遅れる）
+compound watch_balance_angle(t: f32) -> (angle: f32)
+compound watch_escape_angle(t: f32) -> (angle: f32)
+compound watch_angles(tau_t: f32)
+    -> (barrel: f32, center: f32, third: f32, fourth: f32,
+        escape: f32, minute: f32, hour: f32, second: f32,
+        minute_wheel: f32, hour_wheel: f32)
+    // ステップ時間 tau における全車輪・針の角度（表示開始
+    // 10:09:35）。周期・比の assert は tau の差分で書く
+compound watch_movement(t: f32)
+    -> (gears: geometry, parts: instances, tau_t: f32,
+        balance: f32, escape: f32, minute: f32, hour: f32,
+        second: f32)
+    // スケルトンムーブメント全体。gears は材質付きマージ済み
+    // geometry、parts は目盛り・ルビー・ネジ等の instances
+
 ## 最小の実例
 
 ```text

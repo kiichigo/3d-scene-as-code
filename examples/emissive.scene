@@ -110,5 +110,17 @@ scene {
     instances_unmaterialed_count(parts) == 0.0;
   assert "lamp faces materialed"
     geometry_unmaterialed_face_count(lamp) == 0.0;
+  // material value queries (v0.76): glow presence and strength
+  // are assertable in-scene, not just visible in material lines
+  assert "two fire cores glow"
+    instances_emissive_count(parts) == 2.0;
+  assert "brightest core is HDR-bright"
+    instances_max_emissive(parts) > 1.0;
+  assert "paper lamp glows on every face"
+    geometry_emissive_face_count(lamp) == geometry_face_count(lamp)
+      && geometry_max_emissive(lamp) > 1.0;
+  assert "nothing transparent here"
+    instances_transparent_count(parts) == 0.0
+      && instances_min_opacity(parts) == 1.0;
   output instances_count(parts);
 }

@@ -145,4 +145,12 @@ scene {
   assert "nine leaves" instances_count_shape(plant, "leaf") == 9.0;
   assert "table top kept" instances_count_shape(table_g, "desk_top")
     == 1.0;
+  // material value queries (v0.76): the glass pane is the only
+  // transparent part, and nothing in the room glows
+  assert "only the glass is transparent"
+    instances_transparent_count(room) == 1.0
+      && instances_min_opacity(room) < 0.5;
+  assert "nothing glows"
+    instances_emissive_count(room) == 0.0
+      && instances_max_emissive(room) == 0.0;
 }

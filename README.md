@@ -8,21 +8,22 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.75、2026-12-11）
+## 現在地（v0.76、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン75件（v0.1〜v0.75、タグ69件）を積んだ時点。
-直近はgeometryの由来パス（v0.75：面グループ単位のパス＋
-部分選択＋グループAABB干渉プロキシ。実験7で観測した
-「マージで部品識別が消える」摩擦への対処）。その前は
-記述しやすさの実験7（v0.74：造形部品主体の書斎）と
-field評価の加速（v0.73）。
+マイルストーン76件（v0.1〜v0.76、タグ70件）を積んだ時点。
+直近は材質の値の問い合わせ（v0.76：発光数・透明数・
+最大発光・最小不透明度の集計を instances / geometry
+対称に。実験7で観測した「発光の有無・強さが assert
+できない」摩擦への対処）。その前はgeometryの由来パス
+（v0.75）と記述しやすさの実験7（v0.74：造形部品主体の
+書斎）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み167本（全一覧は SPEC.md）。
+  組み込み175本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -32,7 +33,8 @@ field評価の加速（v0.73）。
   単位の由来パス＋部分選択 v0.75）と部分差し替え、構造的差分、干渉チェック
   （geometry 同士／instances とのグループAABBプロキシ含む）、接続座標系（接続口の `frame` 型付け v0.60）、
   キーフレーム補間（線形／smoothstep／Catmull-Rom）、
-  色・材質属性（発光 v0.57 含む）とカバレッジ問い合わせ、
+  色・材質属性（発光 v0.57 含む）とカバレッジ／値の
+  問い合わせ（発光数・透明数・最大発光・最小不透明度、v0.76）、
   意味的注釈（note）、
   前提条件（require）。lib には椅子・机・階段・部屋・壁・IK
   （6DOF含む）・スキニング・クランク機構・布シミュレーション・
@@ -72,7 +74,7 @@ field評価の加速（v0.73）。
   シーンの改修、未踏ドメインの新規制作＝日本庭園、
   造形部品主体の新規制作＝書斎）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト262ケース全合格＋ツール検証群18本
+- 規模：言語テスト264ケース全合格＋ツール検証群18本
   （USD 13＋実USD pxr 11 / glTF 8 / OBJ 4 / PLY 6 /
   テクスチャベイク 35 /
   レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
@@ -261,6 +263,13 @@ python3 tools/export_obj.py examples/geometry_materials.scene
 # unmaterialed == 0.0）。実験5カフェに実例あり
 python3 dcc.py run experiments/exp_f_cafe2.scene --summary
 
+# 材質の値の問い合わせ（v0.76）: emissive_count /
+# transparent_count / max_emissive / min_opacity（geometryは
+# 面数版）で「ランプが光る・どれだけ強い」「ガラスだけ
+# 透明」を assert できる。実例は examples/emissive.scene と
+# examples/materials.scene の assert
+python3 dcc.py run examples/emissive.scene
+
 # 意味的注釈（v0.39）: note "key" "text"; / note "対象パス" "key" "text";
 # で検証不能な意図（窓側・来客用椅子・店員通路）を機械可読に残す。
 # --summary 末尾に再掲され、diff_scenes は注釈変更を報告する
@@ -435,7 +444,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全158本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全175本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
@@ -447,6 +456,8 @@ scene {
   one_material/material/color/emissive（色・不透明度・粗さ・発光、
   v0.37/v0.57）、
   material_count/unmaterialed_count（材質カバレッジ、v0.49）、
+  emissive_count/transparent_count/max_emissive/min_opacity
+  （材質の値の集計、v0.76）、
   to_geometry（箱部品のメッシュ化、v0.59）、
   overlap/penetration/overlap_depth（部品ペアAABB干渉、接触は除く）、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
@@ -454,7 +465,9 @@ scene {
   geometry_empty/merge/transform/weld/vertex_count/face_count/
   bounds_min/bounds_max/volume/closed/material/color/emissive
   （面ごとの色・不透明度・粗さ・発光、v0.38/v0.57）、
-  material_face_count/unmaterialed_face_count（v0.49）と生成操作
+  material_face_count/unmaterialed_face_count（v0.49）、
+  emissive_face_count/transparent_face_count/max_emissive/
+  min_opacity（v0.76）と生成操作
   geometry_box/rounded_box（丸み付き箱、v0.69）/sphere/cylinder/
   lathe_band/disc/torus/helix_tube/
   extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。

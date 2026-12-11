@@ -1,0 +1,3 @@
+scene {
+  output geometry_max_emissive(instances_empty());
+}

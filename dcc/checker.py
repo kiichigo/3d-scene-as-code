@@ -207,6 +207,23 @@ BUILTINS = {
     # instances_filter_path for a per-group check.
     "instances_material_count": [(["instances"], "f32")],
     "instances_unmaterialed_count": [(["instances"], "f32")],
+    # Material value queries (v0.76): aggregates over explicit
+    # material values, so "the lamp glows" / "the glass is
+    # transparent" are in-scene asserts (experiment 7 could
+    # check coverage but not emissive presence or strength).
+    # emissive_count: elements with any emissive component > 0.
+    # transparent_count: elements with opacity < 1 (unmaterialed
+    # elements are opaque shape-name coloring, so they never
+    # count). max_emissive: largest emissive component anywhere
+    # (0 when nothing glows, empty included). min_opacity:
+    # smallest opacity (unmaterialed counts as 1; empty set 1,
+    # the identity, so "nothing transparent" reads min == 1).
+    # Aggregates only -- no per-element material readback;
+    # compose with filter/filter_path for a per-group check.
+    "instances_emissive_count": [(["instances"], "f32")],
+    "instances_transparent_count": [(["instances"], "f32")],
+    "instances_max_emissive": [(["instances"], "f32")],
+    "instances_min_opacity": [(["instances"], "f32")],
     # Bake a part set into a mesh (v0.59): each element's unit box
     # becomes 8 vertices / 12 faces under its transform, explicit
     # materials become per-face slots (deduplicated), unmaterialed
@@ -284,6 +301,17 @@ BUILTINS = {
     # faces with a material slot vs slot -1 (name coloring).
     "geometry_material_face_count": [(["geometry"], "f32")],
     "geometry_unmaterialed_face_count": [(["geometry"], "f32")],
+    # Material value queries (v0.76), the face-level mirror of
+    # the instances aggregates above: faces whose material slot
+    # glows (any emissive component > 0) / is transparent
+    # (opacity < 1; slot -1 faces are opaque name coloring),
+    # the largest emissive component over all faces (0 when
+    # none), and the smallest opacity (slot -1 counts as 1;
+    # empty mesh 1).
+    "geometry_emissive_face_count": [(["geometry"], "f32")],
+    "geometry_transparent_face_count": [(["geometry"], "f32")],
+    "geometry_max_emissive": [(["geometry"], "f32")],
+    "geometry_min_opacity": [(["geometry"], "f32")],
     # Provenance paths on geometry (v0.75): face groups carry
     # author-assigned paths (geometry_prefix & friends are
     # SPECIAL_BUILTINS below, like the instances forms). The

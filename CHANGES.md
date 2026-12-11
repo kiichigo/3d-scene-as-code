@@ -2078,9 +2078,32 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   検証に各1件追加、全合格。境界消去維持。
   組み込みは167本。
 
+## 2026-12-11 v0.76 材質の値の問い合わせ
+
+- 実験7（書斎）の摩擦への対処：材質カバレッジ（有無、
+  v0.49）は assert できたが、発光の有無・強さと透明は
+  クエリできず、値は出力の material 行を読むしかなかった。
+  集計8本を追加：instances の `instances_emissive_count` /
+  `instances_transparent_count` / `instances_max_emissive` /
+  `instances_min_opacity` と、面単位で対称な geometry の
+  `geometry_emissive_face_count` /
+  `geometry_transparent_face_count` /
+  `geometry_max_emissive` / `geometry_min_opacity`。
+- 判定は厳密（発光成分 > 0、不透明度 < 1。設定時に
+  クランプ済み）。材質なし要素／スロット -1 面は不透明・
+  無発光として扱い、空集合・空メッシュは個数と最大が 0、
+  min_opacity が 1（単位元）。個別要素の材質読み戻しと
+  色・粗さの集計は入れない（グループ単位は filter /
+  filter_path との合成、理由は DESIGN.md v0.76 節）。
+- 実例：examples/emissive.scene に発光の個数・強さ・
+  透明なし、examples/materials.scene に「透明なのは
+  ガラスだけ」「何も光らない」の assert を追加。
+  言語テスト264ケース（新規2件）全合格。境界消去維持。
+  組み込みは175本。
+
 ## 現在の状態
 
-- テスト262ケース全合格＋プレビューZバッファの単体確認
+- テスト264ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証35件（v0.72）
   ＋glTFエクスポート検証8件

@@ -1007,6 +1007,58 @@ float rt_instances_unmaterialed_count(RtInstances *a) {
     return (float)n;
 }
 
+/* Material value queries (v0.76). Experiment 7 could assert
+ * material coverage (v0.49) but not that a lamp actually glows
+ * or how strongly, nor that glass stayed transparent: the
+ * values were only visible in the output material lines.
+ * Aggregates over explicit materials, exact thresholds (no
+ * epsilon: emissive components are clamped to [0, 100] and
+ * opacity to [0, 1] when set, so > 0 / < 1 are clean tests).
+ * Unmaterialed elements are opaque shape-name coloring: never
+ * emissive, never transparent, opacity 1 for the minimum.
+ * Empty set: counts and max are 0, min_opacity is 1 (the
+ * identity, so "nothing transparent" reads min == 1). */
+static int material_glows(const float emissive[3]) {
+    return emissive[0] > 0.0f || emissive[1] > 0.0f ||
+           emissive[2] > 0.0f;
+}
+
+float rt_instances_emissive_count(RtInstances *a) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (a->items[i].has_material &&
+            material_glows(a->items[i].emissive))
+            n++;
+    return (float)n;
+}
+
+float rt_instances_transparent_count(RtInstances *a) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (a->items[i].has_material && a->items[i].opacity < 1.0f)
+            n++;
+    return (float)n;
+}
+
+float rt_instances_max_emissive(RtInstances *a) {
+    float m = 0.0f;
+    for (int i = 0; i < a->count; i++) {
+        if (!a->items[i].has_material) continue;
+        for (int c = 0; c < 3; c++)
+            if (a->items[i].emissive[c] > m)
+                m = a->items[i].emissive[c];
+    }
+    return m;
+}
+
+float rt_instances_min_opacity(RtInstances *a) {
+    float m = 1.0f;
+    for (int i = 0; i < a->count; i++)
+        if (a->items[i].has_material && a->items[i].opacity < m)
+            m = a->items[i].opacity;
+    return m;
+}
+
 /* One material line (instances "material", geometry
  * "geometry_material"): color, opacity, roughness, and the
  * emissive triplet only when some component is nonzero (v0.57),
@@ -2939,6 +2991,51 @@ float rt_geometry_unmaterialed_face_count(RtGeometry *a) {
     for (int i = 0; i < a->fcount; i++)
         if (a->face_mat[i] < 0) n++;
     return (float)n;
+}
+
+/* Material value queries (v0.76), the face-level mirror of the
+ * instances aggregates: a face counts when its material slot
+ * glows / is transparent; slot -1 faces are opaque name
+ * coloring (never counted, opacity 1 for the minimum). Empty
+ * mesh: counts and max are 0, min_opacity is 1. Faces are
+ * counted, not table entries, so a merged mesh reports how
+ * much of its surface glows, matching the coverage counts. */
+float rt_geometry_emissive_face_count(RtGeometry *a) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_mat[i] >= 0 &&
+            material_glows(a->materials[a->face_mat[i]].emissive))
+            n++;
+    return (float)n;
+}
+
+float rt_geometry_transparent_face_count(RtGeometry *a) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_mat[i] >= 0 &&
+            a->materials[a->face_mat[i]].opacity < 1.0f)
+            n++;
+    return (float)n;
+}
+
+float rt_geometry_max_emissive(RtGeometry *a) {
+    float m = 0.0f;
+    for (int i = 0; i < a->fcount; i++) {
+        if (a->face_mat[i] < 0) continue;
+        const float *e = a->materials[a->face_mat[i]].emissive;
+        for (int c = 0; c < 3; c++)
+            if (e[c] > m) m = e[c];
+    }
+    return m;
+}
+
+float rt_geometry_min_opacity(RtGeometry *a) {
+    float m = 1.0f;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_mat[i] >= 0 &&
+            a->materials[a->face_mat[i]].opacity < m)
+            m = a->materials[a->face_mat[i]].opacity;
+    return m;
 }
 
 /* ---- provenance paths on geometry (v0.75) ----

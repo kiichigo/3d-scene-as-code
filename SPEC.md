@@ -512,6 +512,22 @@ emissive）を持てる。持たない要素は従来通り形状名で色が決
   `instances_filter_path` と合成する：
   `instances_unmaterialed_count(
      instances_filter_path(parts, "cafe/chairs"))`。
+- 材質の値の問い合わせ（v0.76）：集計4本。いずれも f32。
+  - `instances_emissive_count(a)`：発光成分のどれかが正の
+    要素数。「ランプが光っている」は
+    `instances_emissive_count(parts) == 1.0`。
+  - `instances_transparent_count(a)`：不透明度が 1 未満の
+    要素数。材質なし要素は形状名色で不透明なので数えない。
+  - `instances_max_emissive(a)`：全要素・全成分を通じた
+    発光成分の最大値。何も光らなければ 0（空集合含む）。
+    強さの主張は `instances_max_emissive(parts) > 1.0`。
+  - `instances_min_opacity(a)`：不透明度の最小値。材質なし
+    要素は 1 として扱い、空集合は 1（「透明なものは無い」
+    は `instances_min_opacity(parts) == 1.0` と読める）。
+  判定は厳密（発光 > 0、不透明度 < 1。設定時にクランプ
+  済みなので境界は綺麗）。グループ単位はカバレッジと同じく
+  `instances_filter` / `instances_filter_path` と合成する。
+  個別要素の材質読み戻しは無い（集計のみ）。
 
 出力では材質を持つ要素の instance 行の直後に
 `material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]`
@@ -983,6 +999,16 @@ collect・全体変換・weld・skin を通して保持される。
   `geometry_face_count(g)`、空メッシュはどちらも 0。全面材質の
   カバレッジ主張は
   `geometry_unmaterialed_face_count(g) == 0.0`。
+- 材質の値の問い合わせ（v0.76、面単位で instances と対称）：
+  `geometry_emissive_face_count(g)`（発光成分のどれかが正の
+  面数）／ `geometry_transparent_face_count(g)`（不透明度
+  1 未満の面数。スロット -1 の面は不透明で数えない）／
+  `geometry_max_emissive(g)`（発光成分の最大値、何も
+  光らなければ 0）／ `geometry_min_opacity(g)`（不透明度の
+  最小値、スロット -1 は 1、空メッシュは 1）。数えるのは
+  材質テーブル要素ではなく面なので、「表面のどれだけが
+  光るか」がそのまま出る。グループ単位は
+  `geometry_filter_path` と合成する。
 - 異なる材質のメッシュ同士のマージ（`+` / collect）は両方の
   材質を保持する：テーブルは連結され（完全一致する材質は
   重複排除）、面スロットは付け替えられる。片方が勝つ・黙って
@@ -1732,6 +1758,10 @@ instances_emissive(a, emissive: vec3) -> instances
     // 無ければ黒 / 1 / 0.6 の純粋な発光体）
 instances_material_count(a) -> f32     // 明示材質を持つ要素数（v0.49）
 instances_unmaterialed_count(a) -> f32 // 形状名色に落ちる要素数
+instances_emissive_count(a) -> f32     // 発光する要素数（v0.76）
+instances_transparent_count(a) -> f32  // 不透明度1未満の要素数
+instances_max_emissive(a) -> f32       // 発光成分の最大値（無ければ0）
+instances_min_opacity(a) -> f32        // 不透明度の最小値（材質なし・空は1）
 instances_to_geometry(a) -> geometry   // 箱部品をメッシュにベイク（v0.59）
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
@@ -1780,6 +1810,10 @@ geometry_emissive(g, emissive: vec3) -> geometry
     // 既定 黒 / 1 / 0.6）
 geometry_material_face_count(g) -> f32     // 材質スロットを持つ面数（v0.49）
 geometry_unmaterialed_face_count(g) -> f32 // スロット -1 の面数
+geometry_emissive_face_count(g) -> f32     // 発光する面数（v0.76）
+geometry_transparent_face_count(g) -> f32  // 不透明度1未満の面数
+geometry_max_emissive(g) -> f32            // 発光成分の最大値（無ければ0）
+geometry_min_opacity(g) -> f32             // 不透明度の最小値（-1面・空は1）
 geometry_prefix(g, path: path) -> geometry // 面グループ由来パスを前置（v0.75）
 geometry_prefix(g, path: path, index) -> geometry
     // 番号セグメント付き（instances_prefix と同じ規約）

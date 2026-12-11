@@ -433,7 +433,8 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   付ける（配置トランスフォームと同じ側）。階層に埋め込むたびに
   前置が積み重なる：椅子に `"chairs/chair1"`、部屋全体に `"room"`
   を付けると `room/chairs/chair1/leg` になる。
-- `instances_prefix(a, "chair", i)`：番号付きの形。`i`（f32）が
+- `instances_prefix(a, "chair", i)`：番号付きの形。`i`（f32 でも
+  i32 でもよい。実験4で i32 が通ることを確認し明記）が
   1セグメントとして追加され `chair/2/leg` になる。collect の
   反復番号をそのまま渡すのが定型で、グループ（`"chair"`）と
   個体（`"chair/2"`）の両方が名指しできる。番号は丸めて
@@ -514,6 +515,18 @@ assert "third chair replaced, identity kept"
   （上記の旧ポート注意と同じ定型）。
 - 公開するパラメータは「作り直しに必要なもの」に限る。内部の
   派生値（板厚など部品コンパウンド内部の定数）は公開しない。
+  集合全体の再構築に要る入力（個数・間隔・色など）は含めてよい。
+- 可変個数の部品（椅子N脚など）の配置フレームは `mat4[]` で返し、
+  配列インデックスと由来パスの番号セグメントを一致させる
+  （`chair_frames[k]` ↔ `chairs/chair/<k>`）。並び順の定義は
+  コンパウンドのコメントに明記すること（実験4）。
+- 高さパラメータの基準面は既存 lib で未統一（desk の `h` は
+  天板中心、chair の `seat_h` は座面中心）。新規コンパウンドは
+  基準面をコメントに明記すること。天板・カウンター等の作業面は
+  上面を基準にするのが読みやすい（実験4の両担当が独立に採用）。
+- 人が立つ側のフレーム（`customer_frame` / `staff_frame` 等）は
+  接続口フレームの応用で、原点は立つ位置の床、局所+Z は家具から
+  立つ人へ向かう外向き法線（実験4で採用。立つ人の正面はその逆）。
 
 ### 干渉チェック（v0.17）
 
@@ -1426,6 +1439,35 @@ compound wall_one(width: f32, height: f32, thickness: f32,
     // 単一開口（窓・入口）の便宜形。opening_w/h はクランプ後の
     // 実際の寸法。実例 examples/wall.scene
 ```
+
+// lib/exp4_counter.scene — ベーカリーのショーケースカウンター
+// （実験4・担当A）。原点は床中心、客側 +Z、店員側 -Z。
+// counter_h は天板上面、display_h はその上のケース高さ。
+// 由来パス case / cabinet / top、配置フレーム＋元パラメータ、
+// customer_frame / staff_frame（立つ側フレーム）を公開
+compound bakery_counter(w: f32, d: f32, counter_h: f32,
+                        display_h: f32, shelf_levels: i32,
+                        tray_cols: i32, door_count: i32)
+    -> (parts: instances, case_parts: instances,
+        cabinet_parts: instances, top_parts: instances,
+        case_frame: mat4, cabinet_frame: mat4,
+        customer_frame: mat4, staff_frame: mat4, ...)
+
+// lib/exp4_table_set.scene — テーブル＋椅子セット（実験4・担当B）。
+// 原点は卓中心下の床、長軸X、+Z長辺側が正面。table_h は天板上面。
+// 由来パス table / chairs/chair/<k>、chair_frames: mat4[] と
+// 全入力パラメータのエコー、footprint_min/max、valid を公開
+compound cafe_table(table_w: f32, table_d: f32, table_h: f32)
+    -> (parts: instances, top_y: f32)
+compound table_set(table_w: f32, table_d: f32, table_h: f32,
+                   side_chairs: i32, end_chairs: i32,
+                   chair_seat_w: f32, chair_seat_d: f32,
+                   chair_seat_h: f32, chair_back_h: f32,
+                   chair_gap: f32, chair_color: vec3)
+    -> (parts: instances, table_parts: instances,
+        chair_parts: instances, table_frame: mat4,
+        chair_frames: mat4[], chair_count: i32, top_y: f32,
+        footprint_min: vec3, footprint_max: vec3, valid: bool, ...)
 
 ## 最小の実例
 

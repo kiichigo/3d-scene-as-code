@@ -1,0 +1,325 @@
+// Library: bakery showcase counter (experiment 4, maker A).
+//
+// Local frame (whole counter): origin at floor center, customer
+// side faces +Z, staff side is -Z, width along X, depth along Z.
+// Units are meters. The glass display case sits on the countertop
+// toward the customer side; the countertop strip left behind it
+// (staff side) is the work surface. Storage (drawers + doors)
+// opens on the staff side; the customer side below the glass is a
+// slatted front panel.
+//
+// Provenance paths: the counter assigns identity to what it places
+// -- "case", "cabinet", "top" -- and the sub-compounds add their
+// own inner paths (case/shelf/<tier>/..., cabinet/door/<i>/...),
+// so a whole sub-assembly can be removed or replaced by path
+// (instances_without_path(parts, "case")).
+//
+// Placement frames and source parameters: for each placed
+// sub-assembly the counter publishes the placement frame (local
+// frame -> counter frame) and the parameters it was built with,
+// so a replacement can be rebuilt in place without copying magic
+// numbers, e.g.
+//   case_frame * bakery_display_case(case_w, case_d, case_h,
+//                                   shelf_levels + 1, tray_cols).parts
+// The frames/params record the original placement; after an
+// override, re-derive current sets from the final parts with
+// instances_filter_path.
+//
+// Assumptions (no validation in the language; caller's
+// responsibility): w >= 1.2, d >= 0.8, counter_h >= 0.7,
+// display_h >= 0.4, shelf_levels >= 1, tray_cols >= 1,
+// door_count >= 1, and each display tier is tall enough for a
+// tray plus loaves (display_h / shelf_levels >~ 0.13).
+
+// Glass display case: base, corner posts, front/side glass,
+// sliding glass doors on the staff side (-Z), glass shelves, and
+// trays of loaves with price tags on every tier.
+// Local frame: origin at the center of the case base (bottom),
+// front faces +Z. shelf_levels counts display tiers including the
+// bottom tier (which stands on the case base); the glass shelves
+// are the tiers above it. shelf_ys are the tier surface heights
+// in the case's local frame, bottom tier first.
+compound bakery_display_case(case_w: f32, case_d: f32, case_h: f32,
+                             shelf_levels: i32, tray_cols: i32)
+    -> (parts: instances, shelf_ys: f32[], tier_h: f32) {
+  let base_t = 0.04;        // display floor thickness
+  let top_t = 0.03;         // case top panel thickness
+  let post = 0.03;          // corner post section
+  let glass_t = 0.008;
+  let interior_h = case_h - base_t - top_t;
+  let tier_h = interior_h / f32(shelf_levels);
+  let glass_y = base_t + interior_h * 0.5;
+  let post_x = case_w * 0.5 - post * 0.5;
+  let post_z = case_d * 0.5 - post * 0.5;
+
+  let base = instances_one_material("case_base",
+    mat4_translation(vec3(0.0, base_t * 0.5, 0.0))
+      * mat4_scale(vec3(case_w, base_t, case_d)),
+    vec3(0.23, 0.13, 0.07), 1.0, 0.4);
+  let top = instances_one_material("case_top",
+    mat4_translation(vec3(0.0, case_h - top_t * 0.5, 0.0))
+      * mat4_scale(vec3(case_w, top_t, case_d)),
+    vec3(0.23, 0.13, 0.07), 1.0, 0.35);
+  let posts = collect pi in range(4) {
+    let sx = if pi % 2 == 0 { 1.0 } else { -1.0 };
+    let sz = if pi < 2 { 1.0 } else { -1.0 };
+    instances_one_material("case_post",
+      mat4_translation(vec3(sx * post_x, glass_y, sz * post_z))
+        * mat4_scale(vec3(post, interior_h, post)),
+      vec3(0.05, 0.05, 0.05), 1.0, 0.4)
+  };
+  // front glass between the posts, centered in the post depth
+  let front_glass = instances_one_material("case_glass_front",
+    mat4_translation(vec3(0.0, glass_y, post_z))
+      * mat4_scale(vec3(case_w - 2.0 * post, interior_h, glass_t)),
+    vec3(0.55, 0.75, 0.85), 0.18, 0.05);
+  let side_glass = collect si in range(2) {
+    let sx = if si == 0 { -1.0 } else { 1.0 };
+    instances_one_material("case_glass_side",
+      mat4_translation(vec3(sx * post_x, glass_y, 0.0))
+        * mat4_scale(vec3(glass_t, interior_h, case_d - 2.0 * post)),
+      vec3(0.55, 0.75, 0.85), 0.18, 0.05)
+  };
+  // staff-side sliding doors: two panes overlapping in X at the
+  // middle, offset in Z so they pass each other without touching
+  let back_glass = collect bi in range(2) {
+    let sx = if bi == 0 { -1.0 } else { 1.0 };
+    let pane_w = (case_w - 2.0 * post) * 0.5 + 0.02;
+    let pane = instances_one_material("case_glass_back",
+      mat4_translation(vec3(sx * (pane_w * 0.5 - 0.02), glass_y,
+                            -post_z + sx * 0.005))
+        * mat4_scale(vec3(pane_w, interior_h, glass_t)),
+      vec3(0.55, 0.75, 0.85), 0.18, 0.05);
+    let handle = instances_one_material("case_door_handle",
+      mat4_translation(vec3(sx * 0.05, glass_y,
+                            -post_z + sx * 0.005 - 0.014))
+        * mat4_scale(vec3(0.015, 0.16, 0.02)),
+      vec3(0.55, 0.38, 0.12), 1.0, 0.3);
+    pane + handle
+  };
+
+  // glass shelves for the tiers above the bottom one; each shelf
+  // top surface is that tier's display surface
+  let shelves = collect lvl in range(shelf_levels - 1) {
+    let surf_y = base_t + f32(lvl + 1) * tier_h;
+    instances_prefix(
+      instances_one_material("display_shelf",
+        mat4_translation(vec3(0.0, surf_y - 0.005, -0.02))
+          * mat4_scale(vec3(case_w - 0.08, 0.01, case_d - 0.12)),
+        vec3(0.55, 0.75, 0.85), 0.3, 0.05),
+      "shelf", f32(lvl + 1))
+  };
+
+  // trays of loaves on every tier, price tag in front of each tray
+  let tray_area_w = case_w - 0.16;
+  let tray_pitch = tray_area_w / f32(tray_cols);
+  let tray_w = tray_pitch - 0.03;
+  let tray_d = case_d - 0.2;
+  let tiers = collect lvl in range(shelf_levels) {
+    let surf_y = base_t + f32(lvl) * tier_h;
+    instances_prefix(collect col in range(tray_cols) {
+      let tray_x = -tray_area_w * 0.5 + tray_pitch * (f32(col) + 0.5);
+      let tray = instances_one_material("bread_tray",
+        mat4_translation(vec3(tray_x, surf_y + 0.0075, -0.02))
+          * mat4_scale(vec3(tray_w, 0.015, tray_d)),
+        vec3(0.45, 0.32, 0.18), 1.0, 0.7);
+      let loaves = collect lx in range(3) {
+        collect lz in range(2) {
+          let loaf_w = tray_w / 3.0 - 0.02;
+          let loaf_x = tray_x - tray_w / 3.0
+            + f32(lx) * (tray_w / 3.0);
+          let loaf_z = -0.02 + (f32(lz) - 0.5) * (tray_d * 0.5);
+          let shade = (lvl + col + lx + lz) % 3;
+          let bread_color = if shade == 0 { vec3(0.45, 0.22, 0.07) }
+            else { if shade == 1 { vec3(0.55, 0.32, 0.11) }
+                   else { vec3(0.34, 0.17, 0.06) } };
+          instances_one_material("bread_loaf",
+            mat4_translation(vec3(loaf_x, surf_y + 0.015 + 0.035,
+                                  loaf_z))
+              * mat4_scale(vec3(loaf_w, 0.07, tray_d * 0.38)),
+            bread_color, 1.0, 0.8)
+        }
+      };
+      let tag = instances_one_material("price_tag",
+        mat4_translation(vec3(tray_x, surf_y + 0.02,
+                              case_d * 0.5 - 0.09))
+          * mat4_scale(vec3(0.07, 0.04, 0.005)),
+        vec3(0.9, 0.88, 0.82), 1.0, 0.6);
+      instances_prefix(tray + loaves + tag, "tray", f32(col))
+    }, "shelf", f32(lvl))
+  };
+
+  let shelf_ys = collect lvl in range(shelf_levels) {
+    base_t + f32(lvl) * tier_h
+  };
+  return (parts: base + top + posts + front_glass + side_glass
+            + back_glass + shelves + tiers,
+          shelf_ys: shelf_ys, tier_h: tier_h);
+}
+
+// Counter cabinet under the countertop: recessed plinth, side
+// panels, slatted customer front (+Z), drawer row and storage
+// doors with handles on the staff side (-Z).
+// Local frame: origin at floor center, front faces +Z. The top of
+// the cabinet is y = cab_h (the countertop slab sits on it).
+compound bakery_counter_cabinet(cab_w: f32, cab_d: f32, cab_h: f32,
+                                door_count: i32)
+    -> (parts: instances) {
+  let panel_t = 0.03;
+  let plinth_h = 0.09;
+  let body_h = cab_h - plinth_h;
+  let body_y = plinth_h + body_h * 0.5;
+
+  let plinth = instances_one_material("cabinet_plinth",
+    mat4_translation(vec3(0.0, plinth_h * 0.5, -0.03))
+      * mat4_scale(vec3(cab_w - 0.12, plinth_h, cab_d - 0.16)),
+    vec3(0.08, 0.08, 0.08), 1.0, 0.7);
+  let sides = collect si in range(2) {
+    let sx = if si == 0 { -1.0 } else { 1.0 };
+    instances_one_material("cabinet_side",
+      mat4_translation(vec3(sx * (cab_w * 0.5 - panel_t * 0.5),
+                            body_y, 0.0))
+        * mat4_scale(vec3(panel_t, body_h, cab_d)),
+      vec3(0.16, 0.28, 0.20), 1.0, 0.6)
+  };
+  // customer front panel, set back so the slats sit flush with
+  // the side panels' front faces
+  let front = instances_one_material("cabinet_front",
+    mat4_translation(vec3(0.0, body_y, cab_d * 0.5 - 0.035))
+      * mat4_scale(vec3(cab_w - 2.0 * panel_t, body_h, panel_t)),
+    vec3(0.16, 0.28, 0.20), 1.0, 0.6);
+  let slat_count = max(2, i32(round(cab_w / 0.2)));
+  let slat_spacing = (cab_w - 0.24) / f32(slat_count - 1);
+  let slats = collect sli in range(slat_count) {
+    instances_one_material("front_slat",
+      mat4_translation(vec3(-(cab_w - 0.24) * 0.5
+                              + f32(sli) * slat_spacing,
+                            plinth_h + 0.06
+                              + (body_h - 0.14) * 0.5,
+                            cab_d * 0.5 - 0.01))
+        * mat4_scale(vec3(0.04, body_h - 0.14, 0.02)),
+      vec3(0.35, 0.22, 0.12), 1.0, 0.55)
+  };
+  let bottom = instances_one_material("cabinet_bottom",
+    mat4_translation(vec3(0.0, plinth_h + 0.015, -0.0125))
+      * mat4_scale(vec3(cab_w - 2.0 * panel_t, panel_t,
+                        cab_d - 0.075)),
+    vec3(0.16, 0.28, 0.20), 1.0, 0.6);
+
+  // staff side: drawer row on top, storage doors below
+  let drawer_h = 0.16;
+  let door_top = cab_h - drawer_h - 0.02;
+  let door_bottom = plinth_h + panel_t;
+  let door_h = door_top - door_bottom;
+  let inner_w = cab_w - 2.0 * panel_t;
+  let bay_pitch = inner_w / f32(door_count);
+  let bays = collect di in range(door_count) {
+    let bay_x = -inner_w * 0.5 + bay_pitch * (f32(di) + 0.5);
+    let drawer = instances_one_material("cabinet_drawer",
+      mat4_translation(vec3(bay_x, cab_h - drawer_h * 0.5,
+                            -(cab_d * 0.5 - 0.0125)))
+        * mat4_scale(vec3(bay_pitch - 0.01, drawer_h, 0.025)),
+      vec3(0.20, 0.34, 0.24), 1.0, 0.55);
+    let drawer_handle = instances_one_material("drawer_handle",
+      mat4_translation(vec3(bay_x, cab_h - drawer_h * 0.5,
+                            -(cab_d * 0.5 + 0.01)))
+        * mat4_scale(vec3(0.18, 0.02, 0.02)),
+      vec3(0.55, 0.38, 0.12), 1.0, 0.3);
+    let door = instances_one_material("cabinet_door",
+      mat4_translation(vec3(bay_x, door_bottom + door_h * 0.5,
+                            -(cab_d * 0.5 - 0.0125)))
+        * mat4_scale(vec3(bay_pitch - 0.01, door_h, 0.025)),
+      vec3(0.20, 0.34, 0.24), 1.0, 0.55);
+    let door_handle = instances_one_material("door_handle",
+      mat4_translation(vec3(bay_x + bay_pitch * 0.32,
+                            door_top - 0.14,
+                            -(cab_d * 0.5 + 0.01)))
+        * mat4_scale(vec3(0.02, 0.18, 0.02)),
+      vec3(0.55, 0.38, 0.12), 1.0, 0.3);
+    instances_prefix(drawer + drawer_handle + door + door_handle,
+                     "door", f32(di))
+  };
+
+  return (parts: plinth + sides + front + slats + bottom + bays);
+}
+
+// The whole counter. counter_h is the countertop surface height,
+// display_h the glass case height above it, so the total height
+// is counter_h + display_h. The case depth is derived from d
+// (62% of it, front inset 0.04 from the cabinet front), leaving
+// worktop_depth of staff work surface behind the case.
+// customer_frame / staff_frame are connection frames at floor
+// level on each side: origin at the counter's front/back face
+// center, +Z pointing away from the counter (toward whoever
+// stands there), +Y up.
+compound bakery_counter(w: f32, d: f32, counter_h: f32,
+                        display_h: f32, shelf_levels: i32,
+                        tray_cols: i32, door_count: i32)
+    -> (parts: instances, case_parts: instances,
+        cabinet_parts: instances, top_parts: instances,
+        case_frame: mat4, cabinet_frame: mat4,
+        customer_frame: mat4, staff_frame: mat4,
+        case_w: f32, case_d: f32, case_h: f32,
+        shelf_levels: i32, tray_cols: i32,
+        cabinet_w: f32, cabinet_d: f32, cabinet_h: f32,
+        door_count: i32,
+        counter_top_y: f32, total_h: f32, worktop_depth: f32,
+        shelf_ys: f32[]) {
+  let top_t = 0.04;  // countertop slab thickness
+  let cabinet_h = counter_h - top_t;
+  let case_w = w - 0.08;
+  let case_d = d * 0.62;
+  let case_z = d * 0.5 - 0.04 - case_d * 0.5;
+
+  let cabinet_frame = mat4_identity();
+  let cabinet_c = bakery_counter_cabinet(w, d, cabinet_h,
+                                         door_count);
+  let cabinet_parts = instances_prefix(
+    cabinet_frame * cabinet_c.parts, "cabinet");
+
+  // countertop slab with a small overhang; the strip behind the
+  // case carries a cutting board and a stack of paper bags so the
+  // staff work surface reads as one
+  let worktop_back_z = -(d * 0.5 + 0.02);
+  let worktop_depth = (case_z - case_d * 0.5) - worktop_back_z;
+  let worktop_z = (case_z - case_d * 0.5 + worktop_back_z) * 0.5;
+  let slab = instances_one_material("counter_top",
+    mat4_translation(vec3(0.0, counter_h - top_t * 0.5, 0.0))
+      * mat4_scale(vec3(w + 0.04, top_t, d + 0.04)),
+    vec3(0.23, 0.13, 0.07), 1.0, 0.35);
+  let board = instances_one_material("cutting_board",
+    mat4_translation(vec3(-w * 0.28, counter_h + 0.01, worktop_z))
+      * mat4_scale(vec3(0.5, 0.02, worktop_depth - 0.08)),
+    vec3(0.60, 0.45, 0.28), 1.0, 0.7);
+  let bags = instances_one_material("paper_bag_stack",
+    mat4_translation(vec3(w * 0.32, counter_h + 0.06, worktop_z))
+      * mat4_scale(vec3(0.28, 0.12, 0.2)),
+    vec3(0.72, 0.58, 0.40), 1.0, 0.85);
+  let top_parts = instances_prefix(slab + board + bags, "top");
+
+  let case_frame = mat4_translation(vec3(0.0, counter_h, case_z));
+  let case_c = bakery_display_case(case_w, case_d, display_h,
+                                   shelf_levels, tray_cols);
+  let case_parts = instances_prefix(case_frame * case_c.parts,
+                                    "case");
+
+  let shelf_ys = collect yi in range(i32(array_len(case_c.shelf_ys))) {
+    case_c.shelf_ys[yi] + counter_h
+  };
+
+  return (parts: cabinet_parts + top_parts + case_parts,
+          case_parts: case_parts, cabinet_parts: cabinet_parts,
+          top_parts: top_parts,
+          case_frame: case_frame, cabinet_frame: cabinet_frame,
+          customer_frame: mat4_translation(vec3(0.0, 0.0, d * 0.5)),
+          staff_frame: mat4_translation(vec3(0.0, 0.0, -d * 0.5))
+            * mat4_rotation_y(pi),
+          case_w: case_w, case_d: case_d, case_h: display_h,
+          shelf_levels: shelf_levels, tray_cols: tray_cols,
+          cabinet_w: w, cabinet_d: d, cabinet_h: cabinet_h,
+          door_count: door_count,
+          counter_top_y: counter_h,
+          total_h: counter_h + display_h,
+          worktop_depth: worktop_depth,
+          shelf_ys: shelf_ys);
+}

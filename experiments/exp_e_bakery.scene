@@ -1,0 +1,104 @@
+// Experiment 4 integration: bakery interior composed from two
+// independently authored library parts (maker A: showcase counter,
+// maker B: table + chairs set), integrated without editing either.
+import "../lib/exp4_counter.scene";
+import "../lib/exp4_table_set.scene";
+
+scene {
+  note "layout" "counter along the -Z back wall facing +Z; two table sets in front";
+  note "bakery/counter" "role" "showcase counter by maker A";
+  note "bakery/set_a" "role" "6-seat table set by maker B";
+  note "bakery/set_b" "role" "2-seat table set by maker B";
+
+  // Room shell: floor and two walls (back -Z, left -X), open toward
+  // the default renderer camera (+X/+Z quadrant).
+  let floor = instances_prefix(
+    instances_one("floor",
+      mat4_translation(vec3(0.0, -0.05, 0.0))
+        * mat4_scale(vec3(7.2, 0.1, 5.4))), "bakery/room");
+  let wall_back = instances_prefix(
+    instances_one("wall",
+      mat4_translation(vec3(0.0, 1.4, -2.75))
+        * mat4_scale(vec3(7.2, 2.8, 0.1))), "bakery/room");
+  let wall_left = instances_prefix(
+    instances_one("wall",
+      mat4_translation(vec3(-3.65, 1.4, 0.0))
+        * mat4_scale(vec3(0.1, 2.8, 5.4))), "bakery/room");
+  let room = floor + wall_back + wall_left;
+
+  // Maker A: showcase counter, standard parameters, facing +Z.
+  let counter = bakery_counter(w: 2.4, d: 0.95, counter_h: 0.92,
+    display_h: 0.58, shelf_levels: 3, tray_cols: 4, door_count: 3);
+  let counter_place = mat4_translation(vec3(-0.6, 0.0, -2.15));
+  let counter_parts = instances_prefix(
+    counter_place * counter.parts, "bakery/counter");
+
+  // Maker B: two table sets (6-seat and 2-seat).
+  let set_a = table_set(table_w: 1.2, table_d: 0.75, table_h: 0.75,
+    side_chairs: 2, end_chairs: 1,
+    chair_seat_w: 0.45, chair_seat_d: 0.45, chair_seat_h: 0.45,
+    chair_back_h: 0.42, chair_gap: 0.08,
+    chair_color: vec3(0.10, 0.30, 0.18));
+  let set_a_parts = instances_prefix(
+    mat4_translation(vec3(-1.7, 0.0, 0.9)) * set_a.parts,
+    "bakery/set_a");
+
+  let set_b = table_set(table_w: 0.8, table_d: 0.7, table_h: 0.75,
+    side_chairs: 1, end_chairs: 0,
+    chair_seat_w: 0.45, chair_seat_d: 0.45, chair_seat_h: 0.45,
+    chair_back_h: 0.42, chair_gap: 0.08,
+    chair_color: vec3(0.45, 0.18, 0.10));
+  let set_b_parts = instances_prefix(
+    mat4_translation(vec3(1.8, 0.0, 1.0)) * set_b.parts,
+    "bakery/set_b");
+
+  let parts = room + counter_parts + set_a_parts + set_b_parts;
+  instance parts;
+
+  // Intent: both makers' parts present, identified by provenance.
+  assert "counter parts" instances_count_path(parts, "bakery/counter") == 143.0;
+  assert "counter case present"
+    instances_count_path(parts, "bakery/counter/case") > 0.0;
+  assert "set A parts" instances_count_path(parts, "bakery/set_a") == 87.0;
+  assert "set B parts" instances_count_path(parts, "bakery/set_b") == 35.0;
+  assert "set A valid" set_a.valid;
+  assert "set B valid" set_b.valid;
+  assert "8 chairs total"
+    instances_count_path(parts, "bakery/set_a/chairs")
+      + instances_count_path(parts, "bakery/set_b/chairs") == 104.0;
+
+  // Intent: no interference between the independently made parts
+  // or with the room shell.
+  assert "counter vs set A"
+    instances_penetration(counter_parts, set_a_parts) <= 0.0;
+  assert "counter vs set B"
+    instances_penetration(counter_parts, set_b_parts) <= 0.0;
+  assert "set A vs set B"
+    instances_penetration(set_a_parts, set_b_parts) <= 0.0;
+  assert "furniture vs walls"
+    instances_penetration(counter_parts + set_a_parts + set_b_parts,
+                          wall_back + wall_left) <= 0.0;
+
+  // Intent: customer standing space in front of the counter
+  // (maker A's published customer_frame) stays clear of furniture.
+  let customer_pos = translation_of(counter_place * counter.customer_frame);
+  let probe = instances_one("probe",
+    mat4_translation(vec3(customer_pos.x, 0.9, customer_pos.z))
+      * mat4_scale(vec3(0.6, 1.8, 0.6)));
+  assert "customer space clear"
+    instances_penetration(probe, set_a_parts + set_b_parts) <= 0.0;
+
+  // Dimensions from geometry, not from maker declarations:
+  // counter top surface and table top surface heights.
+  // Note: path "bakery/counter/top" also contains the cutting board
+  // and paper-bag stack above the surface, so measure the slab by
+  // shape name instead.
+  assert "counter top height from geometry"
+    abs(instances_bounds_max(
+      instances_filter(counter_parts, "counter_top")).y
+      - counter.counter_top_y) < 0.0001;
+  assert "table top height from geometry"
+    abs(instances_bounds_max(
+      instances_filter_path(parts, "bakery/set_a/table")).y
+      - set_a.top_y) < 0.0001;
+}

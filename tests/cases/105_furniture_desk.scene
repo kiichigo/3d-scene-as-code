@@ -12,7 +12,7 @@ scene {
   let oak = vec3(0.34, 0.20, 0.09);
   let brass = vec3(0.55, 0.36, 0.10);
 
-  let d = writing_desk(1.70, 0.78, 0.76, wood, brass);
+  let d = writing_desk(1.70, 0.78, 0.76, wood, brass, 1.0);
   assert "desk closed" geometry_closed(d.parts);
   assert "desk materialed"
     geometry_unmaterialed_face_count(d.parts) == 0.0;
@@ -30,7 +30,7 @@ scene {
       && geometry_count_path(d.parts, "handles") > 0.0;
 
   let c = desk_chair(0.47, wood, vec3(0.20, 0.09, 0.05),
-                     brass);
+                     brass, 1.0);
   assert "desk chair closed" geometry_closed(c.parts);
   assert "desk chair materialed"
     geometry_unmaterialed_face_count(c.parts) == 0.0;
@@ -44,7 +44,7 @@ scene {
     abs(geometry_bounds_max(c.parts).y - c.top_y) < 0.01;
 
   let l = desk_lamp(0.52, brass, vec3(0.10, 0.28, 0.20),
-                    vec3(1.6, 1.05, 0.5));
+                    vec3(1.6, 1.05, 0.5), 1.0);
   assert "desk lamp closed" geometry_closed(l.parts);
   assert "desk lamp materialed"
     geometry_unmaterialed_face_count(l.parts) == 0.0;
@@ -61,8 +61,8 @@ scene {
 
   // book slots parameterize: same shelf, 7 vs 14 slots --
   // more books, same frame, slot width halves
-  let b7 = bookshelf_mesh(2.2, 0.34, 2.05, 4, 7, oak, 7.0);
-  let b14 = bookshelf_mesh(2.2, 0.34, 2.05, 4, 14, oak, 7.0);
+  let b7 = bookshelf_mesh(2.2, 0.34, 2.05, 4, 7, oak, 7.0, 1.0);
+  let b14 = bookshelf_mesh(2.2, 0.34, 2.05, 4, 14, oak, 7.0, 1.0);
   assert "bookshelf closed" geometry_closed(b14.parts);
   assert "bookshelf pathed"
     geometry_unpathed_face_count(b14.parts) == 0.0;

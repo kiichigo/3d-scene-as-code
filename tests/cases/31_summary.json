@@ -1,10 +1,1 @@
-{"args": ["--summary"],
- "instances": [
-   {"name": "box", "m": [2,0,0,0, 0,2,0,0, 0,0,2,0, 1,0,0,1]},
-   {"name": "pin", "m": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,3,0,1]},
-   {"m": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
- "outputs": [],
- "summary": {"instances": 3,
-             "shapes": {"box": 1, "pin": 1, "(none)": 1},
-             "bounds_min": [-0.5, -1, -1],
-             "bounds_max": [2, 3.5, 1]}}
+{"args": ["--summary"], "instances": [{"name": "box", "m": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 1, 0, 0, 1]}, {"name": "pin", "m": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 3, 0, 1]}, {"m": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}], "outputs": [], "summary": {"instances": 3, "shapes": {"box": 1, "pin": 1, "(none)": 1}, "bounds_min": [-0.5, -1, -1], "bounds_max": [2, 3.5, 1], "instance_faces": 36, "total_faces": 36}}

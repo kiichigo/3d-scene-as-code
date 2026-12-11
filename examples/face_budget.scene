@@ -1,0 +1,118 @@
+// Face budget (v0.78): a furnished corner whose tessellation
+// density is one scene parameter. Experiment 7's study came
+// out at 83.5k faces with no way to see which piece was heavy
+// or to trade faces for iteration speed; now:
+//
+//   python3 dcc.py run examples/face_budget.scene --summary
+//       summary geometry / geometry_path lines break the face
+//       count down per emitted geometry and per provenance
+//       path, and total_faces adds the 12 faces per instance
+//       box, so the budget is visible before rendering.
+//   python3 dcc.py run examples/face_budget.scene \
+//       --param detail=0.5 --summary
+//       every furniture piece takes the same `detail` factor;
+//       segment counts scale through detail_segments
+//       (lib/parts), structural counts (book slots, buttons)
+//       do not. detail 1.0 is the room-scale budget the lib
+//       was authored at.
+//
+// The budget assert below pins the total at the default
+// detail; the formula keeps it meaningful across the range
+// (lathe faces scale linearly in detail, cushion faces
+// roughly quadratically, structural faces not at all).
+
+import "../lib/furniture.scene";
+import "../lib/parts.scene";
+
+scene(detail: f32 = 1.0 in [0.25, 2.0]) {
+  let walnut = vec3(0.16, 0.08, 0.04);
+  let oak = vec3(0.34, 0.20, 0.09);
+  let leather = vec3(0.20, 0.09, 0.05);
+  let sage = vec3(0.22, 0.32, 0.24);
+  let brass = vec3(0.55, 0.36, 0.10);
+
+  // shell: honest boxes as instances (12 faces each in the
+  // summary's total_faces)
+  let shell = instances_material(
+    instances_one("floor",
+      mat4_translation(vec3(0.0, -0.025, 0.0))
+        * mat4_scale(vec3(5.6, 0.05, 3.8)))
+    + instances_one("wall",
+      mat4_translation(vec3(0.0, 1.35, -1.925))
+        * mat4_scale(vec3(5.6, 2.7, 0.05)))
+    + instances_one("wall",
+      mat4_translation(vec3(-2.825, 1.35, 0.0))
+        * mat4_scale(vec3(0.05, 2.7, 3.8))),
+    vec3(0.42, 0.36, 0.30), 1.0, 0.9);
+  instance instances_prefix(shell, "room/shell");
+
+  // desk corner on the left, reading corner on the right;
+  // every piece named so the summary path breakdown and
+  // geometry_count_path agree on who is heavy
+  let desk = writing_desk(1.70, 0.78, 0.76, walnut, brass,
+                          detail);
+  let desk_at = mat4_translation(vec3(-1.45, 0.0, -1.35));
+  let chair = desk_chair(0.47, walnut, leather, brass, detail);
+  let lamp = desk_lamp(0.52, brass, vec3(0.10, 0.28, 0.20),
+                       vec3(1.6, 1.05, 0.5), detail);
+  let shelf = bookshelf_mesh(1.6, 0.34, 2.05, 4, 10, oak,
+                             7.0, detail);
+  let arm = armchair(walnut, sage, brass, detail);
+  let flamp = floor_lamp(1.62, brass, vec3(0.85, 0.72, 0.52),
+                         vec3(1.25, 0.78, 0.38), detail);
+  let table = round_table(0.42, 0.62, oak, brass, detail);
+  let cab = cabinet(1.2, 0.45, 0.85, walnut, brass, detail);
+
+  let room =
+    geometry_prefix(desk_at * desk.parts, "room/desk")
+    + geometry_prefix(desk_at * desk.seat_frame * chair.parts,
+                      "room/chair")
+    + geometry_prefix(
+        desk_at * mat4_translation(vec3(-0.62, desk.top_y,
+                                        -0.18))
+          * mat4_rotation_y(0.5) * lamp.parts, "room/lamp")
+    + geometry_prefix(
+        mat4_translation(vec3(0.35, 0.0, -1.68)) * shelf.parts,
+        "room/shelf")
+    + geometry_prefix(
+        mat4_translation(vec3(1.85, 0.0, -0.55))
+          * mat4_rotation_y(-0.5) * arm.parts, "room/armchair")
+    + geometry_prefix(
+        mat4_translation(vec3(2.45, 0.0, -1.45)) * flamp.parts,
+        "room/floor_lamp")
+    + geometry_prefix(
+        mat4_translation(vec3(1.15, 0.0, 0.15)) * table.parts,
+        "room/table")
+    + geometry_prefix(
+        mat4_translation(vec3(-2.15, 0.0, 0.55))
+          * mat4_rotation_y(pi * 0.5) * cab.parts,
+        "room/cabinet");
+  geometry "corner" room;
+
+  output detail;
+  output geometry_face_count(room);
+
+  note "face_budget"
+    "detail scales tessellation only; see --summary breakdown";
+  note "room/shelf" "role"
+    "books are the structural floor: 11400 faces at detail <= 1";
+
+  assert "room closed" geometry_closed(room);
+  assert "room fully materialed"
+    geometry_unmaterialed_face_count(room) == 0.0;
+  assert "room fully pathed"
+    geometry_unpathed_face_count(room) == 0.0;
+  // the budget: measured 45852 faces at detail 1.0 (29586 at
+  // 0.5, 24698 at 0.25 -- the books' 11400 structural faces
+  // are the floor); the bound
+  // follows the scaling mix (linear lathes, quadratic
+  // cushions, constant structure) with headroom, so raising
+  // detail past the budget fails loudly instead of silently
+  // slowing every render
+  assert "face budget"
+    geometry_face_count(room)
+      <= 24000.0 + 36000.0 * detail * detail;
+  assert "shelf is the heavy piece"
+    geometry_count_path(room, "room/shelf")
+      > geometry_count_path(room, "room/table");
+}

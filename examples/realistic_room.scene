@@ -295,21 +295,21 @@ scene {
 
   let armchair_g = mat4_translation(vec3(-0.80, rug_top, 0.50))
     * mat4_rotation_y(0.55)
-    * armchair(wood, sage, brass).parts;
+    * armchair(wood, sage, brass, 1.0).parts;
   let loveseat_g = mat4_translation(vec3(1.72, rug_top, 0.72))
     * mat4_rotation_y(-1.15)
-    * loveseat(wood, rust, brass).parts;
-  let table_c = round_table(0.55, 0.62, oak, brass);
+    * loveseat(wood, rust, brass, 1.0).parts;
+  let table_c = round_table(0.55, 0.62, oak, brass, 1.0);
   let table_g = mat4_translation(vec3(0.50, rug_top, 0.25))
     * table_c.parts;
   let cabinet_g = mat4_translation(vec3(-1.35, 0.0, -1.84))
-    * cabinet(1.5, 0.45, 0.95, wood, brass).parts;
+    * cabinet(1.5, 0.45, 0.95, wood, brass, 1.0).parts;
   let shelf_g = mat4_translation(vec3(-2.38, 0.0, -1.05))
     * mat4_rotation_y(pi * 0.5)
-    * bookshelf_mesh(1.5, 0.34, 2.0, 4, 10, oak, 11.0).parts;
+    * bookshelf_mesh(1.5, 0.34, 2.0, 4, 10, oak, 11.0, 1.0).parts;
   let lamp_g = mat4_translation(vec3(-1.80, 0.0, -0.25))
     * floor_lamp(1.62, brass, vec3(0.85, 0.72, 0.52),
-                 vec3(1.25, 0.78, 0.38)).parts;
+                 vec3(1.25, 0.78, 0.38), 1.0).parts;
   let plant_g = mat4_translation(vec3(2.05, 0.0, -1.45))
     * plant().parts;
   let radiator_g = mat4_translation(vec3(0.75, 0.0, -1.92))

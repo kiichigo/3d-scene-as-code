@@ -80,10 +80,12 @@ def srgb_to_linear(rgb255):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
-def run_scene(scene, time_t):
+def run_scene(scene, time_t, params=()):
     cmd = [sys.executable, os.path.join(ROOT, "dcc.py"), "run", scene]
     if time_t is not None:
         cmd += ["--time", str(time_t)]
+    for param in params:
+        cmd += ["--param", param]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         sys.stderr.write(r.stdout + r.stderr)
@@ -800,6 +802,11 @@ def main(argv):
                     help="supersampling factor (default 2, adaptive at edges)")
     ap.add_argument("--time", type=float, default=None,
                     help="evaluation time for scene(t) scenes")
+    ap.add_argument("--param", action="append", default=[],
+                    metavar="name=value",
+                    help="scene parameter (repeatable), forwarded "
+                         "to dcc.py run; e.g. --param detail=0.5 "
+                         "for a cheaper iteration render (v0.78)")
     ap.add_argument("--gi", type=int, default=0, metavar="N",
                     help="one-bounce diffuse indirect light with N "
                     "hemisphere samples per shading point "
@@ -827,7 +834,8 @@ def main(argv):
         out = os.path.join(ROOT, "build", base + "_render.png")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
 
-    instances, geometries = parse_output(run_scene(args.scene, args.time))
+    instances, geometries = parse_output(
+        run_scene(args.scene, args.time, args.param))
     try:
         img = render(instances, geometries, args.width, args.height,
                      args.ss, args.azimuth, args.elevation, args.distance,

@@ -117,6 +117,17 @@ def parse_output(text):
                 summary["geometry_vertices"] = int(parts[2])
             elif parts[1] == "geometry_faces":
                 summary["geometry_faces"] = int(parts[2])
+            elif parts[1] == "geometry":
+                # face-budget breakdown (v0.78): per emitted
+                # geometry, emission order
+                summary.setdefault("geometry_list", []).append(
+                    [None if parts[2] == "(none)" else parts[2],
+                     int(parts[3]), int(parts[4])])
+            elif parts[1] == "geometry_path":
+                summary.setdefault("geometry_paths", {})[
+                    parts[2]] = int(parts[3])
+            elif parts[1] in ("instance_faces", "total_faces"):
+                summary[parts[1]] = int(parts[2])
             elif parts[1] in ("geometry_bounds_min",
                               "geometry_bounds_max"):
                 summary[parts[1]] = [float(x) for x in parts[2:5]]
@@ -295,7 +306,12 @@ def check_case(name, src, expected, workdir):
             assert got.get("splats") == exp["splats"], \
                 f"summary splats {got.get('splats')} != {exp['splats']}"
         for key in ("geometries", "geometry_vertices",
-                    "geometry_faces"):
+                    "geometry_faces", "instance_faces",
+                    "total_faces"):
+            if key in exp:
+                assert got.get(key) == exp[key], \
+                    f"summary {key} {got.get(key)} != {exp[key]}"
+        for key in ("geometry_list", "geometry_paths"):
             if key in exp:
                 assert got.get(key) == exp[key], \
                     f"summary {key} {got.get(key)} != {exp[key]}"

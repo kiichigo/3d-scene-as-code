@@ -162,6 +162,10 @@
  *   summary shape <name> <count>     (first-appearance order)
  *   summary bounds_min <x y z>
  *   summary bounds_max <x y z>
+ * plus geometry/splat totals and bounds when present, the
+ * face-budget breakdown (v0.78: per-geometry and per-path
+ * face counts, instance_faces = 12 per box, total_faces),
+ * and deduplicated notes.
  */
 #include <limits.h>
 #include <math.h>
@@ -4396,11 +4400,92 @@ RtGeometry *rt_geometry_grid(RtArray *positions, int cols, int rows) {
     return gb_finish(&b);
 }
 
-/* Emitted-geometry record (for --summary): totals + bounds. */
+/* Emitted-geometry record (for --summary): totals + bounds, plus
+ * the face-budget breakdown (v0.78): one record per emitted
+ * geometry (name / verts / faces, emission order) and face counts
+ * aggregated by provenance path across all emitted geometries
+ * (first-appearance order), so a scene whose face count blew up
+ * says which piece or group is heavy instead of only the total.
+ * Names and paths point into arena strings / string globals and
+ * are read before the frame reset, like the instance records. */
 static int emitted_geometries = 0;
 static long long emitted_geometry_verts = 0;
 static long long emitted_geometry_faces = 0;
 static float geometry_mn[3], geometry_mx[3];
+
+typedef struct {
+    const char *name; /* NULL unnamed */
+    long long verts;
+    long long faces;
+} EmittedGeometry;
+
+static EmittedGeometry *emitted_geometry_list = NULL;
+static int emitted_geometry_list_cap = 0;
+
+typedef struct {
+    const char *path;
+    long long faces;
+} EmittedGeometryPath;
+
+static EmittedGeometryPath *emitted_geometry_paths = NULL;
+static int emitted_geometry_path_count = 0;
+static int emitted_geometry_path_cap = 0;
+static long long emitted_geometry_unpathed_faces = 0;
+
+static void record_emitted_geometry(RtGeometry *a, const char *name) {
+    if (emitted_geometries == emitted_geometry_list_cap) {
+        emitted_geometry_list_cap =
+            emitted_geometry_list_cap ? emitted_geometry_list_cap * 2 : 16;
+        emitted_geometry_list = realloc(
+            emitted_geometry_list,
+            sizeof(EmittedGeometry) * (size_t)emitted_geometry_list_cap);
+    }
+    emitted_geometry_list[emitted_geometries].name = name;
+    emitted_geometry_list[emitted_geometries].verts = a->vcount;
+    emitted_geometry_list[emitted_geometries].faces = a->fcount;
+    if (a->pcount > 0) {
+        /* count per slot first, then merge slots into the global
+         * path table: O(faces + slots * paths), not O(faces *
+         * paths) */
+        long long *slot_faces =
+            calloc((size_t)a->pcount, sizeof(long long));
+        for (int i = 0; i < a->fcount; i++) {
+            int slot = a->face_path[i];
+            if (slot >= 0)
+                slot_faces[slot]++;
+            else
+                emitted_geometry_unpathed_faces++;
+        }
+        for (int s = 0; s < a->pcount; s++) {
+            if (slot_faces[s] == 0) continue;
+            int j;
+            for (j = 0; j < emitted_geometry_path_count; j++)
+                if (strcmp(emitted_geometry_paths[j].path,
+                           a->paths[s]) == 0)
+                    break;
+            if (j == emitted_geometry_path_count) {
+                if (emitted_geometry_path_count ==
+                    emitted_geometry_path_cap) {
+                    emitted_geometry_path_cap =
+                        emitted_geometry_path_cap
+                            ? emitted_geometry_path_cap * 2
+                            : 16;
+                    emitted_geometry_paths = realloc(
+                        emitted_geometry_paths,
+                        sizeof(EmittedGeometryPath) *
+                            (size_t)emitted_geometry_path_cap);
+                }
+                emitted_geometry_paths[j].path = a->paths[s];
+                emitted_geometry_paths[j].faces = 0;
+                emitted_geometry_path_count++;
+            }
+            emitted_geometry_paths[j].faces += slot_faces[s];
+        }
+        free(slot_faces);
+    } else {
+        emitted_geometry_unpathed_faces += a->fcount;
+    }
+}
 
 void rt_geometry_emit(RtGeometry *a, const char *name) {
     printf("geometry %s %d %d\n", name ? name : "(none)",
@@ -4448,6 +4533,7 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
             if (mx[axis] > geometry_mx[axis]) geometry_mx[axis] = mx[axis];
         }
     }
+    record_emitted_geometry(a, name);
     emitted_geometries++;
     emitted_geometry_verts += a->vcount;
     emitted_geometry_faces += a->fcount;
@@ -6061,6 +6147,26 @@ static void print_summary(void) {
         printf("summary geometry_vertices %lld\n",
                emitted_geometry_verts);
         printf("summary geometry_faces %lld\n", emitted_geometry_faces);
+        /* face-budget breakdown (v0.78): per emitted geometry,
+         * then per provenance path (only when some face carries
+         * a path; the (none) remainder keeps the lines summing
+         * to geometry_faces) */
+        for (int i = 0; i < emitted_geometries; i++)
+            printf("summary geometry %s %lld %lld\n",
+                   emitted_geometry_list[i].name
+                       ? emitted_geometry_list[i].name
+                       : "(none)",
+                   emitted_geometry_list[i].verts,
+                   emitted_geometry_list[i].faces);
+        if (emitted_geometry_path_count > 0) {
+            for (int i = 0; i < emitted_geometry_path_count; i++)
+                printf("summary geometry_path %s %lld\n",
+                       emitted_geometry_paths[i].path,
+                       emitted_geometry_paths[i].faces);
+            if (emitted_geometry_unpathed_faces > 0)
+                printf("summary geometry_path (none) %lld\n",
+                       emitted_geometry_unpathed_faces);
+        }
         printf("summary geometry_bounds_min %.9g %.9g %.9g\n",
                (double)geometry_mn[0], (double)geometry_mn[1],
                (double)geometry_mn[2]);
@@ -6077,6 +6183,13 @@ static void print_summary(void) {
                (double)splat_mx[0], (double)splat_mx[1],
                (double)splat_mx[2]);
     }
+    /* face budget (v0.78): instances are unit boxes, 12 faces
+     * each; total_faces is what a renderer actually draws
+     * (splats are not faces and stay out of the total) */
+    printf("summary instance_faces %lld\n",
+           12LL * (long long)emitted_count);
+    printf("summary total_faces %lld\n",
+           12LL * (long long)emitted_count + emitted_geometry_faces);
     /* semantic annotations (v0.39), deduplicated in
      * first-appearance order; absent entirely when the scene has
      * no notes, so existing summary output is unchanged */
@@ -6725,6 +6838,8 @@ int dcc_eval(double t) {
     emitted_geometries = 0;
     emitted_geometry_verts = 0;
     emitted_geometry_faces = 0;
+    emitted_geometry_path_count = 0;
+    emitted_geometry_unpathed_faces = 0;
     scene_eval((float)t);
     arena_frame_reset();
     return assert_failures ? 1 : 0;
@@ -6783,6 +6898,8 @@ int main(int argc, char **argv) {
         emitted_geometries = 0;
         emitted_geometry_verts = 0;
         emitted_geometry_faces = 0;
+        emitted_geometry_path_count = 0;
+        emitted_geometry_unpathed_faces = 0;
         scene_eval((float)t);
         if (summary)
             print_summary();

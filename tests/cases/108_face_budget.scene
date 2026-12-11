@@ -1,0 +1,51 @@
+// Face budget (v0.78): --summary breaks the face count down
+// per emitted geometry and per provenance path, instance
+// boxes count 12 faces each in total_faces, and the furniture
+// `detail` factor scales tessellation segment counts through
+// detail_segments (identity at 1.0, floored at min(base, 2)).
+import "../../lib/furniture.scene";
+import "../../lib/parts.scene";
+
+scene {
+  // detail_segments: identity at 1.0 for every base, linear
+  // scaling above the floor, base 2 never grows or shrinks
+  assert "detail identity"
+    detail_segments(18.0, 1.0).n == 18.0
+    && detail_segments(2.0, 1.0).n == 2.0
+    && detail_segments(4.0, 1.0).n == 4.0;
+  assert "detail halves"
+    detail_segments(18.0, 0.5).n == 9.0
+    && detail_segments(40.0, 0.5).n == 20.0
+    && detail_segments(4.0, 0.5).n == 2.0;
+  assert "detail floor"
+    detail_segments(2.0, 0.25).n == 2.0
+    && detail_segments(3.0, 0.25).n == 2.0
+    && detail_segments(18.0, 2.0).n == 36.0;
+
+  let wood = vec3(0.17, 0.09, 0.045);
+  let brass = vec3(0.55, 0.36, 0.10);
+  let full = armchair(wood, vec3(0.22, 0.32, 0.24), brass,
+                      1.0);
+  let half = armchair(wood, vec3(0.22, 0.32, 0.24), brass,
+                      0.5);
+  assert "detail 1 is the authored budget"
+    geometry_face_count(full.parts) == 7764.0;
+  assert "detail 0.5 cuts faces"
+    geometry_face_count(half.parts)
+      < geometry_face_count(full.parts) * 0.6;
+  assert "detail keeps closedness"
+    geometry_closed(half.parts);
+
+  // two instance boxes (24 faces) + one pathed geometry + one
+  // unpathed geometry: the summary breakdown must sum up
+  instance instances_one("floor",
+    mat4_scale(vec3(4.0, 0.05, 3.0)));
+  instance instances_one("wall",
+    mat4_translation(vec3(0.0, 1.0, -1.5))
+      * mat4_scale(vec3(4.0, 2.0, 0.05)));
+  geometry "chair" geometry_prefix(full.parts, "room/armchair");
+  geometry geometry_box(vec3(0.5, 0.5, 0.5));
+
+  output geometry_face_count(full.parts);
+  output geometry_face_count(half.parts);
+}

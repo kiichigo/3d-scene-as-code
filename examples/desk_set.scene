@@ -29,15 +29,15 @@ scene {
 
   // desk against the back, chair placed by its seat_frame,
   // lamp on the desktop reaching over the writing surface
-  let desk = writing_desk(1.70, 0.78, 0.76, walnut, brass);
+  let desk = writing_desk(1.70, 0.78, 0.76, walnut, brass, 1.0);
   let desk_at = mat4_translation(vec3(-0.85, rug_top, -0.55));
   let desk_g = geometry_prefix(desk_at * desk.parts,
                                "room/desk");
-  let chair = desk_chair(0.47, walnut, leather, brass);
+  let chair = desk_chair(0.47, walnut, leather, brass, 1.0);
   let chair_g = geometry_prefix(
     desk_at * desk.seat_frame * chair.parts, "room/chair");
   let lamp = desk_lamp(0.52, brass, vec3(0.10, 0.28, 0.20),
-                       vec3(1.6, 1.05, 0.5));
+                       vec3(1.6, 1.05, 0.5), 1.0);
   let lamp_g = geometry_prefix(
     desk_at * mat4_translation(vec3(-0.62, desk.top_y, -0.18))
       * mat4_rotation_y(0.5) * lamp.parts, "room/lamp");
@@ -64,7 +64,7 @@ scene {
     "room/mug");
 
   // wide bookshelf: 14 slots keep the books thin at 2.2 m
-  let shelf = bookshelf_mesh(2.2, 0.34, 2.05, 4, 14, oak, 7.0);
+  let shelf = bookshelf_mesh(2.2, 0.34, 2.05, 4, 14, oak, 7.0, 1.0);
   let shelf_g = geometry_prefix(
     mat4_translation(vec3(1.55, 0.0, -1.05))
       * mat4_rotation_y(-0.12) * shelf.parts, "room/shelf");

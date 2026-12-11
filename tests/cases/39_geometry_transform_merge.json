@@ -1,11 +1,1 @@
-{"args": ["--summary"],
- "summary": {"instances": 0, "shapes": {}, "geometries": 1,
-             "geometry_vertices": 16, "geometry_faces": 24,
-             "geometry_bounds_min": [-0.5, -0.5, -0.5],
-             "geometry_bounds_max": [2.5, 0.5, 0.5]},
- "geometries": [{"name": "pair", "vertices": 16, "faces": 24}],
- "outputs": [{"kind": "f32", "v": 16}, {"kind": "f32", "v": 24},
-             {"kind": "f32", "v": 2}, {"kind": "bool", "v": 1},
-             {"kind": "vec3", "v": [2.5, 0.5, 0.5]},
-             {"kind": "f32", "v": 1}, {"kind": "bool", "v": 1},
-             {"kind": "f32", "v": 36}]}
+{"args": ["--summary"], "summary": {"instances": 0, "shapes": {}, "geometries": 1, "geometry_vertices": 16, "geometry_faces": 24, "geometry_bounds_min": [-0.5, -0.5, -0.5], "geometry_bounds_max": [2.5, 0.5, 0.5], "geometry_list": [["pair", 16, 24]], "instance_faces": 0, "total_faces": 24}, "geometries": [{"name": "pair", "vertices": 16, "faces": 24}], "outputs": [{"kind": "f32", "v": 16}, {"kind": "f32", "v": 24}, {"kind": "f32", "v": 2}, {"kind": "bool", "v": 1}, {"kind": "vec3", "v": [2.5, 0.5, 0.5]}, {"kind": "f32", "v": 1}, {"kind": "bool", "v": 1}, {"kind": "f32", "v": 36}]}

@@ -1111,6 +1111,42 @@ geometry の面は、材質スロットと同型の**面グループ由来パス
 実例は `examples/geometry_paths.scene`（造形家具3点を
 マージし、部分選択・bounds・干渉・カバレッジを assert）。
 
+### 面数予算（v0.78）
+
+造形部品主体のシーンは面数が想定より膨らみやすく
+（実験7の書斎は83.5k面、レンダ14秒／GI 42秒）、反復確認の
+コストは面数に直結する。見積もりと調整の定型：
+
+- **可視化**：`--summary` が面数の内訳を出す。出力
+  geometry ごとの `summary geometry <name> <verts> <faces>`、
+  由来パスごとの `summary geometry_path <path> <faces>`
+  （パス付き面がある場合のみ、パスなし分は `(none)` 行で
+  合計が `geometry_faces` に一致）、instances の箱12面×個数
+  の `summary instance_faces` と合計 `summary total_faces`
+  （splats は面ではないので含まない）。重い部品はレンダ
+  前にこの内訳で名指しできる。部品に由来パスを付けておく
+  ことが前提（マージしても内訳が残る）。
+- **予算 assert**：上限をシーンに固定する。
+  `assert "face budget" geometry_face_count(room) <= 60000.0;`
+  の1行で、部品追加や分割数変更で膨らんだら失敗として
+  出る（下限のみの assert は予算にならない）。グループ単位
+  は `geometry_count_path(room, "room/shelf")` との合成。
+- **分割数の調整**：lib/furniture の全家具は `detail`
+  （0.25〜2）を取り、テッセレーション分割数を
+  `detail_segments(base, detail)`（lib/parts、
+  `max(min(base, 2), round(base * detail))`、detail 1.0 で
+  恒等）で一括スケールする。シーンパラメータとして
+  `scene(detail: f32 = 1.0 in [0.25, 2.0])` と宣言すれば、
+  `--param detail=0.5` やレンダラの `--param detail=0.5`
+  で反復用に落とせる。構造的な個数（本スロット・ボタン・
+  プロファイル点数）はスケールしないので、面数の下限は
+  構造が決める（実例では本の11,400面）。回転体は detail に
+  線形、クッション（丸み箱）はほぼ二乗で効く。
+
+実例は `examples/face_budget.scene`（家具8点のコーナー、
+detail 1.0 で45,852面・0.5で29,586面・0.25で24,698面、
+予算 assert 付き）。
+
 ### geometry の UV とテクスチャベイク（v0.72）
 
 geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
@@ -2460,6 +2496,9 @@ compound watch_movement(t: f32)
 // （上面中心の接続フレーム）を公開する。材質は付かない
 // （呼び出し側が geometry_material で塗る）。
 // segments は分割数の著者予算（回転体・掃引は24〜32が目安）
+compound detail_segments(base: f32, detail: f32) -> (n: f32)
+    // 分割数を detail 倍にスケール（v0.78）。
+    // max(min(base, 2), round(base * detail))、detail 1.0 で恒等
 compound turned_leg(height: f32, radius: f32, segments: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 旋盤脚（台座・くびれ・球部・テーパー軸・襟）。
@@ -2502,25 +2541,32 @@ compound curved_rail(length: f32, rise: f32, tube_r: f32,
 // lib/furniture.scene — 造形家具一式（v0.70）。parts の
 // 部品で組んだ家具で、材質は色パラメータ（木／布／真鍮）、
 // 粗さは役割ごとに固定、分割数は部品内に固定（1点数千面）。
-// 原点は床中心、前面 +Z、top_y / top_frame 公開
-compound armchair(wood: vec3, fabric: vec3, brass: vec3)
+// 原点は床中心、前面 +Z、top_y / top_frame 公開。
+// 全家具は末尾に detail: f32（0.25〜2、v0.78）を取り、
+// テッセレーション分割数を detail_segments で一括スケール
+// する。detail 1.0 が従来の部屋スケール予算そのもの、
+// 0.5 で反復レンダ用に面数を約1/3減らせる（構造的な個数
+// ＝本スロット・ボタン・プロファイル点数はスケールしない）
+compound armchair(wood: vec3, fabric: vec3, brass: vec3,
+                  detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 旋盤脚＋クッション＋曲線笠木＋真鍮フィニアル。高さ1.05
-compound loveseat(wood: vec3, fabric: vec3, brass: vec3)
+compound loveseat(wood: vec3, fabric: vec3, brass: vec3,
+                  detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // ロールアーム＋座面/背クッション2枚＋饅頭脚。幅約1.59
 compound round_table(radius: f32, height: f32,
-                     wood: vec3, brass: vec3)
+                     wood: vec3, brass: vec3, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 丸天板（回転体）＋旋盤ペデスタル＋円盤台＋饅頭脚
 compound cabinet(width: f32, depth: f32, height: f32,
-                 wood: vec3, brass: vec3)
+                 wood: vec3, brass: vec3, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 饅頭脚＋引き出し2杯（取っ手）＋框扉2枚（ノブ）＋
     // コーニス/台輪モールディング
 compound bookshelf_mesh(width: f32, depth: f32, height: f32,
                         rows: i32, slots: i32, wood: vec3,
-                        seed: f32)
+                        seed: f32, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 丸み棚板＋本の列（決定的パレット、傾いた本、花瓶）。
     // slots は1段の本スロット数（v0.77。内寸/slots が
@@ -2528,11 +2574,11 @@ compound bookshelf_mesh(width: f32, depth: f32, height: f32,
     // seed で本の寸法・色が変わる（面数は不変）。
     // 面グループ由来パス frame / books / vase 付き
 compound floor_lamp(height: f32, brass: vec3, shade: vec3,
-                    glow: vec3)
+                    glow: vec3, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 回転体ベース＋真鍮ステム＋発光シェード（閉じた回転体）
 compound writing_desk(width: f32, depth: f32, height: f32,
-                      wood: vec3, brass: vec3)
+                      wood: vec3, brass: vec3, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4,
         seat_frame: mat4, width: f32, depth: f32,
         height: f32)
@@ -2542,14 +2588,14 @@ compound writing_desk(width: f32, depth: f32, height: f32,
     // 面グループ由来パス top / legs / aprons / pedestal /
     // drawers / handles 付き
 compound desk_chair(seat_h: f32, wood: vec3, leather: vec3,
-                    brass: vec3)
+                    brass: vec3, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4,
         seat_y: f32, seat_frame: mat4)
     // デスクチェア（v0.77）：旋盤脚＋革クッション＋曲線
     // 笠木＋真鍮フィニアル。前面 +Z（座る人が向く向き）。
     // 面グループ由来パス frame / seat / back / finials 付き
 compound desk_lamp(height: f32, brass: vec3, shade: vec3,
-                   glow: vec3)
+                   glow: vec3, detail: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4,
         head_frame: mat4)
     // デスクランプ（v0.77）：回転体ベース＋弧アーム
@@ -2821,8 +2867,19 @@ summary splat_bounds_max <x> <y> <z>
 summary geometries <n>          // 以下ジオメトリ出力がある場合のみ
 summary geometry_vertices <n>
 summary geometry_faces <n>
+summary geometry <name> <verts> <faces>
+                                // 出力ジオメトリごとの内訳（v0.78、
+                                // 出力順、名前なしは (none)）
+summary geometry_path <path> <faces>
+                                // 由来パスごとの面数集計（v0.78）。
+                                // パス付き面がある場合のみ。パスなし
+                                // 面が残れば (none) 行が付き、合計は
+                                // geometry_faces に一致する
 summary geometry_bounds_min <x> <y> <z>
 summary geometry_bounds_max <x> <y> <z>
+summary instance_faces <n>      // instances は単位箱で1個12面（v0.78）
+summary total_faces <n>         // instance_faces + geometry_faces。
+                                // レンダラが描く面数（splats は含まない）
 overlap-check [frame <i>] groups <n> group-pairs-checked <n> eps <eps>
                                 // 以下 --check-overlap 指定時のみ、末尾に追加。
                                 // --overlap-by-path 指定時は行末に

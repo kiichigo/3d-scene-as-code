@@ -540,15 +540,15 @@ scene {
   let chair_geo = mat4_translation(vec3(-0.55, 0.024, -0.82))
     * mat4_rotation_y(pi) * chair.parts;
 
-  let shelf = bookshelf_mesh(1.6, 0.34, 2.1, 4, 7, dark_wood, 3.0);
+  let shelf = bookshelf_mesh(1.6, 0.34, 2.1, 4, 7, dark_wood, 3.0, 1.0);
   let shelf_geo = mat4_translation(vec3(-2.15, 0.0, -0.9))
     * mat4_rotation_y(pi * 0.5) * shelf.parts;
 
-  let arm = armchair(dark_wood, vec3(0.05, 0.18, 0.16), brass);
+  let arm = armchair(dark_wood, vec3(0.05, 0.18, 0.16), brass, 1.0);
   let arm_geo = mat4_translation(vec3(1.45, 0.024, -0.95))
     * mat4_rotation_y(-0.5) * arm.parts;
 
-  let cab = cabinet(1.2, 0.45, 0.85, walnut, brass);
+  let cab = cabinet(1.2, 0.45, 0.85, walnut, brass, 1.0);
   let cab_geo = mat4_translation(vec3(1.25, 0.0, -1.72))
     * cab.parts;
   let globe_geo = mat4_translation(vec3(0.95, cab.top_y, -1.72))
@@ -557,11 +557,11 @@ scene {
     * wall_clock(dark_wood, brass).parts;
 
   let flamp = floor_lamp(1.65, brass, vec3(0.85, 0.70, 0.48),
-                         vec3(0.85, 0.50, 0.20));
+                         vec3(0.85, 0.50, 0.20), 1.0);
   let flamp_geo = mat4_translation(vec3(2.12, 0.0, -1.62))
     * flamp.parts;
 
-  let table = round_table(0.30, 0.62, walnut, brass);
+  let table = round_table(0.30, 0.62, walnut, brass, 1.0);
   let table_geo = mat4_translation(vec3(1.98, 0.0, -0.30))
     * table.parts;
   let vase_raw = vase(0.30, 0.055, 0.085, 0.045, 10.0, 28.0);

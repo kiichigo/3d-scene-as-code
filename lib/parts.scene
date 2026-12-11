@@ -15,6 +15,21 @@
 // tessellation budget, visible at the call site. Typical values
 // are 24-32 around a lathe/sweep; a cushion at segments 6 is
 // about 2000 faces, at 4 about 1000.
+//
+// detail_segments (v0.78) scales a base segment count by a
+// scene-wide detail factor: round(base * detail), floored at
+// min(base, 2) so a base of 2 (rounded-box corners) never
+// grows at low detail and detail 1.0 is the identity for every
+// base. Whole pieces (lib/furniture) take one `detail`
+// parameter and pass every tessellation count through here,
+// so a room's face budget is one knob instead of dozens of
+// literals. Structural counts (slots, buttons, profile
+// points) are not scaled: they are shape, not tessellation.
+compound detail_segments(base: f32, detail: f32) -> (n: f32) {
+  require "base >= 1" base >= 1.0;
+  require "detail > 0" detail > 0.0;
+  return (n: max(min(base, 2.0), round(base * detail)));
+}
 
 // Turned leg: foot pad, cove, bulb, tapered shaft, collar.
 // Base at y = 0, top at y = height, axis Y. `radius` is the

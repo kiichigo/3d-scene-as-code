@@ -2124,9 +2124,40 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   ケース（新規1件）全合格。
   境界消去維持。
 
+## 2026-12-11 v0.78 面数予算の見積もりと分割数の調整
+
+- 実験7の残摩擦への対処：書斎が83.5k面に膨らみ、面数
+  assert は下限のみで、レンダ費用が面数に直結した。
+- `--summary` に面数内訳を追加（ランタイム）：出力
+  geometry ごとの `summary geometry <name> <verts>
+  <faces>`、由来パスごとの `summary geometry_path <path>
+  <faces>` 集計（パス付き面がある場合のみ、パスなし分は
+  `(none)` 行で合計が geometry_faces に一致）、instances
+  の箱12面×個数の `instance_faces` と合計 `total_faces`
+  （splats は含まない）。書斎では plant 11,476・
+  bookshelf 11,328・globe 8,824 が上位とレンダ前に分かる。
+- 予算 assert 定型を SPEC「面数予算」に明記
+  （`geometry_face_count(room) <= 上限`、グループ単位は
+  geometry_count_path と合成）。
+- lib/furniture の全9点に `detail: f32`（0.25〜2）を
+  追加し、内部の分割数68箇所を
+  `detail_segments(base, detail)`（lib/parts、
+  `max(min(base, 2), round(base * detail))`）経由に。
+  detail 1.0 は恒等で既存面数不変（書斎83,500面で確認、
+  呼び出し側は実験記録含め全件更新）。構造的な個数
+  （本スロット・ボタン・プロファイル点数）はスケール
+  しない。tools/render.py に `--param` 転送を追加し、
+  反復レンダで detail を落とせるようにした。
+- 実例 examples/face_budget.scene（家具8点、シーンパラ
+  メータ detail、予算 assert 付き）：detail 1.0 で
+  45,852面・レンダ27.6秒、0.5 で29,586面・21.0秒、
+  0.25 で24,698面・18.4秒（本の11,400面が構造的な
+  下限）。レンダ目視確認（detail 0.5 でもほぼ同一）。
+  言語テスト266ケース（新規1件）全合格。境界消去維持。
+
 ## 現在の状態
 
-- テスト265ケース全合格＋プレビューZバッファの単体確認
+- テスト266ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証35件（v0.72）
   ＋glTFエクスポート検証8件

@@ -20,16 +20,16 @@ scene {
   let chair = geometry_prefix(
     mat4_translation(vec3(-0.95, 0.0, 0.0))
       * mat4_rotation_y(0.35)
-      * armchair(wood, fabric, brass).parts,
+      * armchair(wood, fabric, brass, 1.0).parts,
     "room/armchair");
   let table = geometry_prefix(
     mat4_translation(vec3(0.25, 0.0, 0.15))
-      * round_table(0.42, 0.62, wood, brass).parts,
+      * round_table(0.42, 0.62, wood, brass, 1.0).parts,
     "room/table");
   let lamp = geometry_prefix(
     mat4_translation(vec3(1.15, 0.0, -0.35))
       * floor_lamp(1.55, brass, vec3(0.85, 0.72, 0.50),
-                   vec3(1.8, 1.1, 0.45)).parts,
+                   vec3(1.8, 1.1, 0.45), 1.0).parts,
     "room/lamp");
 
   // One merged mesh value; identity rides along per face group.

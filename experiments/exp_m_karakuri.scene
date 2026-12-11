@@ -29,6 +29,15 @@
 //   * cylinder_between (lib/parts, v1.17) for limbs and
 //     segment_frame (lib/segment) for sleeves, replacing the
 //     hand-written basis compound this file used to carry
+//   * joint hierarchy idiom (lib/joint, v1.19 rewrite):
+//     root / tray / gears / panels are joint_child of their
+//     parent frame, torso bow and head are joint_pivot /
+//     joint_pivot_quat about the waist / neck, cup and
+//     saucer are joint_child of the tray. Parents are mat4
+//     values passed explicitly; before, every composition
+//     (pivot sandwiches, parent * T(offset) * R) was
+//     hand-written with order and pivot sign re-derived
+//     at each site
 //
 // The gait phase is tied to travelled distance s (and to yaw during
 // turns), so stance feet do not skate: one gait cycle covers 0.34 m,
@@ -39,6 +48,7 @@ import "../lib/gear.scene";
 import "../lib/parts.scene";
 import "../lib/segment.scene";
 import "../lib/timing.scene";
+import "../lib/joint.scene";
 
 // ---------- small geometry helpers ----------
 
@@ -260,8 +270,8 @@ scene(t: f32) {
   let period = 12.0;
   let u = mod(t, period);
   let pose = pose_at(u);
-  let root_m = mat4_translation(vec3(pose.x, pose.bob, 0.0))
-    * mat4_rotation_y(pose.yaw);
+  let root_m = joint_child(mat4_identity(),
+    vec3(pose.x, pose.bob, 0.0), mat4_rotation_y(pose.yaw)).m;
   let phase = pose.phase;
 
   // Palette (linear RGB).
@@ -277,9 +287,8 @@ scene(t: f32) {
 
   // ----- torso group (upright local coords, bowed about the waist)
   let waist_y = 0.52;
-  let torso_m = mat4_translation(vec3(0.0, waist_y, 0.0))
-    * mat4_rotation_x(pose.bow)
-    * mat4_translation(vec3(0.0, 0.0 - waist_y, 0.0));
+  let torso_m = joint_pivot(mat4_identity(),
+    vec3(0.0, waist_y, 0.0), mat4_rotation_x(pose.bow)).m;
 
   let torso_geo = place(geometry_lathe_profile(
         [vec3(0.145, 0.50, 0.0), vec3(0.162, 0.60, 0.0),
@@ -328,32 +337,38 @@ scene(t: f32) {
         vec3(0.29, 0.25, 0.028), 0.012, mat4_identity(),
         dark_wood, 0.6, "karakuri/mechanism/plate").parts
     + place(gear(16, 0.009, 0.018, 0.022, 5, 0.016, 0.0).parts,
-        mat4_translation(vec3(0.0 - 0.045, 0.755, 0.0 - 0.188))
-          * mat4_rotation_z(gear_a),
+        joint_child(mat4_identity(),
+          vec3(0.0 - 0.045, 0.755, 0.0 - 0.188),
+          mat4_rotation_z(gear_a)).m,
         brass, 0.35, "karakuri/mechanism/gear_driver").parts
     + place(gear(10, 0.009, 0.018, 0.018, 0, 0.012, 0.0).parts,
-        mat4_translation(vec3(0.072, 0.755, 0.0 - 0.188))
-          * mat4_rotation_z(gear_b),
+        joint_child(mat4_identity(),
+          vec3(0.072, 0.755, 0.0 - 0.188),
+          mat4_rotation_z(gear_b)).m,
         steel, 0.35, "karakuri/mechanism/gear_driven").parts
     // Cam (star extrusion) + follower rod rising to the neck.
     + place(geometry_extrude_star(6.0, 0.052, 0.040, 0.016),
-        mat4_translation(vec3(0.0 - 0.06, 0.655, 0.0 - 0.20))
-          * mat4_rotation_x(pi * 0.5) * mat4_rotation_y(cam_a),
+        joint_child(mat4_identity(),
+          vec3(0.0 - 0.06, 0.655, 0.0 - 0.20),
+          mat4_rotation_x(pi * 0.5) * mat4_rotation_y(cam_a)).m,
         brass, 0.35, "karakuri/mechanism/cam").parts
     + limb(vec3(0.0 - 0.06, 0.705 + follower_lift, 0.0 - 0.20),
            vec3(0.0 - 0.06, 0.84 + follower_lift, 0.0 - 0.185),
            0.007, steel, 0.4, "karakuri/mechanism/follower").parts
     // Mainspring barrel: rim torus + spiral helix, slow rotation.
     + place(geometry_torus(0.048, 0.010, 28.0, 10.0),
-        mat4_translation(vec3(0.075, 0.655, 0.0 - 0.20))
-          * mat4_rotation_x(pi * 0.5),
+        joint_child(mat4_identity(),
+          vec3(0.075, 0.655, 0.0 - 0.20),
+          mat4_rotation_x(pi * 0.5)).m,
         brass, 0.35, "karakuri/mechanism/barrel").parts
     + place(geometry_helix_tube(0.030, 0.0055, 0.018, 3.0,
                                 72.0, 6.0),
-        mat4_translation(vec3(0.075, 0.655, 0.0 - 0.209))
-          * mat4_rotation_z(phase * 0.125)
-          * mat4_rotation_x(pi * 0.5)
-          * mat4_translation(vec3(0.0, 0.0 - 0.009, 0.0)),
+        joint_child(
+          joint_child(mat4_identity(),
+            vec3(0.075, 0.655, 0.0 - 0.209),
+            mat4_rotation_z(phase * 0.125)
+              * mat4_rotation_x(pi * 0.5)).m,
+          vec3(0.0, 0.0 - 0.009, 0.0), mat4_identity()).m,
         steel, 0.4, "karakuri/mechanism/barrel").parts
     // Wind-up key on the right side, turning with the gait.
     + limb(vec3(0.17, 0.63, 0.0 - 0.04),
@@ -362,9 +377,10 @@ scene(t: f32) {
     + place(geometry_torus(0.045, 0.010, 24.0, 10.0)
           + mat4_translation(vec3(0.0, 0.0, 0.0))
             * geometry_box(vec3(0.018, 0.10, 0.018)),
-        mat4_translation(vec3(0.30, 0.63, 0.0 - 0.04))
-          * mat4_rotation_x(phase * 0.25)
-          * mat4_rotation_y(pi * 0.5),
+        joint_child(mat4_identity(),
+          vec3(0.30, 0.63, 0.0 - 0.04),
+          mat4_rotation_x(phase * 0.25)
+            * mat4_rotation_y(pi * 0.5)).m,
         brass, 0.35, "karakuri/mechanism/key").parts;
 
   // ----- head (quat keyframe for the bow, log/exp sway on top)
@@ -386,8 +402,7 @@ scene(t: f32) {
     0.018 * cos(phase) * pose.walk));
   let q_head = q_head_bow * q_head_sway;
   let neck_p = vec3(0.0, 0.83, 0.0);
-  let head_m = torso_m * mat4_translation(neck_p)
-    * mat4_of(q_head) * mat4_translation(neck_p * (0.0 - 1.0));
+  let head_m = joint_pivot_quat(torso_m, neck_p, q_head).m;
 
   let head_geo = ball(vec3(0.0, 0.905, 0.012), 0.104,
         0.92, 1.05, 0.95, skin, 0.65, "karakuri/head/face").parts
@@ -450,7 +465,8 @@ scene(t: f32) {
     [0.0, 3.0, 6.0, 9.0, 12.0],
     [0.012, 0.0, 0.0 - 0.012, 0.0, 0.012], u);
   let q_tray = quat_exp(vec3(sway_pitch, 0.0, sway_roll));
-  let tray_m = mat4_translation(tray_c) * mat4_of(q_tray);
+  let tray_m = joint_child_quat(mat4_identity(), tray_c,
+                                q_tray).m;
   let tray_top_local = 0.006;
   let tray_geo = place(geometry_lathe_profile(
         [vec3(0.02, 0.0, 0.0), vec3(0.125, 0.0, 0.0),
@@ -461,18 +477,21 @@ scene(t: f32) {
     + place(geometry_lathe_profile(
         [vec3(0.030, 0.0, 0.0), vec3(0.052, 0.004, 0.0),
          vec3(0.055, 0.012, 0.0)], 24.0),
-      tray_m * mat4_translation(vec3(0.035, tray_top_local, 0.015)),
+      joint_child(tray_m, vec3(0.035, tray_top_local, 0.015),
+                  mat4_identity()).m,
       vec3(0.10, 0.05, 0.03), 0.5, "karakuri/tray/saucer").parts
     + place(geometry_lathe_shell(
         [vec3(0.027, 0.0, 0.0), vec3(0.037, 0.010, 0.0),
          vec3(0.045, 0.052, 0.0), vec3(0.048, 0.074, 0.0)],
         24.0, 0.004),
-      tray_m * mat4_translation(
-        vec3(0.035, tray_top_local + 0.010, 0.015)),
+      joint_child(tray_m,
+        vec3(0.035, tray_top_local + 0.010, 0.015),
+        mat4_identity()).m,
       vec3(0.16, 0.28, 0.42), 0.25, "karakuri/tray/cup").parts
     + place_glow(geometry_disc(0.040, 24.0),
-        tray_m * mat4_translation(
-          vec3(0.035, tray_top_local + 0.062, 0.015)),
+        joint_child(tray_m,
+          vec3(0.035, tray_top_local + 0.062, 0.015),
+          mat4_identity()).m,
         vec3(0.30, 0.42, 0.16), 0.2, vec3(0.05, 0.09, 0.02),
         "karakuri/tray/tea").parts
     // Two wavy steam wisps above the cup.
@@ -551,10 +570,12 @@ scene(t: f32) {
   let panel = byobu_panel().parts;
   let stage_geo = mat4_translation(vec3(0.0, 0.72, 0.0 - 1.08))
         * panel
-    + mat4_translation(vec3(0.0 - 0.88, 0.72, 0.0 - 0.94))
-        * mat4_rotation_y(0.38) * panel
-    + mat4_translation(vec3(0.88, 0.72, 0.0 - 0.94))
-        * mat4_rotation_y(0.0 - 0.38) * panel
+    + joint_child(mat4_identity(),
+        vec3(0.0 - 0.88, 0.72, 0.0 - 0.94),
+        mat4_rotation_y(0.38)).m * panel
+    + joint_child(mat4_identity(),
+        vec3(0.88, 0.72, 0.0 - 0.94),
+        mat4_rotation_y(0.0 - 0.38)).m * panel
     + mat4_translation(vec3(1.42, 0.0, 0.0 - 0.52))
         * lantern().parts
     + mat4_translation(vec3(0.0 - 1.38, 0.0, 0.58))
@@ -595,7 +616,7 @@ scene(t: f32) {
   // ---------- notes ----------
   note "period" "12 s loop: bow, walk, turn, walk back, turn, bow";
   note "karakuri" "role" "tea-serving doll; tray stays level, cup rides on it";
-  note "techniques" "shared segment timing (one boundary list, segment_pulse channels), keyframe smooth/catmull, gear+cam mechanism, two-bone IK arms and legs, quat keyframe head bow and log/exp sway and tray, cylinder_between limbs";
+  note "techniques" "shared segment timing (one boundary list, segment_pulse channels), keyframe smooth/catmull, gear+cam mechanism, two-bone IK arms and legs, quat keyframe head bow and log/exp sway and tray, cylinder_between limbs, joint_child/joint_pivot hierarchy";
   note "gait" "phase tied to travelled distance and yaw; stance foot planted, no skating by construction";
   note "mechanism" "back gear pair meshes via gear_mesh_angle; cam follower, mainspring barrel and wind-up key all turn with the gait phase";
   note "stage" "tatami platform top is y=0; byobu behind, lantern right-back, tea table left-front, walking lane along X at z=0";

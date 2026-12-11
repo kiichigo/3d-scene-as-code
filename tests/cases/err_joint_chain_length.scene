@@ -1,0 +1,12 @@
+// Joint chain length validation (v1.19): offsets and
+// rotations of different lengths are a require violation
+// (caller bug), reported once per site with evaluation
+// continuing over the common prefix.
+import "../../lib/joint.scene";
+
+scene {
+  let bad = joint_chain(mat4_identity(),
+    [vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0)],
+    [mat4_identity()]);
+  output array_len(bad.frames);
+}

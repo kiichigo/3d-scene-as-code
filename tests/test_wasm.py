@@ -101,7 +101,12 @@ def main():
                 # karakuri head bow via keyframe_quat_smooth
                 # (v1.16 rewrite), mid-bow frame
                 ("experiments/exp_m_karakuri.scene",
-                 ["--time", "0.3"])]:
+                 ["--time", "0.3"]),
+                # joint hierarchy idiom (v1.19): FK chain fold
+                # over mat4[] state, same composition order
+                ("examples/joint_chain.scene",
+                 ["--time", "1.3"]),
+                ("tests/cases/128_joint.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

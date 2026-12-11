@@ -1,0 +1,180 @@
+// Joint hierarchy idiom (v1.19): a three-link robot arm
+// whose frames come from lib/joint instead of hand-composed
+// parent matrices.
+//
+// The hierarchy is data flow, not a declared tree: the base
+// yaw is a joint_child of the world, the shoulder / elbow /
+// wrist pitch chain is one joint_chain_quat fold over the
+// offset and quat lists, segment geometry is authored in
+// joint-local coordinates (origin at the joint, link along
+// +Y) and attached with frames[k] * parts, and the gripper
+// fingers are joint_child of the chain tip. Moving a link
+// length is a one-place edit in the offsets list; the
+// segment-length asserts below read the composed frames
+// back and check the lengths survived composition.
+//
+// Before v1.19 this shape of scene (experiment 12's
+// karakuri doll) hand-wrote every parent composition:
+// T(pivot) * R * T(-pivot) sandwiches for torso and head,
+// parent * T(offset) * R for tray, cup, gears and panels,
+// with the order and pivot sign re-derived at each site.
+//
+// Run frames: python3 dcc.py run examples/joint_chain.scene --frames 49 --dt 0.125
+// Animated preview: python3 tools/preview_gif.py examples/joint_chain.scene --frames 49 --dt 0.125
+import "../lib/joint.scene";
+
+// Link lengths; the offsets list in the scene is built from
+// these, and the asserts check the composed joint origins
+// are exactly this far apart.
+compound link_lengths() -> (l1: f32, l2: f32, l3: f32) {
+  return (0.55, 0.45, 0.30);
+}
+
+// Joint angles as a function of cycle phase u in [0, 6):
+// base yaw plus shoulder / elbow / wrist pitch. Pure
+// function of u so the scene can assert periodicity by
+// evaluating at u and u + period.
+compound arm_angles(u: f32)
+    -> (yaw: f32, shoulder: f32, elbow: f32, wrist: f32) {
+  let w = tau * u / 6.0;
+  return (yaw: 0.7 * sin(w),
+          shoulder: 0.55 + 0.35 * sin(w + 0.6),
+          elbow: 0.0 - 0.95 + 0.40 * sin(w * 2.0 + 1.1),
+          wrist: 0.65 + 0.30 * cos(w + 0.3));
+}
+
+scene(t: f32) {
+  let period = 6.0;
+  let u = mod(t, period);
+  let ang = arm_angles(u);
+  let len = link_lengths();
+
+  // Palette (linear RGB).
+  let steel = vec3(0.42, 0.45, 0.50);
+  let orange = vec3(0.55, 0.20, 0.04);
+  let dark = vec3(0.08, 0.08, 0.09);
+
+  // Base yaw joint on the pedestal top; the pitch chain
+  // hangs from it. Offsets are joint positions in the
+  // previous joint's space (link along +Y).
+  let base_m = joint_child(mat4_identity(),
+                           vec3(0.0, 0.32, 0.0),
+                           mat4_rotation_y(ang.yaw)).m;
+  let chain = joint_chain_quat(
+    base_m,
+    [vec3(0.0, 0.0, 0.0), vec3(0.0, len.l1, 0.0),
+     vec3(0.0, len.l2, 0.0)],
+    [quat_axis_angle(vec3(0.0, 0.0, 1.0), ang.shoulder),
+     quat_axis_angle(vec3(0.0, 0.0, 1.0), ang.elbow),
+     quat_axis_angle(vec3(0.0, 0.0, 1.0), ang.wrist)]);
+  let frames = chain.frames;
+  let lengths = [len.l1, len.l2, len.l3];
+
+  // Segment geometry in joint-local coordinates: cylinder
+  // along +Y from the joint origin, joint sphere at the
+  // origin, attached per composed frame.
+  let links = collect k in range(3) {
+    let link_geo = mat4_translation(
+          vec3(0.0, lengths[k] * 0.5, 0.0))
+        * geometry_cylinder(0.045, lengths[k], 20.0)
+      + geometry_sphere(0.065, 20.0, 14.0);
+    let color = if k == 1 { orange } else { steel };
+    geometry_prefix_numbered(
+      geometry_material(frames[k] * link_geo, color, 1.0,
+                        0.4),
+      "arm/link", k + 1)
+  };
+
+  // Gripper: palm at the tip frame's link end, two fingers
+  // as joint_child of the tip, angled toward each other.
+  let palm_m = joint_child(chain.tip, vec3(0.0, len.l3, 0.0),
+                           mat4_identity()).m;
+  let finger_l = joint_child(
+    chain.tip, vec3(0.0 - 0.05, len.l3 + 0.02, 0.0),
+    mat4_rotation_z(0.30)).m;
+  let finger_r = joint_child(
+    chain.tip, vec3(0.05, len.l3 + 0.02, 0.0),
+    mat4_rotation_z(0.0 - 0.30)).m;
+  let gripper = geometry_prefix(
+      geometry_material(
+        palm_m * geometry_rounded_box(
+          vec3(0.16, 0.05, 0.09), 0.02, 2.0),
+        dark, 1.0, 0.5),
+      "arm/gripper/palm")
+    + geometry_prefix(
+      geometry_material(
+        finger_l * mat4_translation(vec3(0.0, 0.07, 0.0))
+          * geometry_rounded_box(
+              vec3(0.025, 0.16, 0.05), 0.01, 2.0),
+        dark, 1.0, 0.5),
+      "arm/gripper/finger")
+    + geometry_prefix(
+      geometry_material(
+        finger_r * mat4_translation(vec3(0.0, 0.07, 0.0))
+          * geometry_rounded_box(
+              vec3(0.025, 0.16, 0.05), 0.01, 2.0),
+        dark, 1.0, 0.5),
+      "arm/gripper/finger");
+
+  // Pedestal and floor disc (static, world space).
+  let stage = geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(0.0, 0.16, 0.0))
+          * geometry_cylinder(0.20, 0.32, 28.0),
+        dark, 1.0, 0.6),
+      "stage/pedestal")
+    + geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(0.0, 0.015, 0.0))
+          * geometry_cylinder(0.85, 0.03, 40.0),
+        vec3(0.30, 0.32, 0.35), 1.0, 0.8),
+      "stage/floor");
+
+  let world = links + gripper + stage;
+  geometry "world" world;
+
+  let tip_p = chain.tip * vec3(0.0, len.l3, 0.0);
+  output tip_p;
+  output u;
+
+  note "period" "6 s loop: base yaw plus shoulder/elbow/wrist pitch";
+  note "arm" "role" "three-link arm; frames from joint_chain_quat, gripper fingers joint_child of the tip";
+  note "hierarchy" "parents are mat4 values passed explicitly; no registry, no named tree, order is code order";
+
+  // Chain structure read back from the composed frames.
+  assert "three joint frames" array_len(frames) == 3.0;
+  assert "shoulder at pedestal top"
+    length(translation_of(frames[0]) - vec3(0.0, 0.32, 0.0))
+      < 0.0001;
+  assert "link lengths survive composition"
+    abs(length(translation_of(frames[1])
+               - translation_of(frames[0])) - len.l1) < 0.0001
+    && abs(length(translation_of(frames[2])
+                  - translation_of(frames[1])) - len.l2)
+      < 0.0001
+    && abs(length(tip_p - translation_of(frames[2]))
+           - len.l3) < 0.0001;
+  assert "tip within reach"
+    length(tip_p - translation_of(frames[0]))
+      <= len.l1 + len.l2 + len.l3 + 0.0001;
+  assert "tip above floor" tip_p.y > 0.05;
+
+  // Periodicity of the angle channels.
+  let ang2 = arm_angles(u + period);
+  assert "angles periodic"
+    abs(ang2.yaw - ang.yaw) < 0.0001
+    && abs(ang2.shoulder - ang.shoulder) < 0.0001
+    && abs(ang2.elbow - ang.elbow) < 0.0001
+    && abs(ang2.wrist - ang.wrist) < 0.0001;
+
+  // Coverage and budget.
+  assert "geometry material coverage"
+    geometry_unmaterialed_face_count(world) == 0.0;
+  assert "geometry path coverage"
+    geometry_unpathed_face_count(world) == 0.0;
+  assert "face budget 8000" geometry_face_count(world) <= 8000.0;
+  assert "arm parts present"
+    geometry_count_path(world, "arm/link1") > 0.0
+    && geometry_count_path(world, "arm/gripper") > 0.0
+    && geometry_count_path(world, "stage") > 0.0;
+}

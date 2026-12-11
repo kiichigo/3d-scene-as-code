@@ -509,6 +509,24 @@ let head_q = keyframe_quat_smooth(
 1箇所の修正になる。値の補間そのものは上記キーフレーム
 組み込みの担当で、同じ境界列をそのまま渡せる。
 
+**関節階層の定型（v1.19）**：親子変換の合成は
+`lib/joint.scene`（下記ライブラリ節）の2つの形で書く。
+部品を関節局所座標（原点＝関節）で作るなら
+`joint_child(parent, offset, rot)`（= `parent * T(offset) *
+rot`）、静止姿勢を親座標で作って支点の周りに回すなら
+`joint_pivot(parent, pivot, rot)`（= `parent * T(pivot) *
+rot * T(-pivot)`、rot が単位なら parent そのもの）。
+quat 版（`joint_child_quat` / `joint_pivot_quat`）もある。
+FK チェーンは `joint_chain(root, offsets, rots)` /
+`joint_chain_quat(root, offsets, quats)` が offset 列と
+回転列を fold して各関節の合成フレーム列と tip を返す。
+親は mat4 の値として明示的に渡す：登録簿も名前による
+親参照も無く、階層は mat4 値のデータフローそのもので、
+評価順序はテキストの順序。関節フレームは他の lib 接続
+ポートと同じく mat4 で、剛体型が要れば `frame_of` で包む。
+取り付けは `m * parts`、関節局所のアンカー点 p は
+`m * p` で上位空間へ運ぶ（IK の肩位置等）。
+
 実例は `examples/keyframes.scene`（椅子の姿勢キー、ボールの
 位置キー、座面高パラメータキー）、
 `experiments/exp_m_karakuri.scene`（頭のお辞儀を
@@ -3508,6 +3526,46 @@ compound segment_pulse_smooth(times: f32[], index: f32,
     // ramp_in = ramp_out = duration / 2 で区間中点に峰を
     // 持つ滑らかな山になり、(開始,0)・(中点,1)・(終了,0)
     // の _smooth キーフレームと一致する
+
+// lib/joint.scene — 関節階層の定型（v1.19）。親子変換の
+// 合成に名前を付ける lib 定型で、言語機能ではない。
+// 親は mat4 の値として明示的に渡し、階層は値のデータ
+// フローそのもの（登録簿・名前による親参照・隠れた
+// シーングラフは無い）。2つの形は部品をどの座標で
+// 作るかで分かれる：joint_child は関節局所座標
+// （原点＝関節）、joint_pivot は親座標の静止姿勢を
+// 支点の周りに回す。取り付けは m * parts、アンカー点は
+// m * p。実例 examples/joint_chain.scene（3リンク
+// アーム）と experiments/exp_m_karakuri.scene（胴の
+// お辞儀＝joint_pivot、頭＝joint_pivot_quat、お盆と
+// 湯呑み・歯車・屏風＝joint_child）
+compound joint_child(parent: mat4, offset: vec3, rot: mat4)
+    -> (m: mat4)
+    // parent * T(offset) * rot。関節は親空間で offset の
+    // 位置にあり、そこで rot 回転する
+compound joint_child_quat(parent: mat4, offset: vec3,
+                          q: quat) -> (m: mat4)
+    // joint_child の quat 版
+compound joint_pivot(parent: mat4, pivot: vec3, rot: mat4)
+    -> (m: mat4)
+    // parent * T(pivot) * rot * T(-pivot)。静止姿勢を
+    // 親座標で作り、pivot（親座標）の周りに回す。
+    // rot が単位なら m = parent
+compound joint_pivot_quat(parent: mat4, pivot: vec3,
+                          q: quat) -> (m: mat4)
+    // joint_pivot の quat 版（頭のお辞儀等）
+compound joint_chain(root: mat4, offsets: vec3[],
+                     rots: mat4[])
+    -> (frames: mat4[], tip: mat4)
+    // FK チェーン：frames[i] = joint_child(frames[i-1]
+    // または root, offsets[i], rots[i])、tip は最後の
+    // フレーム（空チェーンでは root）。長さ不一致は
+    // require 違反で、評価は共通の接頭辞で続く
+compound joint_chain_quat(root: mat4, offsets: vec3[],
+                          quats: quat[])
+    -> (frames: mat4[], tip: mat4)
+    // joint_chain の quat 版（keyframe_quat の出力を
+    // そのまま渡せる）
 
 ## 最小の実例
 

@@ -1,0 +1,130 @@
+// Library: joint hierarchy idiom (v1.19).
+//
+// Experiment 12's karakuri doll had no joint hierarchy, so
+// parent-child transform composition was hand-written
+// throughout the scene: pivot sandwiches
+// (T(pivot) * R * T(-pivot)) for the torso bow and the
+// head, parent * T(offset) * R for the tray and its cup,
+// gears and stage panels, and anchor points carried into
+// doll space by multiplying them through the parent matrix
+// for IK. Each composition is short, but the order, the
+// pivot sign and which parent a part hangs from had to be
+// re-derived at every site, and nothing in the text said
+// "this is a joint".
+//
+// These compounds name the two joint shapes and the chain
+// fold. They are lib idioms, not language features: a joint
+// frame is an ordinary mat4 value (like the other lib
+// connection ports; frame_of() wraps it when the rigid type
+// is wanted), the parent is passed explicitly as a value,
+// and evaluation order is the order in the text. There is
+// no registry, no parent-by-name reference and no hidden
+// scene graph -- the hierarchy is the data flow of mat4
+// values, which is what keeps it predictable and diffable.
+// A language-level hierarchy (joint type, named parents,
+// declared tree) was rejected for the same reason USD
+// composition was: name references are pointer chasing for
+// the author, and the evaluation order would move out of
+// the text into the system.
+//
+// The two shapes differ in where the geometry is authored:
+//
+//   joint_child(parent, offset, rot)
+//     Geometry is authored in joint-local coordinates
+//     (origin at the joint). The joint sits at `offset` in
+//     parent space and is rotated by `rot` there:
+//       m = parent * T(offset) * rot
+//     Attach with `m * parts`; a child joint takes m as
+//     its parent; an anchor point p in joint-local space
+//     is `m * p` in the space above the root.
+//
+//   joint_pivot(parent, pivot, rot)
+//     Geometry is authored in parent coordinates in its
+//     rest pose (the doll's torso and head are modelled
+//     upright in doll space), and the joint rotates that
+//     rest pose about the pivot point `pivot`, also given
+//     in parent coordinates:
+//       m = parent * T(pivot) * rot * T(-pivot)
+//     At rot = identity, m = parent exactly, so the rest
+//     pose needs no special case.
+//
+// The _quat variants take a quat rotation instead of a mat4
+// (head bow, tray levelling). rot may carry scale/shear if
+// the author really wants it -- these are mat4 values, and
+// nothing here orthonormalizes -- but a joint rotation is
+// normally rigid; frame_of(m) is the checked conversion.
+//
+// joint_chain / joint_chain_quat fold a whole FK chain:
+// offsets[i] is joint i's position in joint i-1's space
+// (joint 0's in root space), rots[i] its rotation there.
+// frames[i] is joint i's composed frame, tip is the last
+// frame (root itself for an empty chain), so segment
+// geometry authored along +Y from the joint origin can be
+// placed per frame and the next joint's offset read as the
+// segment vector. Length mismatch is a require violation
+// (caller bug); evaluation continues over the common
+// prefix so the value stays deterministic.
+
+// Joint-local geometry: parent * T(offset) * rot.
+compound joint_child(parent: mat4, offset: vec3, rot: mat4)
+    -> (m: mat4) {
+  return parent * mat4_translation(offset) * rot;
+}
+
+compound joint_child_quat(parent: mat4, offset: vec3, q: quat)
+    -> (m: mat4) {
+  return parent * mat4_translation(offset) * mat4_of(q);
+}
+
+// Rest-pose geometry in parent coordinates, rotated about
+// the pivot point: parent * T(pivot) * rot * T(-pivot).
+compound joint_pivot(parent: mat4, pivot: vec3, rot: mat4)
+    -> (m: mat4) {
+  return parent * mat4_translation(pivot) * rot
+    * mat4_translation(pivot * (0.0 - 1.0));
+}
+
+compound joint_pivot_quat(parent: mat4, pivot: vec3, q: quat)
+    -> (m: mat4) {
+  return parent * mat4_translation(pivot) * mat4_of(q)
+    * mat4_translation(pivot * (0.0 - 1.0));
+}
+
+// Fold state for joint_chain: frames so far + current tip.
+compound joint_chain_state(frames: mat4[], tip: mat4)
+    -> (frames: mat4[], tip: mat4) {
+  return (frames, tip);
+}
+
+// FK chain: frames[i] = joint_child(frames[i-1] or root,
+// offsets[i], rots[i]); tip is the last frame, or root when
+// the chain is empty.
+compound joint_chain(root: mat4, offsets: vec3[], rots: mat4[])
+    -> (frames: mat4[], tip: mat4) {
+  require "offsets and rots same length"
+    array_len(offsets) == array_len(rots);
+  let s = fold k in range(min(array_len(offsets),
+                              array_len(rots)))
+      from joint_chain_state(array_empty_mat4(), root) as state {
+    let m = joint_child(state.tip, offsets[k], rots[k]).m;
+    joint_chain_state(state.frames + [m], m)
+  };
+  return (frames: s.frames, tip: s.tip);
+}
+
+// joint_chain with quat rotations (keyframe_quat output
+// feeds this directly).
+compound joint_chain_quat(root: mat4, offsets: vec3[],
+                          quats: quat[])
+    -> (frames: mat4[], tip: mat4) {
+  require "offsets and quats same length"
+    array_len(offsets) == array_len(quats);
+  let s = fold k in range(min(array_len(offsets),
+                              array_len(quats)))
+      from joint_chain_state(array_empty_mat4(), root) as state {
+    let m = joint_child_quat(state.tip, offsets[k],
+                             quats[k]).m;
+    joint_chain_state(state.frames + [m], m)
+  };
+  return (frames: s.frames, tip: s.tip);
+}

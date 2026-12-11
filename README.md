@@ -8,11 +8,22 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.18、2026-12-12）
+## 現在地（v1.19、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン118件（v0.1〜v1.18、タグ112件）を積んだ時点。
-直近は布の周期定常状態
+マイルストーン119件（v0.1〜v1.19、タグ113件）を積んだ時点。
+直近は関節階層の定型
+（v1.19：実験12の摩擦の最後の1件への手当てで、残候補11は
+全件手当て済みになった。言語機能でなく lib 定型として
+新規 `lib/joint` に joint_child / joint_pivot(_quat) /
+joint_chain(_quat) を追加。親は mat4 の値として明示的に
+渡し、階層は値のデータフローそのもの。からくり実例の
+合成15箇所を書き換え、49フレームの数値出力は note 文言
+以外バイト一致（記述行数は32→43行に増え、減ったのは
+支点の符号・合成順序・親の帰属の再導出）。実例
+examples/joint_chain.scene＝3リンクアーム。
+組み込み218本、言語テスト313ケース）。
+その前は布の周期定常状態
 （v1.18：実験12の摩擦の最後の1件への手当て。
 `lib/cloth` の `cloth_at_periodic` は突風を整数
 `gust_cycles` で指定して外力をループ周期に正確に
@@ -831,15 +842,15 @@ scene {
   landing_stairs / chair / desk / room / wall / mechanism /
   pendulum / splats / double_pendulum / geometry / field / ik /
   skinning / cloth / paint / ground / fractal / procedural /
-  parts / furniture / gear / watch /
+  parts / furniture / gear / watch / timing / joint /
   exp4_counter / exp4_table_set / exp8_entry / exp8_dining）。
   importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
-- `experiments/` — 記述しやすさ実験1〜11の成果物（本棚と椅子への
+- `experiments/` — 記述しやすさ実験1〜12の成果物（本棚と椅子への
   追加、他人のシーンの部分修正、カフェ店内の新規制作、
   並行制作した部品の統合ベーカリー、改修版カフェ、日本庭園、書斎、
   並行制作2の統合＝玄関＋ダイニング、子供部屋、図書館の書架列、
-  岩場の洞窟入口と結晶の祠）
+  岩場の洞窟入口と結晶の祠、からくり茶運び人形）
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
 - `tools/preview_iso.py` — 等角投影プレビュー（PNGはZバッファ、SVGは画家アルゴリズム。instanced要素はプロトタイプ実体を展開、v1.14）

@@ -1,0 +1,115 @@
+// Joint hierarchy idiom (v1.19): lib/joint names the two
+// parent-child composition shapes experiment 12 hand-wrote
+// throughout the karakuri doll -- joint_child (geometry
+// authored in joint-local coordinates, m = parent *
+// T(offset) * rot) and joint_pivot (rest-pose geometry in
+// parent coordinates rotated about a pivot point, m =
+// parent * T(pivot) * rot * T(-pivot)) -- plus FK chain
+// folds over offset/rotation lists. Parents are mat4 values
+// passed explicitly; there is no registry or named tree.
+import "../../lib/joint.scene";
+
+scene {
+  // joint_child: parent at x=1 facing +X (Ry 90deg takes
+  // +Z to +X), joint offset (0,0,2) in parent space lands
+  // at world (3,0,0); local +X point under Rz 90deg then
+  // the parent rotation lands at (3,1,0).
+  let parent = mat4_translation(vec3(1.0, 0.0, 0.0))
+    * mat4_rotation_y(pi * 0.5);
+  let child = joint_child(parent, vec3(0.0, 0.0, 2.0),
+                          mat4_rotation_z(pi * 0.5)).m;
+  output translation_of(child);
+  output child * vec3(1.0, 0.0, 0.0);
+  assert "joint_child origin"
+    length(translation_of(child) - vec3(3.0, 0.0, 0.0))
+      < 0.0001;
+  assert "joint_child local point"
+    length(child * vec3(1.0, 0.0, 0.0) - vec3(3.0, 1.0, 0.0))
+      < 0.0001;
+
+  // joint_child_quat agrees with the mat4 form.
+  let child_q = joint_child_quat(
+    parent, vec3(0.0, 0.0, 2.0),
+    quat_axis_angle(vec3(0.0, 0.0, 1.0), pi * 0.5)).m;
+  assert "joint_child_quat matches"
+    length(child_q * vec3(1.0, 0.0, 0.0)
+           - child * vec3(1.0, 0.0, 0.0)) < 0.0001;
+
+  // joint_pivot: rest point (1,1,0) rotated 90deg about
+  // the pivot (0,1,0) lands at (0,2,0); the pivot itself
+  // is fixed; identity rotation returns the parent exactly.
+  let piv = joint_pivot(mat4_identity(), vec3(0.0, 1.0, 0.0),
+                        mat4_rotation_z(pi * 0.5)).m;
+  output piv * vec3(1.0, 1.0, 0.0);
+  assert "joint_pivot rotates about pivot"
+    length(piv * vec3(1.0, 1.0, 0.0) - vec3(0.0, 2.0, 0.0))
+      < 0.0001
+    && length(piv * vec3(0.0, 1.0, 0.0) - vec3(0.0, 1.0, 0.0))
+      < 0.0001;
+  let rest = joint_pivot(parent, vec3(0.0, 1.0, 0.0),
+                         mat4_identity()).m;
+  assert "joint_pivot identity is parent"
+    length(rest * vec3(1.0, 2.0, 3.0)
+           - parent * vec3(1.0, 2.0, 3.0)) < 0.0001;
+
+  // joint_pivot_quat agrees with the mat4 form (the head
+  // bow shape: parent torso frame, neck pivot, quat pose).
+  let piv_q = joint_pivot_quat(
+    parent, vec3(0.0, 1.0, 0.0),
+    quat_axis_angle(vec3(1.0, 0.0, 0.0), 0.24)).m;
+  let piv_m = joint_pivot(parent, vec3(0.0, 1.0, 0.0),
+                          mat4_rotation_x(0.24)).m;
+  assert "joint_pivot_quat matches"
+    length(piv_q * vec3(0.0, 2.0, 0.0)
+           - piv_m * vec3(0.0, 2.0, 0.0)) < 0.0001;
+
+  // FK chain: root at y=1, three joints up the local +Y,
+  // first bent 90deg about Z, second bent back. Origins:
+  // (0,1,0) -> (-1,1,0) -> (-1,2,0); tip is the last.
+  let chain = joint_chain(
+    mat4_translation(vec3(0.0, 1.0, 0.0)),
+    [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+     vec3(0.0, 1.0, 0.0)],
+    [mat4_rotation_z(pi * 0.5), mat4_rotation_z(0.0 - pi * 0.5),
+     mat4_identity()]);
+  output array_len(chain.frames);
+  output translation_of(chain.tip);
+  assert "joint_chain origins"
+    length(translation_of(chain.frames[0.0])
+           - vec3(0.0, 1.0, 0.0)) < 0.0001
+    && length(translation_of(chain.frames[1.0])
+              - vec3(0.0 - 1.0, 1.0, 0.0)) < 0.0001
+    && length(translation_of(chain.frames[2.0])
+              - vec3(0.0 - 1.0, 2.0, 0.0)) < 0.0001;
+  // Chain equals hand composition of joint_child.
+  let hand = joint_child(
+    joint_child(
+      joint_child(mat4_translation(vec3(0.0, 1.0, 0.0)),
+                  vec3(0.0, 0.0, 0.0),
+                  mat4_rotation_z(pi * 0.5)).m,
+      vec3(0.0, 1.0, 0.0), mat4_rotation_z(0.0 - pi * 0.5)).m,
+    vec3(0.0, 1.0, 0.0), mat4_identity()).m;
+  assert "joint_chain is folded joint_child"
+    length(chain.tip * vec3(0.0, 1.0, 0.0)
+           - hand * vec3(0.0, 1.0, 0.0)) < 0.0001;
+
+  // joint_chain_quat reaches the same tip.
+  let chain_q = joint_chain_quat(
+    mat4_translation(vec3(0.0, 1.0, 0.0)),
+    [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+     vec3(0.0, 1.0, 0.0)],
+    [quat_axis_angle(vec3(0.0, 0.0, 1.0), pi * 0.5),
+     quat_axis_angle(vec3(0.0, 0.0, 1.0), 0.0 - pi * 0.5),
+     quat_identity()]);
+  assert "joint_chain_quat tip"
+    length(translation_of(chain_q.tip)
+           - vec3(0.0 - 1.0, 2.0, 0.0)) < 0.0001;
+
+  // Empty chain: no frames, tip is the root itself.
+  let empty = joint_chain(parent, array_empty_vec3(),
+                          array_empty_mat4());
+  output array_len(empty.frames);
+  assert "joint_chain empty tip is root"
+    length(translation_of(empty.tip) - vec3(1.0, 0.0, 0.0))
+      < 0.0001;
+}

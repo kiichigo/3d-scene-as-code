@@ -1,0 +1,1 @@
+{"assert_fail_contains":["require FAIL joint_chain \"offsets and rots same length\""],"instances":[],"outputs":[{"kind":"f32","v":1}],"stdout_count":{"require FAIL":1}}

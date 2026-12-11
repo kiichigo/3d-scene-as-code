@@ -72,6 +72,13 @@ def build_wasm(scene_path, out_wasm, workdir):
     run([os.path.join(LLVM_BIN, "wasm-ld"),
          "--no-entry",
          "--export=__main_argc_argv", "--export=malloc", "--export=free",
+         # scene-parameter host surface (v0.64): metadata reads,
+         # validated set, re-evaluate -- the playground entrance
+         "--export=dcc_param_count", "--export=dcc_param_name",
+         "--export=dcc_param_type", "--export=dcc_param_default",
+         "--export=dcc_param_has_range", "--export=dcc_param_range_lo",
+         "--export=dcc_param_range_hi", "--export=dcc_set_param",
+         "--export=dcc_eval",
          "--export-memory",
          "--initial-memory=1048576",
          "-z", "stack-size=262144",

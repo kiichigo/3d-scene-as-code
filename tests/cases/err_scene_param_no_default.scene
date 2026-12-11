@@ -1,0 +1,5 @@
+// Only the first parameter may omit its default (the time);
+// a later parameter without one is an error.
+scene(t: f32, w: f32) {
+  output w;
+}

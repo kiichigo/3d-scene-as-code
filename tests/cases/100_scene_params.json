@@ -1,0 +1,8 @@
+{"args": ["--time", "1.5", "--param", "w=0.7", "--param", "n=16",
+          "--param", "tint=0.2,0.4,0.9", "--param", "flag=false"],
+ "instances": [{"name": "crate",
+                "m": [0.7,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}],
+ "outputs": [{"kind": "f32", "v": 1.5}, {"kind": "f32", "v": 0.7},
+             {"kind": "i32", "v": 16},
+             {"kind": "vec3", "v": [0.2, 0.4, 0.9]},
+             {"kind": "bool", "v": 0}]}

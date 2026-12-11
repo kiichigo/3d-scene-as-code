@@ -1,0 +1,43 @@
+// Scene parameters (v0.64): typed host inputs declared in the
+// scene signature, with mandatory literal defaults and optional
+// ranges. The first parameter is the evaluation time, as before;
+// the rest are supplied by the host or hold their defaults:
+//
+//   python3 dcc.py run examples/scene_params.scene --list-params
+//   python3 dcc.py run examples/scene_params.scene \
+//       --param seat_w=0.7 --param steps=16 --param with_back=false \
+//       --param tint=0.2,0.4,0.9
+//
+// The same metadata drives a Wasm / plugin host UI through the
+// dcc_param_* exports (see SPEC "シーン引数"). Compound ports keep
+// the no-defaults rule: defaults live only at the scene boundary,
+// where the host is the caller.
+import "../lib/chair.scene";
+import "../lib/stairs.scene";
+
+scene(t: f32,
+      seat_w: f32 = 0.45 in [0.25, 0.8],
+      steps: i32 = 12 in [1, 40],
+      tint: vec3 = vec3(0.8, 0.25, 0.2),
+      with_back: bool = true) {
+  let back_h = if with_back { 0.45 } else { 0.0 };
+  let c = chair(seat_w: seat_w, seat_d: 0.45, seat_h: 0.45,
+                back_h: back_h);
+  let flight = stairs(steps: f32(steps), total_h: 2.7, width: 0.9,
+                      tread_d: 0.25);
+
+  instance instances_color(c.parts, tint);
+  instance mat4_translation(vec3(1.2, 0.0, 0.0)) * flight.parts;
+
+  output seat_w;
+  output steps;
+  output tint;
+  output with_back;
+  assert "chair part count" instances_count(c.parts) == 13.0;
+  assert "stairs part count follows steps"
+      instances_count(flight.parts) == f32(4 * steps + 6);
+  assert "chair fully tinted"
+      instances_unmaterialed_count(instances_color(c.parts, tint))
+          == 0.0;
+  note "params" "seat_w/steps/tint/with_back are host inputs; defaults reproduce the plain chair + 12-step flight";
+}

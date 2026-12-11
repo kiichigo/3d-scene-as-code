@@ -1,0 +1,4 @@
+// Scene parameters are host scalars/vectors, not built values.
+scene(m: mat4 = mat4_identity()) {
+  output 1.0;
+}

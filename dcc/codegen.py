@@ -336,8 +336,18 @@ class Codegen:
             "declare ptr @rt_geometry_grid(ptr, i32, i32)",
             "declare ptr @rt_geometry_skin(ptr, ptr, ptr)",
             "declare ptr @rt_geometry_skin_weights(ptr, ptr, float)",
+            # scene parameters (v0.64): host-supplied typed inputs,
+            # read once at scene entry by declaration index (the
+            # evaluation time is not one of these; it stays the
+            # scene_eval argument). Metadata tables are emitted as
+            # globals below for the runtime / host to read.
+            "declare float @rt_param_f32(i32)",
+            "declare i32 @rt_param_i32(i32)",
+            "declare i32 @rt_param_bool(i32)",
+            "declare void @rt_param_vec3(i32, ptr)",
             "",
         ]
+        param_meta = self.scene_param_metadata()
         for name, text in self.string_globals:
             # UTF-8 bytes with \XX escapes for non-printable /
             # non-ASCII bytes: note text and assert labels may be
@@ -351,7 +361,57 @@ class Codegen:
                 f'[{len(raw) + 1} x i8] c"{esc}\\00"')
         if self.string_globals:
             header.append("")
+        header.extend(param_meta)
         return "\n".join(header + funcs) + "\n"
+
+    def scene_param_metadata(self):
+        """Parallel metadata tables for the declared scene
+        parameters (v0.64), read by the runtime (CLI --param /
+        --list-params) and exported to hosts (dcc_param_*; a Wasm
+        playground builds its UI from these). Parallel arrays, not
+        a struct array, so no C/LLVM struct-layout agreement is
+        needed across targets (x86_64 / wasm32). Type codes:
+        0 f32, 1 i32, 2 bool, 3 vec3. Defaults are 3 doubles per
+        parameter (bool as 0/1, scalars in component 0); range
+        bounds are doubles with a has-range flag. Always emitted
+        (count 0 with one dummy element) so the runtime links
+        unchanged for parameter-free scenes."""
+        params = [p for p in self.program.scene_params
+                  if not p.is_time]
+        type_code = {"f32": 0, "i32": 1, "bool": 2, "vec3": 3}
+
+        def d(v):
+            s = format(float(v), ".17g")
+            return s if any(c in s for c in ".e") else s + ".0"
+
+        def arr(name, elem_ty, elems, dummy):
+            body = ", ".join(elems) if elems else dummy
+            return (f"@{name} = constant [{max(len(elems), 1)} x "
+                    f"{elem_ty}] [{body}]")
+
+        names = [f"ptr {self.string_global(p.name)}" for p in params]
+        types = [f"i32 {type_code[p.ty]}" for p in params]
+        defaults = []
+        for p in params:
+            comps = list(p.default) + [0.0] * (3 - len(p.default))
+            defaults.extend(f"double {d(c)}" for c in comps)
+        los = [f"double {d(p.range[0] if p.range else 0.0)}"
+               for p in params]
+        his = [f"double {d(p.range[1] if p.range else 0.0)}"
+               for p in params]
+        has = [f"i32 {1 if p.range else 0}" for p in params]
+        return [
+            "; scene parameter metadata (v0.64)",
+            f"@rt_scene_param_count = constant i32 {len(params)}",
+            arr("rt_scene_param_names", "ptr", names, "ptr null"),
+            arr("rt_scene_param_types", "i32", types, "i32 0"),
+            arr("rt_scene_param_defaults", "double", defaults,
+                "double 0.0"),
+            arr("rt_scene_param_range_lo", "double", los, "double 0.0"),
+            arr("rt_scene_param_range_hi", "double", his, "double 0.0"),
+            arr("rt_scene_param_has_range", "i32", has, "i32 0"),
+            "",
+        ]
 
     # ---- compounds ----
     def gen_compound(self, c):
@@ -381,11 +441,44 @@ class Codegen:
     def gen_scene(self):
         # scene_eval always takes the evaluation time; a static scene
         # simply does not name it. Time is an explicit input, and
-        # compounds receive it as an ordinary f32 argument.
+        # compounds receive it as an ordinary f32 argument. Declared
+        # scene parameters (v0.64) are read from the runtime once at
+        # entry, by declaration index; the host sets them before
+        # evaluation (--param / dcc_set_param) or they hold their
+        # declared defaults.
         fb = FuncBuilder("define void @scene_eval(float %__t)")
         env = {}
-        if self.program.scene_params:
-            env[self.program.scene_params[0].name] = "%__t"
+        index = 0
+        for p in self.program.scene_params:
+            if p.is_time:
+                env[p.name] = "%__t"
+                continue
+            if p.ty == "f32":
+                v = fb.fresh("param")
+                fb.emit(f"{v} = call float @rt_param_f32(i32 {index})")
+            elif p.ty == "i32":
+                v = fb.fresh("param")
+                fb.emit(f"{v} = call i32 @rt_param_i32(i32 {index})")
+            elif p.ty == "bool":
+                raw = fb.fresh("param")
+                fb.emit(f"{raw} = call i32 @rt_param_bool(i32 {index})")
+                v = fb.fresh("param")
+                fb.emit(f"{v} = trunc i32 {raw} to i1")
+            else:  # vec3
+                slot = fb.alloca("[3 x float]", "param_vec3")
+                fb.emit(f"call void @rt_param_vec3(i32 {index}, "
+                        f"ptr {slot})")
+                comps = []
+                for i in range(3):
+                    ptr = fb.fresh("p")
+                    fb.emit(f"{ptr} = getelementptr [3 x float], "
+                            f"ptr {slot}, i64 0, i64 {i}")
+                    c = fb.fresh("param")
+                    fb.emit(f"{c} = load float, ptr {ptr}")
+                    comps.append(c)
+                v = self.build_vec3(fb, comps)
+            env[p.name] = v
+            index += 1
         self.gen_scene_stmts(fb, self.program.scene, env)
         fb.emit("ret void")
         return fb.render()

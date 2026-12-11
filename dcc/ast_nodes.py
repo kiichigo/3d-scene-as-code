@@ -232,6 +232,21 @@ class Port:
     # f32/i32/vec3/mat4
     line: int = 0
     col: int = 0
+    # Scene parameters only (v0.64): a declared scene input beyond
+    # the evaluation time. `default` is a tuple of 1-3 floats (bool
+    # as 0.0/1.0, vec3 as three components), always present for a
+    # scene parameter -- the scene boundary is a host, so the
+    # default is what makes the scene evaluable with no host input
+    # (compound ports keep the no-defaults rule: their call site is
+    # in the text and must determine the value). `range` is an
+    # optional (lo, hi) pair for f32/i32 parameters: host metadata
+    # (a UI slider range) and a hard validation bound for values
+    # the host supplies. `is_time` marks the legacy first parameter
+    # `scene(t: f32)` with no default: the evaluation time, driven
+    # by --time / --frames, not by --param.
+    default: object = None
+    range: object = None
+    is_time: bool = False
 
 
 @dataclass
@@ -260,8 +275,13 @@ class Program:
     compounds: list  # list[Compound]
     scene: object  # list of statements, or None in a library file
     imports: list = field(default_factory=list)  # list[Import]
-    # scene time parameter: [] for a static scene, or one Port (f32).
-    # Time is an explicit input to scene evaluation, never a global.
+    # Scene parameters (v0.64): [] for a static scene; otherwise a
+    # list of Port. The first may be the evaluation time (f32, no
+    # default, is_time) -- time is an explicit input to scene
+    # evaluation, never a global. The rest are typed host inputs
+    # (f32/i32/bool/vec3) with mandatory literal defaults and an
+    # optional range, supplied by the host via --param / the
+    # dcc_set_param export and described by emitted metadata.
     scene_params: list = field(default_factory=list)
     scene_file: str = ""  # filled in by the loader
     # Hash of all sources + compiler + runtime, filled in by the driver.

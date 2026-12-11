@@ -232,7 +232,8 @@ def overlap_report(stdout_text, ignore, eps, by_path=None):
 def main(argv):
     if len(argv) < 3 or argv[1] not in ("build", "run", "emit-ir"):
         print("usage: dcc.py (build|run|emit-ir) <scene-file> [-o <exe>] "
-              "[--time <t>] [--frames <n> --dt <dt>] [--summary] "
+              "[--time <t>] [--frames <n> --dt <dt>] "
+              "[--param name=value]... [--list-params] [--summary] "
               "[--check-overlap] [--overlap-ignore <name,...>] "
               "[--overlap-eps <eps>] [--overlap-by-path <depth>] "
               "[--sim-stats] [--no-sim-cache] [--arena-stats]",
@@ -248,6 +249,13 @@ def main(argv):
     for opt in ("--time", "--frames", "--dt"):
         if opt in rest:
             run_args += [opt, rest[rest.index(opt) + 1]]
+    # scene parameters (v0.64): --param is repeatable, forwarded in
+    # order (a repeated name's last value wins, like --time)
+    for i, arg in enumerate(rest):
+        if arg == "--param" and i + 1 < len(rest):
+            run_args += ["--param", rest[i + 1]]
+    if "--list-params" in rest:
+        run_args.append("--list-params")
     if "--summary" in rest:
         run_args.append("--summary")
     for opt in ("--sim-stats", "--no-sim-cache",

@@ -41,6 +41,15 @@
  *                              before each frame's output
  * Static scenes ignore t. Assert failures accumulate across frames.
  *
+ * Scene parameters (v0.64): declared typed host inputs beyond time
+ * (scene(t: f32, seat_w: f32 = 0.45 in [0.25, 0.8], ...)), read at
+ * scene entry via rt_param_*; --param name=value overrides the
+ * declared default, --list-params prints the metadata (one
+ * "param <name> <type> default <v> [range <lo> <hi>]" line each)
+ * and exits. See the scene-parameter section before main, which
+ * also carries the dcc_param_* / dcc_set_param / dcc_eval host
+ * export surface for Wasm / plugin hosts.
+ *
  * Queries (v0.7): filter / count-by-shape / axis-aligned bounds over
  * instances values, so a scene can verify itself from the generated
  * geometry (e.g. top tread height from bounds) instead of trusting
@@ -4835,13 +4844,313 @@ void rt_sim_record_steps(float target_count, long long start_step) {
     if (target > start_step) sim_recomputed += target - start_step;
 }
 
+
+/* ---- scene parameters (v0.64) ----
+ *
+ * Declared scene inputs beyond the evaluation time:
+ *   scene(t: f32, seat_w: f32 = 0.45 in [0.25, 0.8], steps: i32 = 12)
+ * The compiler emits parallel metadata tables (name / type code /
+ * default / range; see codegen scene_param_metadata) and reads the
+ * current values once at scene entry through rt_param_* by
+ * declaration index. Values start at the declared defaults; the
+ * host overrides them before evaluation:
+ *   CLI:  --param name=value   (repeatable; vec3 as x,y,z;
+ *          bool as true/false/1/0) and --list-params, which prints
+ *          the metadata and exits without evaluating
+ *   host: dcc_param_* / dcc_set_param / dcc_eval below, the
+ *          export shape a Wasm playground (v0.63) builds its UI
+ *          from -- same metadata, same validation.
+ * A supplied value outside the declared range, of the wrong shape,
+ * or for an undeclared name is an error, never a silent clamp
+ * (the array-index rule): the range is a UI hint and a validation
+ * bound, and semantic validity beyond it stays with require /
+ * assert inside the scene. Type codes: 0 f32, 1 i32, 2 bool,
+ * 3 vec3. Values are stored as 3 doubles per parameter (bool as
+ * 0/1); i32 defaults/values are exact in double. */
+extern const int rt_scene_param_count;
+extern const char *const rt_scene_param_names[];
+extern const int rt_scene_param_types[];
+extern const double rt_scene_param_defaults[];
+extern const double rt_scene_param_range_lo[];
+extern const double rt_scene_param_range_hi[];
+extern const int rt_scene_param_has_range[];
+
+static double *param_values = NULL; /* 3 doubles per parameter */
+
+static void params_init(void) {
+    if (param_values || rt_scene_param_count == 0) return;
+    param_values = malloc(sizeof(double) * 3
+                          * (size_t)rt_scene_param_count);
+    for (int i = 0; i < 3 * rt_scene_param_count; i++)
+        param_values[i] = rt_scene_param_defaults[i];
+}
+
+float rt_param_f32(int index) {
+    params_init();
+    return (float)param_values[3 * index];
+}
+
+int rt_param_i32(int index) {
+    params_init();
+    return (int)param_values[3 * index];
+}
+
+int rt_param_bool(int index) {
+    params_init();
+    return param_values[3 * index] != 0.0;
+}
+
+void rt_param_vec3(int index, float *out) {
+    params_init();
+    for (int k = 0; k < 3; k++)
+        out[k] = (float)param_values[3 * index + k];
+}
+
+static const char *param_type_name(int ty) {
+    return ty == 0 ? "f32" : ty == 1 ? "i32" : ty == 2 ? "bool"
+                                                       : "vec3";
+}
+
+static int param_index_of(const char *name) {
+    for (int i = 0; i < rt_scene_param_count; i++)
+        if (strcmp(rt_scene_param_names[i], name) == 0) return i;
+    return -1;
+}
+
+/* Validate and store one parameter value. Returns 0 on success,
+ * -1 with a message in err (when given) on failure: index out of
+ * range, non-finite, bool not 0/1, i32 not integral or outside
+ * the i32 range, or outside the declared range. */
+static int param_set_checked(int index, double x, double y, double z,
+                             char *err, size_t err_cap) {
+    if (index < 0 || index >= rt_scene_param_count) {
+        if (err) snprintf(err, err_cap, "parameter index %d out of "
+                          "range (scene declares %d)", index,
+                          rt_scene_param_count);
+        return -1;
+    }
+    const char *name = rt_scene_param_names[index];
+    int ty = rt_scene_param_types[index];
+    double v[3] = {x, y, z};
+    int ncomp = ty == 3 ? 3 : 1;
+    for (int k = 0; k < ncomp; k++) {
+        if (!isfinite(v[k])) {
+            if (err) snprintf(err, err_cap,
+                              "parameter '%s' value must be finite",
+                              name);
+            return -1;
+        }
+    }
+    if (ty == 2 && x != 0.0 && x != 1.0) {
+        if (err) snprintf(err, err_cap,
+                          "parameter '%s' is bool; value must be "
+                          "true/false (1/0)", name);
+        return -1;
+    }
+    if (ty == 1 && (x != floor(x) || x < -2147483648.0
+                    || x > 2147483647.0)) {
+        if (err) snprintf(err, err_cap,
+                          "parameter '%s' is i32; value %.9g is not "
+                          "an i32 integer", name, x);
+        return -1;
+    }
+    if (rt_scene_param_has_range[index]
+        && (x < rt_scene_param_range_lo[index]
+            || x > rt_scene_param_range_hi[index])) {
+        if (err) snprintf(err, err_cap,
+                          "parameter '%s' value %.9g is outside its "
+                          "declared range [%.9g, %.9g]", name, x,
+                          rt_scene_param_range_lo[index],
+                          rt_scene_param_range_hi[index]);
+        return -1;
+    }
+    params_init();
+    for (int k = 0; k < 3; k++)
+        param_values[3 * index + k] = v[k];
+    return 0;
+}
+
+/* Parse one --param name=value argument. Returns 0 on success. */
+static int param_set_from_string(const char *arg) {
+    const char *eq = strchr(arg, '=');
+    if (!eq || eq == arg) {
+        fprintf(stderr, "--param expects name=value, got '%s'\n", arg);
+        return -1;
+    }
+    char name[128];
+    size_t name_len = (size_t)(eq - arg);
+    if (name_len >= sizeof(name)) {
+        fprintf(stderr, "--param name too long in '%s'\n", arg);
+        return -1;
+    }
+    memcpy(name, arg, name_len);
+    name[name_len] = '\0';
+    int index = param_index_of(name);
+    if (index < 0) {
+        fprintf(stderr, "unknown scene parameter '%s'", name);
+        if (rt_scene_param_count > 0) {
+            fprintf(stderr, " (declared:");
+            for (int i = 0; i < rt_scene_param_count; i++)
+                fprintf(stderr, " %s", rt_scene_param_names[i]);
+            fprintf(stderr, ")");
+        } else {
+            fprintf(stderr, " (scene declares no parameters)");
+        }
+        fprintf(stderr, "\n");
+        return -1;
+    }
+    int ty = rt_scene_param_types[index];
+    const char *s = eq + 1;
+    double v[3] = {0.0, 0.0, 0.0};
+    if (ty == 2) {
+        if (strcmp(s, "true") == 0 || strcmp(s, "1") == 0)
+            v[0] = 1.0;
+        else if (strcmp(s, "false") == 0 || strcmp(s, "0") == 0)
+            v[0] = 0.0;
+        else {
+            fprintf(stderr, "parameter '%s' is bool; value must be "
+                    "true/false/1/0, got '%s'\n", name, s);
+            return -1;
+        }
+    } else {
+        int ncomp = ty == 3 ? 3 : 1;
+        for (int k = 0; k < ncomp; k++) {
+            char *end = NULL;
+            v[k] = strtod(s, &end);
+            if (end == s) {
+                fprintf(stderr, "parameter '%s' expects a %s value, "
+                        "got '%s'\n", name, param_type_name(ty), eq + 1);
+                return -1;
+            }
+            s = end;
+            if (k + 1 < ncomp) {
+                if (*s != ',') {
+                    fprintf(stderr, "parameter '%s' is vec3; value "
+                            "must be x,y,z, got '%s'\n", name, eq + 1);
+                    return -1;
+                }
+                s++;
+            }
+        }
+        if (*s != '\0') {
+            fprintf(stderr, "parameter '%s' value '%s' has trailing "
+                    "characters\n", name, eq + 1);
+            return -1;
+        }
+    }
+    char err[256];
+    if (param_set_checked(index, v[0], v[1], v[2], err, sizeof(err))
+        != 0) {
+        fprintf(stderr, "%s\n", err);
+        return -1;
+    }
+    return 0;
+}
+
+static void print_params(void) {
+    for (int i = 0; i < rt_scene_param_count; i++) {
+        int ty = rt_scene_param_types[i];
+        printf("param %s %s default ", rt_scene_param_names[i],
+               param_type_name(ty));
+        if (ty == 2)
+            printf("%s", rt_scene_param_defaults[3 * i] != 0.0
+                             ? "true" : "false");
+        else if (ty == 3)
+            printf("%.9g %.9g %.9g", rt_scene_param_defaults[3 * i],
+                   rt_scene_param_defaults[3 * i + 1],
+                   rt_scene_param_defaults[3 * i + 2]);
+        else if (ty == 1)
+            printf("%d", (int)rt_scene_param_defaults[3 * i]);
+        else
+            printf("%.9g", rt_scene_param_defaults[3 * i]);
+        if (rt_scene_param_has_range[i]) {
+            if (ty == 1)
+                printf(" range %d %d",
+                       (int)rt_scene_param_range_lo[i],
+                       (int)rt_scene_param_range_hi[i]);
+            else
+                printf(" range %.9g %.9g",
+                       rt_scene_param_range_lo[i],
+                       rt_scene_param_range_hi[i]);
+        }
+        printf("\n");
+    }
+}
+
+/* Host export surface (v0.64): the parameter entrance a Wasm
+ * playground / plugin host uses instead of argv. Metadata reads
+ * are pure; dcc_set_param validates exactly like --param;
+ * dcc_eval evaluates once at time t with the current parameter
+ * values, resetting per-evaluation state (assert/require counts,
+ * emitted records, arena generation) so a host can re-evaluate
+ * after changing a parameter. Output still goes to stdout
+ * (host_write in the Wasm shim); structured output is a separate
+ * decision (DESIGN v0.63). Returns 0, or 1 if an assert/require
+ * failed during this evaluation. */
+int dcc_param_count(void) { return rt_scene_param_count; }
+
+const char *dcc_param_name(int index) {
+    if (index < 0 || index >= rt_scene_param_count) return NULL;
+    return rt_scene_param_names[index];
+}
+
+int dcc_param_type(int index) {
+    if (index < 0 || index >= rt_scene_param_count) return -1;
+    return rt_scene_param_types[index];
+}
+
+double dcc_param_default(int index, int component) {
+    if (index < 0 || index >= rt_scene_param_count
+        || component < 0 || component > 2)
+        return 0.0;
+    return rt_scene_param_defaults[3 * index + component];
+}
+
+int dcc_param_has_range(int index) {
+    if (index < 0 || index >= rt_scene_param_count) return 0;
+    return rt_scene_param_has_range[index];
+}
+
+double dcc_param_range_lo(int index) {
+    if (index < 0 || index >= rt_scene_param_count) return 0.0;
+    return rt_scene_param_range_lo[index];
+}
+
+double dcc_param_range_hi(int index) {
+    if (index < 0 || index >= rt_scene_param_count) return 0.0;
+    return rt_scene_param_range_hi[index];
+}
+
+int dcc_set_param(int index, double x, double y, double z) {
+    return param_set_checked(index, x, y, z, NULL, 0);
+}
+
+int dcc_eval(double t) {
+    assert_failures = 0;
+    require_site_count = 0;
+    emitted_count = 0;
+    emitted_notes_count = 0;
+    emitted_splats = 0;
+    emitted_geometries = 0;
+    emitted_geometry_verts = 0;
+    emitted_geometry_faces = 0;
+    scene_eval((float)t);
+    arena_frame_reset();
+    return assert_failures ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     double t0 = 0.0, dt = 0.0;
     long frames = 1;
     int summary = 0;
     int arena_stats = 0;
+    int list_params = 0;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--param") == 0 && i + 1 < argc) {
+            if (param_set_from_string(argv[++i]) != 0) return 2;
+        } else if (strcmp(argv[i], "--list-params") == 0) {
+            list_params = 1;
+        } else if (strcmp(argv[i], "--time") == 0 && i + 1 < argc) {
             t0 = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
             frames = strtol(argv[++i], NULL, 10);
@@ -4858,11 +5167,16 @@ int main(int argc, char **argv) {
         } else {
             fprintf(stderr,
                     "usage: %s [--time <t>] [--frames <n> --dt <dt>] "
+                    "[--param name=value]... [--list-params] "
                     "[--summary] [--sim-stats] [--no-sim-cache] "
                     "[--arena-stats]\n",
                     argv[0]);
             return 2;
         }
+    }
+    if (list_params) {
+        print_params();
+        return 0;
     }
     if (frames < 1) {
         fprintf(stderr, "--frames must be >= 1\n");

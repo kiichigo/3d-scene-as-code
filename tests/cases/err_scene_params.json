@@ -1,1 +1,1 @@
-{"error_contains": "at most one parameter"}
+{"error_contains": "scene parameter 'b' needs a literal default"}

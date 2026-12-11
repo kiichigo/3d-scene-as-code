@@ -559,8 +559,10 @@ class Checker:
                     e.file = c.source_file
                     e.args = (f"{e.file}:{e.line}:{e.col}: {e.msg}",)
                 raise
-        # The scene time parameter (if declared) is an ordinary f32
-        # input in scope for the whole scene block.
+        # Scene parameters (v0.64) -- the evaluation time and any
+        # typed host inputs -- are ordinary typed inputs in scope
+        # for the whole scene block (shadowing them is an error,
+        # like any other name).
         env = {p.name: p.ty for p in self.program.scene_params}
         try:
             self._check_scene(self.program.scene, env)

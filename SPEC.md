@@ -37,8 +37,15 @@ type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
               | 'instances' | 'splats' | 'geometry' | 'field'
               | 'shape' | 'path'
               | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'  // 配列型（v0.27）
-scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
-              // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
+scene      := 'scene' ('(' scene_params? ')')? '{' scene_stmt* '}'
+scene_params := scene_param (',' scene_param)*
+scene_param  := IDENT ':' 'f32'
+              // 先頭のみ・既定値なし：評価時刻（明示的な入力、v0.6）
+              | IDENT ':' ('f32'|'i32'|'bool'|'vec3') '=' literal
+                ('in' '[' NUMBER ',' NUMBER ']')?
+              // 型付きホスト入力（v0.64、下記「シーン引数」）。
+              // リテラル既定値は必須、範囲は f32/i32 のみ任意。
+              // 静的シーンはパラメータ列ごと省略
 stmt       := 'let' IDENT '=' expr ';'
               | 'let' '(' IDENT (',' IDENT)* ')' '=' expr ';'   // 分解束縛
               | 'require' STRING? expr ';'   // 前提条件（v0.43、下記）
@@ -1362,6 +1369,71 @@ assert "exit meets upper floor"
   どの空間（局所／ワールド）に属するかも型には入っていない。
   長さはメートル・角度はラジアンの慣習で、単位の型付けは無い。
 
+### シーン引数（v0.64）
+
+評価時刻以外の外部入力は、シーン署名に型付きで宣言する：
+
+```text
+scene(t: f32,
+      seat_w: f32 = 0.45 in [0.25, 0.8],
+      steps: i32 = 12 in [1, 40],
+      tint: vec3 = vec3(0.8, 0.25, 0.2),
+      with_back: bool = true) {
+  // seat_w 等は通常の型付き入力として scene 内で使える
+}
+```
+
+- 先頭の既定値なし `f32` パラメータだけが評価時刻（従来の
+  `scene(t: f32)`。名前は任意）。時刻が要らなければ省略でき、
+  その場合は先頭から通常のシーン引数を書く。既定値付きの
+  `t: f32 = 0.5` は時刻ではなく通常の引数で、`--time` では
+  変わらない。
+- 型は `f32` / `i32` / `bool` / `vec3` のみ。`mat4` や
+  `instances` 等の構築値はシーン内で作る。
+- **リテラル既定値は必須**。コンパウンドポートの
+  「デフォルト無し」（v0.18、呼び出し箇所がテキスト内にあり
+  そこで値が決まるべき）とは境界が違う：シーンの呼び出し側は
+  ホストで、既定値が「ホストが何も渡さないときのシーン」を
+  決める。既定値はリテラルのみ（数値・`true`/`false`・
+  `vec3(x, y, z)` / `vec3(s)`）で、式は書けない。宣言は
+  ホストが読むメタデータだからである。
+- 任意の範囲 `in [lo, hi]`（f32/i32 のみ、既定値を含むこと）は
+  ホスト UI のスライダ範囲であると同時に、渡された値の検証
+  境界。範囲外・型違い・未宣言名の値はエラーで、黙って
+  クランプしない（配列添字と同じ規約）。範囲の内側の意味的
+  妥当性（パラメータ間の制約等）は従来通り `require` /
+  `assert` が守る。
+- CLI：`--param name=value`（繰り返し可、vec3 は `x,y,z`、
+  bool は `true`/`false`/`1`/`0`。同じ名前の繰り返しは
+  `--time` と同じく最後が勝つ）と `--list-params`
+  （メタデータを1行1引数で表示して評価せず終了）：
+
+```text
+$ python3 dcc.py run examples/scene_params.scene --list-params
+param seat_w f32 default 0.45 range 0.25 0.8
+param steps i32 default 12 range 1 40
+param tint vec3 default 0.8 0.25 0.2
+param with_back bool default true
+$ python3 dcc.py run examples/scene_params.scene \
+    --param seat_w=0.7 --param steps=16 --param with_back=false
+```
+
+- ホスト（Wasm プレイグラウンド／プラグイン）向けには同じ
+  メタデータと検証を export 関数で出す：`dcc_param_count()`、
+  `dcc_param_name(i)`、`dcc_param_type(i)`（0 f32 / 1 i32 /
+  2 bool / 3 vec3）、`dcc_param_default(i, component)`、
+  `dcc_param_has_range(i)`、`dcc_param_range_lo/hi(i)`、
+  `dcc_set_param(i, x, y, z)`（検証付き、成功0・失敗-1）、
+  `dcc_eval(t)`（現在の値で1回評価。assert/require の数と
+  出力記録・アリーナ世代を毎回リセットするので、値を変えて
+  再評価できる。戻り値は assert/require 失敗で1）。
+  Wasm モジュールはこれらを export する（`tools/wasm/`）。
+  出力は従来通り数値テキスト行で、構造化された受け渡しは
+  別判断（DESIGN v0.63）。
+- シーン引数は fold の捕捉パラメータとして checkpoint
+  キャッシュキーに入る（値を変えれば自動でミスになる）。
+  実例は `examples/scene_params.scene`（椅子＋階段）。
+
 ### 時間（アニメーション）
 
 `scene(t: f32) { ... }` と書くと t が評価時刻（秒想定）。
@@ -2179,6 +2251,12 @@ python3 dcc.py run examples/room_clash.scene \
 # 時間入力のあるシーン
 python3 dcc.py run examples/pendulum.scene --time 1.0
 python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
+
+# シーン引数（v0.64）：メタデータ表示と値の上書き
+python3 dcc.py run examples/scene_params.scene --list-params
+python3 dcc.py run examples/scene_params.scene \
+  --param seat_w=0.7 --param steps=16 --param with_back=false \
+  --param tint=0.2,0.4,0.9
 
 # 構造的差分（v0.21、剛体グループ対応付け v0.29）：2シーンを実行し、
 # instance行を完全名（由来パス＋形状名。パス無しは形状名のみ、

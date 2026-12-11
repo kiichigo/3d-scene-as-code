@@ -1,0 +1,4 @@
+// The default must lie inside the declared range.
+scene(w: f32 = 2.0 in [0.25, 0.8]) {
+  output w;
+}

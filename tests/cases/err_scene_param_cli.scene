@@ -1,0 +1,4 @@
+// An out-of-range --param value is a runtime error, not a clamp.
+scene(w: f32 = 0.45 in [0.25, 0.8]) {
+  output w;
+}

@@ -1,3 +1,6 @@
+// A vec3 parameter with no default: only a leading f32 may omit
+// its default (the evaluation time), so this needs one (v0.64;
+// before that, scene took at most one f32 parameter).
 scene(t: vec3) {
   output t.x;
 }

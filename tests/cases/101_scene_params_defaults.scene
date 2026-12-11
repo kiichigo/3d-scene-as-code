@@ -1,0 +1,9 @@
+// Scene parameters without a time parameter: defaults hold when
+// the host supplies nothing, so the scene is evaluable as-is.
+scene(w: f32 = 0.45 in [0.25, 0.8], n: i32 = 12,
+      tint: vec3 = vec3(0.5), flag: bool = true) {
+  output w;
+  output n;
+  output tint;
+  output flag;
+}

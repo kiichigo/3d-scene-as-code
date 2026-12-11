@@ -101,6 +101,89 @@ def main():
                     max_rel = max(max_rel, abs(fu - fv) / abs(fu))
         check("pendulum max relative diff at last-digit scale",
               max_rel < 1e-5, f"{max_rel:g}")
+
+        # scene parameters (v0.64): the dcc_param_* / dcc_set_param /
+        # dcc_eval export surface a playground host uses. Metadata
+        # must match the declaration, an out-of-range set must be
+        # rejected, and evaluation after setting must reflect the
+        # new values (and re-evaluation must reset assert state).
+        scene = os.path.join(ROOT, "examples/scene_params.scene")
+        wasm_path = os.path.join(tmp, "scene_params.wasm")
+        build_wasm.build_wasm(scene, wasm_path,
+                              os.path.join(tmp, "scene_params"))
+        host = os.path.join(tmp, "param_host.mjs")
+        with open(host, "w") as f:
+            f.write(r"""
+import { readFileSync, writeSync } from 'node:fs';
+const bytes = readFileSync(process.argv[2]);
+let memory = null;
+const decoder = new TextDecoder();
+let stdout = '';
+class Exit extends Error { constructor(c) { super('exit'); this.code = c; } }
+const imports = { env: {
+  host_write(fd, ptr, len) {
+    const s = decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+    if (fd !== 2) stdout += s;
+  },
+  host_exit(code) { throw new Exit(code); },
+} };
+const { instance } = await WebAssembly.instantiate(bytes, imports);
+memory = instance.exports.memory;
+const e = instance.exports;
+const cstr = (ptr) => {
+  const buf = new Uint8Array(memory.buffer);
+  let end = ptr; while (buf[end] !== 0) end++;
+  return decoder.decode(buf.subarray(ptr, end));
+};
+const meta = [];
+for (let i = 0; i < e.dcc_param_count(); i++) {
+  meta.push({
+    name: cstr(e.dcc_param_name(i)), type: e.dcc_param_type(i),
+    def: [0, 1, 2].map((k) => e.dcc_param_default(i, k)),
+    hasRange: e.dcc_param_has_range(i),
+    lo: e.dcc_param_range_lo(i), hi: e.dcc_param_range_hi(i),
+  });
+}
+const rejected = e.dcc_set_param(0, 2.0, 0, 0);
+const sets = [e.dcc_set_param(0, 0.7, 0, 0), e.dcc_set_param(1, 16, 0, 0),
+              e.dcc_set_param(2, 0.2, 0.4, 0.9),
+              e.dcc_set_param(3, 0, 0, 0)];
+const code1 = e.dcc_eval(0.0);
+const first = stdout; stdout = '';
+const code2 = e.dcc_eval(0.0);
+writeSync(1, JSON.stringify({ meta, rejected, sets, code1, code2,
+                              same: first === stdout }) + '\n');
+writeSync(1, first);
+""")
+        r = subprocess.run(["node", host, wasm_path],
+                           capture_output=True, text=True, timeout=120)
+        check("scene_params export host runs", r.returncode == 0,
+              r.stderr[:200])
+        if r.returncode == 0:
+            import json
+            head, _, body = r.stdout.partition("\n")
+            info = json.loads(head)
+            meta = info["meta"]
+            check("scene_params metadata names/types",
+                  [(m["name"], m["type"]) for m in meta] == [
+                      ("seat_w", 0), ("steps", 1), ("tint", 3),
+                      ("with_back", 2)], str(meta))
+            check("scene_params metadata defaults/ranges",
+                  meta[0]["def"][0] == 0.45 and meta[0]["hasRange"] == 1
+                  and meta[0]["lo"] == 0.25 and meta[0]["hi"] == 0.8
+                  and meta[1]["def"][0] == 12
+                  and meta[2]["def"] == [0.8, 0.25, 0.2]
+                  and meta[3]["def"][0] == 1, str(meta))
+            check("scene_params out-of-range set rejected",
+                  info["rejected"] == -1 and info["sets"] == [0, 0, 0, 0],
+                  str(info))
+            check("scene_params eval reflects set values",
+                  info["code1"] == 0 and info["code2"] == 0
+                  and info["same"]
+                  and "output i32 16" in body
+                  and "output bool 0" in body
+                  and body.count("instance ") == 13 + 4 * 16 + 6,
+                  body[-300:])
     print("FAILURES:" if failures else "all ok", failures or "")
     return 1 if failures else 0
 

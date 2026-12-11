@@ -23,9 +23,19 @@ Grammar (v0.6):
               | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'
                 -- array of scalars/vectors/matrices (v0.27, i32
                    element v0.34); element types are numeric only
-  scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
-                -- the optional parameter is the evaluation time, an
-                   explicit input (static scenes omit it)
+  scene      := 'scene' ('(' scene_params? ')')? '{' scene_stmt* '}'
+  scene_params := scene_param (',' scene_param)*
+  scene_param  := IDENT ':' 'f32'              -- first only, no default:
+                   the evaluation time, an explicit input (v0.6)
+                | IDENT ':' ('f32'|'i32'|'bool'|'vec3') '=' literal
+                   ('in' '[' NUMBER ',' NUMBER ']')?
+                -- a typed host input (v0.64): the literal default is
+                   mandatory (the scene boundary is a host, unlike a
+                   compound call site in the text, so compound ports
+                   keep the no-defaults rule); the optional range
+                   (f32/i32 only) is host metadata and a validation
+                   bound for supplied values. Static scenes omit the
+                   parameter list entirely
   stmt       := 'let' IDENT '=' expr ';'
               | 'require' STRING? expr ';'
                 -- compound precondition (v0.43): silent when it
@@ -347,16 +357,146 @@ class Parser:
                 break
         return exprs, names
 
+    # ---- scene parameters (v0.64) ----
+    # scene(t: f32, seat_w: f32 = 0.45 in [0.25, 0.8], steps: i32 = 12)
+    # The first parameter may be the evaluation time (f32, no
+    # default, as before v0.64); every other parameter is a typed
+    # host input with a mandatory literal default. Defaults are
+    # literals only -- a scene parameter declaration is metadata a
+    # host reads (name / type / default / range), not an expression
+    # to evaluate.
+    def _signed_number(self, what):
+        sign = 1.0
+        if self.accept_sym("-"):
+            sign = -1.0
+        t = self.next()
+        if t.kind != "number":
+            self.error(f"expected a number literal for {what}, "
+                       f"got '{t.text or 'end of file'}'", t)
+        is_int = not any(c in t.text for c in ".eE")
+        return sign * float(t.text), is_int, t
+
+    def _scene_param_default(self, name_tok, ty):
+        if ty == "bool":
+            t = self.next()
+            if t.kind != "ident" or t.text not in ("true", "false"):
+                self.error(
+                    f"scene parameter '{name_tok.text}' is bool; its "
+                    f"default must be true or false, got '{t.text}'", t)
+            return (1.0 if t.text == "true" else 0.0,)
+        if ty == "vec3":
+            t = self.next()
+            if t.kind != "ident" or t.text != "vec3":
+                self.error(
+                    f"scene parameter '{name_tok.text}' is vec3; its "
+                    "default must be a vec3 literal, e.g. "
+                    f"vec3(0.8, 0.2, 0.2), got '{t.text}'", t)
+            self.expect_sym("(")
+            comps = [self._signed_number("vec3 default")[0]]
+            while self.accept_sym(","):
+                comps.append(self._signed_number("vec3 default")[0])
+            self.expect_sym(")")
+            if len(comps) == 1:
+                comps = comps * 3
+            if len(comps) != 3:
+                self.error(
+                    f"vec3 default for scene parameter "
+                    f"'{name_tok.text}' takes 1 or 3 components, "
+                    f"got {len(comps)}", t)
+            return tuple(comps)
+        value, is_int, t = self._signed_number(
+            f"scene parameter '{name_tok.text}' default")
+        if ty == "i32":
+            if not is_int:
+                self.error(
+                    f"scene parameter '{name_tok.text}' is i32; its "
+                    f"default must be an integer literal, got "
+                    f"'{t.text}'", t)
+            if not (-2**31 <= value <= 2**31 - 1):
+                self.error(
+                    f"scene parameter '{name_tok.text}' default "
+                    f"{value:g} is outside the i32 range", t)
+        return (value,)
+
+    def parse_scene_params(self):
+        params = []
+        seen = set()
+        if self.peek().kind == "sym" and self.peek().text == ")":
+            return params
+        while True:
+            name = self.expect_ident("scene parameter name")
+            if name.text in seen:
+                self.error(
+                    f"duplicate scene parameter '{name.text}'", name)
+            seen.add(name.text)
+            self.expect_sym(":")
+            tt = self.next()
+            if tt.kind != "ident" or tt.text not in (
+                    "f32", "i32", "bool", "vec3"):
+                self.error(
+                    f"scene parameter '{name.text}' must be f32, i32, "
+                    f"bool or vec3 (host-supplied scalars/vectors; "
+                    f"mat4/instances/geometry/etc. are built inside "
+                    f"the scene), got '{tt.text}'", tt)
+            ty = tt.text
+            default = None
+            rng = None
+            is_time = False
+            if self.accept_sym("="):
+                default = self._scene_param_default(name, ty)
+                if (self.peek().kind == "ident"
+                        and self.peek().text == "in"):
+                    self.next()
+                    if ty not in ("f32", "i32"):
+                        self.error(
+                            f"scene parameter '{name.text}' is {ty}; "
+                            "a range 'in [lo, hi]' is only for f32/i32 "
+                            "parameters", name)
+                    self.expect_sym("[")
+                    lo, lo_int, lo_tok = self._signed_number("range low")
+                    self.expect_sym(",")
+                    hi, hi_int, hi_tok = self._signed_number("range high")
+                    self.expect_sym("]")
+                    if ty == "i32" and not (lo_int and hi_int):
+                        self.error(
+                            f"scene parameter '{name.text}' is i32; "
+                            "its range bounds must be integer "
+                            "literals", lo_tok)
+                    if lo > hi:
+                        self.error(
+                            f"scene parameter '{name.text}' range "
+                            f"[{lo:g}, {hi:g}] is empty (lo > hi)",
+                            lo_tok)
+                    if not (lo <= default[0] <= hi):
+                        self.error(
+                            f"scene parameter '{name.text}' default "
+                            f"{default[0]:g} is outside its range "
+                            f"[{lo:g}, {hi:g}]", name)
+                    rng = (lo, hi)
+            elif not params and ty == "f32":
+                # Legacy form: the first parameter with no default
+                # is the evaluation time.
+                is_time = True
+            else:
+                self.error(
+                    f"scene parameter '{name.text}' needs a literal "
+                    f"default, e.g. {name.text}: {ty} = "
+                    + {"f32": "0.45", "i32": "12", "bool": "true",
+                       "vec3": "vec3(0.8, 0.2, 0.2)"}[ty]
+                    + " (only the first parameter may omit it, as "
+                    "the evaluation time scene(t: f32, ...))", name)
+            params.append(A.Port(name.text, ty, name.line, name.col,
+                                 default, rng, is_time))
+            if not self.accept_sym(","):
+                break
+        return params
+
     def parse_scene(self):
         kw = self.expect_keyword("scene")
         params = []
         if self.accept_sym("("):
-            params = self.parse_ports()
+            params = self.parse_scene_params()
             self.expect_sym(")")
-            if len(params) != 1 or params[0].ty != "f32":
-                self.error(
-                    "scene takes at most one parameter, the evaluation "
-                    "time, e.g. scene(t: f32) { ... }", kw)
         self.expect_sym("{")
         stmts = self.parse_scene_stmts()
         self.expect_sym("}")

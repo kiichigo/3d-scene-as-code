@@ -1,0 +1,15 @@
+// Scene parameters (v0.64): time plus typed host inputs, all
+// overridden from the CLI in the .json args.
+scene(t: f32,
+      w: f32 = 0.45 in [0.25, 0.8],
+      n: i32 = 12 in [1, 40],
+      tint: vec3 = vec3(0.8, 0.25, 0.2),
+      flag: bool = true) {
+  instance "crate" mat4_scale(vec3(w, 1.0, 1.0));
+  output t;
+  output w;
+  output n;
+  output tint;
+  output flag;
+  assert "n in range" n >= 1 && n <= 40;
+}

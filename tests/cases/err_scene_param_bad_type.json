@@ -1,0 +1,1 @@
+{"error_contains": "scene parameter 'm' must be f32, i32, bool or vec3"}

@@ -1,3 +1,6 @@
+// Two parameters with no defaults: the first is the time, the
+// second needs a literal default (v0.64; before that, scene took
+// at most one parameter).
 scene(a: f32, b: f32) {
   output a + b;
 }

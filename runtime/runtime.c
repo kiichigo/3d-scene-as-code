@@ -1948,6 +1948,89 @@ float rt_vec3_array_min_separation(RtArray *pos, int cols,
     return best;
 }
 
+/* vec3_array_self_friction(pos, prev, cols, rows, contact_dist,
+ * coeff) -> prev corrections vec3[] (v0.81): velocity-level
+ * self-friction between cloth layers. For every non-neighbor
+ * pair closer than contact_dist, the relative step displacement
+ * (disp = pos - prev, the implicit velocity * dt) is split into
+ * normal and tangential parts along the pair axis, and each
+ * point's displacement is moved halfway toward the other's by
+ * coeff of the tangential difference -- coeff 1 removes the
+ * relative tangential motion of an isolated pair entirely
+ * (layers stick), coeff 0 is no friction. The returned array
+ * holds corrections to add to prev (prev' = pos - disp'), so
+ * positions and the separation guarantee are untouched, the
+ * same velocity-edit shape as the sphere/floor friction in
+ * lib/cloth.scene. Corrections are Jacobi: computed from one
+ * snapshot, averaged over each point's contact count, pairs in
+ * increasing index order -- deterministic and momentum
+ * conserving per pair (equal and opposite) before averaging.
+ * coeff is clamped to [0, 1]; coeff <= 0 or contact_dist <= 0
+ * gives all-zero corrections. Coincident points have no pair
+ * axis and are skipped (separation owns pushing them apart). */
+RtArray *rt_vec3_array_self_friction(RtArray *pos, RtArray *prev,
+                                     int cols, int rows,
+                                     float contact_dist,
+                                     float coeff) {
+    grid_check_shape("vec3_array_self_friction", pos, cols, rows);
+    grid_check_shape("vec3_array_self_friction", prev, cols, rows);
+    RtArray *out = array_alloc(pos->count, 3);
+    if (pos->count)
+        memset(out->data, 0,
+               sizeof(float) * 3 * (size_t)pos->count);
+    if (contact_dist <= 0.0f || coeff <= 0.0f || pos->count == 0)
+        return out;
+    if (coeff > 1.0f) coeff = 1.0f;
+    GridHash g;
+    grid_hash_build(&g, pos->data, pos->count, cols, contact_dist);
+    int *counts = xmalloc(sizeof(int) * (size_t)pos->count);
+    memset(counts, 0, sizeof(int) * (size_t)pos->count);
+    int *buf = NULL, cap = 0;
+    float limit2 = contact_dist * contact_dist;
+    for (int i = 0; i < pos->count; i++) {
+        int found = grid_candidates(&g, i, &buf, &cap);
+        const float *pi = pos->data + 3 * i;
+        const float *qi = prev->data + 3 * i;
+        float di[3] = {pi[0] - qi[0], pi[1] - qi[1], pi[2] - qi[2]};
+        for (int k = 0; k < found; k++) {
+            int j = buf[k];
+            const float *pj = pos->data + 3 * j;
+            const float *qj = prev->data + 3 * j;
+            float d[3] = {pj[0] - pi[0], pj[1] - pi[1],
+                          pj[2] - pi[2]};
+            float dist2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (dist2 >= limit2 || dist2 <= 1e-18f) continue;
+            float dist = sqrtf(dist2);
+            float n[3] = {d[0] / dist, d[1] / dist, d[2] / dist};
+            float rel[3] = {(pj[0] - qj[0]) - di[0],
+                            (pj[1] - qj[1]) - di[1],
+                            (pj[2] - qj[2]) - di[2]};
+            float rn = rel[0] * n[0] + rel[1] * n[1] +
+                       rel[2] * n[2];
+            /* delta_disp_i = +0.5*coeff*tangential(rel), so the
+             * prev correction is its negation; j gets the exact
+             * opposite (momentum conserving) */
+            for (int a = 0; a < 3; a++) {
+                float corr =
+                    -0.5f * coeff * (rel[a] - rn * n[a]);
+                out->data[3 * i + a] += corr;
+                out->data[3 * j + a] -= corr;
+            }
+            counts[i]++;
+            counts[j]++;
+        }
+    }
+    for (int i = 0; i < pos->count; i++) {
+        if (counts[i] > 1)
+            for (int a = 0; a < 3; a++)
+                out->data[3 * i + a] /= (float)counts[i];
+    }
+    free(buf);
+    free(counts);
+    grid_hash_free(&g);
+    return out;
+}
+
 /* ---- keyframe curves (v0.28, Catmull-Rom v0.40) ----
  *
  * keyframe_f32 / keyframe_vec3 / keyframe_mat4 take a times array

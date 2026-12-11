@@ -13,10 +13,14 @@ scene {
                                   vec3(0.0, 0.12, 0.0), 0.03);
   let stack = cloth_at(2.0, cols, rows, 0.8, 0.6, init.pos, 0,
                        vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                       0.6, 0.0, 0.02, vec3(0.12, 0.30, 0.55));
+                       0.6, 0.0, 0.02,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                       vec3(0.12, 0.30, 0.55));
   let flat = cloth_at(2.0, cols, rows, 0.8, 0.6, init.pos, 0,
                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                      0.6, 0.0, 0.0, vec3(0.55, 0.16, 0.12));
+                      0.6, 0.0, 0.0,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                      vec3(0.55, 0.16, 0.12));
   // upper-layer center particle: row 3, col 6 -> index 33
   assert "layers stay apart" stack.min_self_dist >= 0.018;
   assert "stack upper layer rests one thickness up"

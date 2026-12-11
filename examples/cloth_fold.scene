@@ -30,14 +30,18 @@ scene(t: f32) {
                                     vec3(-0.45, 0.12, 0.0), 0.03);
   let flat = cloth_at(t, cols, rows, width, depth, init_l.pos,
                       0, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                      0.6, 0.0, 0.0, vec3(0.55, 0.16, 0.12));
+                      0.6, 0.0, 0.0,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                      vec3(0.55, 0.16, 0.12));
   geometry "folded_no_self_collision" flat.mesh;
 
   let init_r = cloth_initial_folded(cols, rows, width, depth,
                                     vec3(0.45, 0.12, 0.0), 0.03);
   let stack = cloth_at(t, cols, rows, width, depth, init_r.pos,
                        0, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                       0.6, 0.0, 0.02, vec3(0.12, 0.30, 0.55));
+                       0.6, 0.0, 0.02,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                       vec3(0.12, 0.30, 0.55));
   geometry "folded_self_collision" stack.mesh;
 
   // the stack never lets non-neighbor particles closer than

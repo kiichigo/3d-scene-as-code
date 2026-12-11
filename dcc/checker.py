@@ -407,6 +407,18 @@ BUILTINS = {
     "vec3_array_min_separation": [([("array", "vec3"), "i32",
                                     "i32", "f32"], "f32")],
     #   positions, cols, rows, cap -> capped minimum distance
+    # Self-friction (v0.81): velocity-level tangential damping
+    # between contacting non-neighbor pairs of a vec3 grid.
+    # Returns corrections to add to prev (positions untouched);
+    # coeff in [0, 1] is the fraction of relative tangential
+    # step displacement removed per contact (Jacobi-averaged).
+    # coeff <= 0 or contact_dist <= 0 gives all-zero corrections.
+    "vec3_array_self_friction": [([("array", "vec3"),
+                                   ("array", "vec3"), "i32", "i32",
+                                   "f32", "f32"],
+                                  ("array", "vec3"))],
+    #   positions, prev, cols, rows, contact_dist, coeff
+    #   -> prev corrections vec3[]
     # Keyframe curves (v0.28): interpolate a values array over a
     # non-decreasing times array at time t. Plain = linear per
     # segment; _smooth = smoothstep-eased segment parameter (zero

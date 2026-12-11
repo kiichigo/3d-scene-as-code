@@ -1,0 +1,53 @@
+// Cloth wind (v0.81): a small flag pinned along its hoist
+// edge (pin_mode 3) in a +X wind with a transverse gust
+// flutters (free edge displaced in z, kinetic energy stays
+// up), while the same flag with wind_drag = 0 (pre-v0.81
+// behaviour) hangs in its plane and settles. Hoist pins
+// exact, strain bounded, layers apart under self-collision
+// + self-friction, deterministic re-evaluation.
+import "../../lib/cloth.scene";
+
+scene {
+  let cols = i32(11.0);
+  let rows = i32(7.0);
+  let init = cloth_initial_xy(cols, rows, 0.8, 0.5,
+                              vec3(0.4, 1.6, 0.0), 0.0);
+  let windy = cloth_at(3.0, cols, rows, 0.8, 0.5, init.pos, 3,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.0, 0.15, 0.02,
+                       vec3(5.0, 0.0, 0.0), 1.0, 1.4, 0.9, 0.5,
+                       vec3(0.65, 0.18, 0.12));
+  let again = cloth_at(3.0, cols, rows, 0.8, 0.5, init.pos, 3,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.0, 0.15, 0.02,
+                       vec3(5.0, 0.0, 0.0), 1.0, 1.4, 0.9, 0.5,
+                       vec3(0.65, 0.18, 0.12));
+  let calm = cloth_at(3.0, cols, rows, 0.8, 0.5, init.pos, 3,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                      0.0, 0.15, 0.02,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.5,
+                      vec3(0.15, 0.35, 0.60));
+  // hoist column pins exact (indices 0 and (rows-1)*cols)
+  assert "hoist pins fixed"
+    windy.pos[0].x == init.pos[0].x
+      && windy.pos[66].y == init.pos[66].y
+      && calm.pos[66].x == init.pos[66].x;
+  assert "deterministic"
+    windy.pos[76].x == again.pos[76].x
+      && windy.pos[76].z == again.pos[76].z;
+  assert "strain bounded"
+    windy.max_strain < 0.2 && calm.max_strain < 0.2;
+  assert "layers stay apart" windy.min_self_dist >= 0.015;
+  // free-edge top corner (index 10) flutters out of plane
+  // under wind + gust; the calm flag stays in its plane
+  assert "flag flutters" abs(windy.pos[10].z) > 0.05;
+  assert "calm flag in plane" abs(calm.pos[10].z) < 0.001;
+  assert "wind keeps kinetic up"
+    windy.kinetic > 0.01 && calm.kinetic < 0.01;
+  geometry "flag" windy.mesh;
+  output windy.max_strain;
+  output windy.kinetic;
+  output windy.pos[10].y;
+  output windy.pos[10].z;
+  output calm.kinetic;
+}

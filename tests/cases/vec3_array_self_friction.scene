@@ -1,0 +1,47 @@
+// vec3_array_self_friction (v0.81): velocity-level tangential
+// damping between contacting non-neighbor pairs of a grid.
+// Particle 0 at the origin and particle 24 (row 4, col 4 --
+// not topological neighbors) 0.02 above it are the only
+// contact pair (everyone else is parked far away). Their step
+// displacements are opposite in x, tangential to the pair
+// axis (y), so coeff = 1 removes the relative tangential
+// motion entirely and the prev corrections are equal and
+// opposite (momentum conserving); coeff = 0.5 halves it.
+// Relative motion along the pair axis is untouched.
+scene {
+  let cols = i32(5.0);
+  let rows = i32(5.0);
+  let pos = collect i in range(25) {
+    if i == 0 { vec3(0.0, 0.0, 0.0) } else {
+      if i == 24 { vec3(0.0, 0.02, 0.0) } else {
+        vec3(10.0 + f32(i % cols), 10.0 + f32(i / cols), 10.0)
+      }
+    }
+  };
+  // disp = pos - prev: particle 0 moves +x, particle 24 -x
+  let prev = collect i in range(25) {
+    if i == 0 { vec3(0.0 - 0.01, 0.0, 0.0) } else {
+      if i == 24 { vec3(0.01, 0.02, 0.0) } else { pos[i] }
+    }
+  };
+  let corr = vec3_array_self_friction(pos, prev, cols, rows,
+                                      0.03, 1.0);
+  let half = vec3_array_self_friction(pos, prev, cols, rows,
+                                      0.03, 0.5);
+  let none = vec3_array_self_friction(pos, prev, cols, rows,
+                                      0.03, 0.0);
+  // new displacements after coeff = 1: both zero in x (stuck)
+  assert "stuck at coeff 1"
+    abs((pos[0].x - (prev[0].x + corr[0].x))) < 0.000001
+      && abs((pos[24].x - (prev[24].x + corr[24].x))) < 0.000001;
+  assert "momentum conserving"
+    abs(corr[0].x + corr[24].x) < 0.000001
+      && abs(corr[0].y + corr[24].y) < 0.000001;
+  assert "coeff 0 is zero"
+    none[0].x == 0.0 && none[24].x == 0.0;
+  assert "bystanders untouched"
+    corr[12].x == 0.0 && corr[12].y == 0.0 && corr[12].z == 0.0;
+  output corr[0];
+  output corr[24];
+  output half[0];
+}

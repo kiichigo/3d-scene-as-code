@@ -174,7 +174,9 @@ compound curtain_panel(cx: f32, phase: f32, color: vec3)
   };
   let cloth = cloth_at(1.2, cols, rows, 0.92, drop, initial, 1,
                        vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                       0.0, 0.15, 0.02, color);
+                       0.0, 0.15, 0.02,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                       color);
   return (mesh: cloth.mesh, max_strain: cloth.max_strain,
           min_y: cloth.min_y, kinetic: cloth.kinetic);
 }

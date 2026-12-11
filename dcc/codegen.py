@@ -349,6 +349,8 @@ class Codegen:
             # grid self-collision separation (v0.54)
             "declare ptr @rt_vec3_array_separate(ptr, i32, i32, float)",
             "declare float @rt_vec3_array_min_separation(ptr, i32, i32, float)",
+            # grid self-friction prev corrections (v0.81)
+            "declare ptr @rt_vec3_array_self_friction(ptr, ptr, i32, i32, float, float)",
             # keyframe curves (v0.28): times/values arrays + t +
             # mode (0 linear, 1 smooth, 2 catmull v0.40);
             # vec3/mat4 results via out buffer
@@ -1948,6 +1950,16 @@ class Codegen:
                     f"@rt_vec3_array_min_separation"
                     f"(ptr {args[0]}, i32 {args[1]}, "
                     f"i32 {args[2]}, float {args[3]})")
+            return t
+        if name == "vec3_array_self_friction":
+            # (positions vec3[], prev vec3[], cols i32, rows i32,
+            # contact_dist f32, coeff f32) -> prev corrections
+            # vec3[] (v0.81)
+            t = fb.fresh("selffric")
+            fb.emit(f"{t} = call ptr @rt_vec3_array_self_friction"
+                    f"(ptr {args[0]}, ptr {args[1]}, "
+                    f"i32 {args[2]}, i32 {args[3]}, "
+                    f"float {args[4]}, float {args[5]})")
             return t
         if name == "geometry_skin":
             # (geometry, weights f32[], bones mat4[]) (v0.31)

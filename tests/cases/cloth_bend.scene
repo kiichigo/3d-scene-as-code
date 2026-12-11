@@ -11,10 +11,14 @@ scene {
                               vec3(0.0, 1.6, 0.0), 0.0);
   let soft = cloth_at(2.0, cols, rows, 2.4, 0.7, init.pos, 2,
                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                      0.0, 0.0, 0.0, vec3(0.5, 0.2, 0.1));
+                      0.0, 0.0, 0.0,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                      vec3(0.5, 0.2, 0.1));
   let stiff = cloth_at(2.0, cols, rows, 2.4, 0.7, init.pos, 2,
                        vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                       0.0, 1.0, 0.0, vec3(0.5, 0.2, 0.1));
+                       0.0, 1.0, 0.0,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.0,
+                       vec3(0.5, 0.2, 0.1));
   assert "pins exact"
     soft.pos[0].y == 1.6 && stiff.pos[16].y == 1.6;
   // top-center particle (row 0, col 8): stiff sags less

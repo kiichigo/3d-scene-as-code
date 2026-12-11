@@ -2206,9 +2206,45 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   キャッシュ／Wasm／プレイグラウンド／LTO／field加速）。
   境界消去維持。
 
+## 2026-12-11 v0.81 布の風と自己摩擦
+
+- 風：`cloth_at` / `cloth_step` に `wind`（定常風 m/s）・
+  `wind_drag`（圧力抗力係数 >= 0）を追加。質点法線と
+  相対風の法線成分による二次抗力 a = drag*|u_n|*u_n*n を
+  予測ステップに加える（表皮抗力なし）。`cloth_at` には
+  突風 `gust` / `gust_freq` も追加：定常風に垂直な決定的
+  正弦2倍音振動をステップ時刻で加え、軌跡は t の純粋
+  関数のまま（checkpoint 再開もビット一致）。
+  `cloth_step` は瞬時風速を受け、風の履歴を著者が
+  書く場合はこちらを直接 fold する。旗用に pin_mode 3
+  （左辺全体＝掲揚辺）も追加。
+- 自己摩擦：組み込み `vec3_array_self_friction(pos, prev,
+  cols, rows, contact_dist, coeff) -> vec3[]`（組み込み
+  176本）と布側パラメータ `self_friction` [0, 1]
+  （thickness > 0 必須、require）。接触層（thickness+2mm
+  以内の非隣接対）の相対接線ステップ変位をその割合
+  だけ削る prev 速度編集で、位置・分離保証は不変、
+  ペアごとに運動量保存、空間ハッシュは自己衝突と共有。
+- 互換性：wind_drag = 0 かつ self_friction = 0 で従来
+  挙動とビット一致（項を分岐で外す。既存 cloth テスト
+  期待値無変更で確認）。署名変更に伴い呼び出し側
+  （examples 4件・テスト5件）は 0 を渡す形に更新。
+- 実例 `examples/cloth_wind.scene`（静止空気 vs 風＋突風
+  のカーテン比較。風側は下端中央 z 0.26〜0.33 に膨らんで
+  揺れ続け、伸び約0.005、121フレーム全 assert 合格。
+  `build/cloth_wind.gif` 41フレーム＋静止画で目視確認）。
+- テスト5ケース追加（cloth_wind：旗のはためき・ピン
+  不動・決定性、cloth_self_friction：1ステップの滑り
+  変位削減、vec3_array_self_friction：組み込み単体の
+  正確な値・運動量保存、err_vec3_array_self_friction、
+  cloth_wind_require_fail：新しい require 5件）、
+  計271ケース。
+- 検証で再確認：落下衝撃＋横滑りの折り畳みシートは
+  上層が下層をすり抜ける（連続衝突判定なしの既存制限）。
+
 ## 現在の状態
 
-- テスト266ケース全合格＋プレビューZバッファの単体確認
+- テスト271ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証35件（v0.72）
   ＋glTFエクスポート検証8件

@@ -28,7 +28,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み175本（全一覧は SPEC.md）。
+  組み込み176本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -81,7 +81,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   シーンの改修、未踏ドメインの新規制作＝日本庭園、
   造形部品主体の新規制作＝書斎）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト266ケース全合格＋ツール検証群18本
+- 規模：言語テスト271ケース全合格＋ツール検証群18本
   （USD 13＋実USD pxr 11 / glTF 8 / OBJ 4 / PLY 6 /
   テクスチャベイク 35 /
   レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
@@ -464,7 +464,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全175本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全176本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
@@ -543,7 +543,10 @@ scene {
   比較 v0.46。硬い布は球に沿わず橋渡しして縁が高い）、
   `examples/cloth_fold.scene`（折り畳んだ布の自己衝突
   v0.54。thickness=0 は層がすり抜けて一致し、0.02 は
-  二層スタックとして静定する比較）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
+  二層スタックとして静定する比較）、
+  `examples/cloth_wind.scene`（布の風と自己摩擦 v0.81。
+  静止空気のカーテンは平面に静定し、風＋突風の
+  カーテンは膨らんで揺れ続ける比較）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
   `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、

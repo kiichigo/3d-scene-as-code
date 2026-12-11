@@ -1,0 +1,46 @@
+// Cloth self-friction (v0.81): one cloth_step from a folded
+// sheet resting on the floor, upper layer starting with a
+// horizontal velocity (prev offset). With self_friction = 0
+// the step displacement of an upper-layer particle keeps
+// most of its slide (pre-v0.81 free sliding); with
+// self_friction = 1 the contact friction velocity edit cuts
+// it roughly in half in a single step, positions untouched
+// by the edit itself. The exact pair arithmetic is pinned
+// by tests/cases/vec3_array_self_friction.scene.
+import "../../lib/cloth.scene";
+
+compound step_disp(self_friction: f32) -> (dx: f32, y: f32) {
+  let cols = i32(9.0);
+  let rows = i32(7.0);
+  let init = cloth_initial_folded(cols, rows, 0.8, 0.6,
+                                  vec3(0.0, 0.0, 0.0), 0.02);
+  // upper layer (cols right of the crease) starts moving +x
+  // at 0.004/step = 0.96 m/s; lower layer starts at rest
+  let prev0 = collect i in range(cols * rows) {
+    if i % cols > 4 {
+      init.pos[i] - vec3(0.004, 0.0, 0.0)
+    } else { init.pos[i] }
+  };
+  let s = cloth_step(init.pos, prev0, cols, rows, 0.1, 0.1,
+                     0.004166667, 9.81, 0.01, 20, 1.0, 0,
+                     vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                     0.6, 0.0, 0.02,
+                     vec3(0.0, 0.0, 0.0), 0.0, self_friction);
+  // upper-layer center particle: row 3, col 6 -> index 33;
+  // dx is its step displacement after the velocity edit
+  return (s.pos[33].x - s.prev[33].x, s.pos[33].y);
+}
+
+scene {
+  let free = step_disp(0.0);
+  let sticky = step_disp(1.0);
+  assert "self-friction cuts slide displacement"
+    sticky.dx < free.dx * 0.7 && sticky.dx > 0.0;
+  assert "upper layer rests on lower"
+    free.y > 0.015 && free.y < 0.025
+      && sticky.y > 0.015 && sticky.y < 0.025;
+  output free.dx;
+  output sticky.dx;
+  output free.y;
+  output sticky.y;
+}

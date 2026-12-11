@@ -1,0 +1,104 @@
+// Cloth wind + self-friction (v0.81): two curtains pinned
+// along the top edge. Left: still air (wind_drag = 0), hangs
+// flat and settles. Right: a steady wind toward +Z with a
+// deterministic transverse gust billows it out and keeps it
+// swaying. Wind is quadratic pressure drag on the normal
+// component of the relative wind, estimated per particle
+// from grid neighbors; the gust is a two-harmonic sine of
+// step time perpendicular to the base wind, so the trajectory
+// is a pure function of t and checkpoint resume is exact
+// (lib/cloth.scene). Both curtains carry self-collision
+// thickness 0.02 and self-friction 0.5, so folds that touch
+// neither interpenetrate nor slide freely.
+//
+//   python3 tools/render.py examples/cloth_wind.scene --time 3.0
+import "../lib/cloth.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  note "cloth_wind"
+    "left curtain in still air hangs flat, right curtain billows and sways in +Z wind with gust";
+  let cols = i32(15.0);
+  let rows = i32(9.0);
+  let width = 1.1;
+  let height = 0.7;
+
+  // curtain rods at y = 2.2, posts at the ends
+  let rod_l = segment(vec3(-1.85, 2.2, 0.0),
+                      vec3(-0.55, 2.2, 0.0), 0.03, 0.03, 0.0);
+  let rod_r = segment(vec3(0.15, 2.2, 0.0),
+                      vec3(1.45, 2.2, 0.0), 0.03, 0.03, 0.0);
+  let post = collect k in range(4) {
+    let px = if k == 0 { 0.0 - 1.85 } else {
+      if k == 1 { 0.0 - 0.55 } else {
+        if k == 2 { 0.15 } else { 1.45 }
+      }
+    };
+    let seg = segment(vec3(px, 0.0, 0.0), vec3(px, 2.2, 0.0),
+                      0.03, 0.03, 0.0);
+    instances_one_material("rod", seg.m,
+      vec3(0.45, 0.46, 0.48), 1.0, 0.4)
+  };
+  instance instances_one_material("rod", rod_l.m,
+    vec3(0.45, 0.46, 0.48), 1.0, 0.4)
+    + instances_one_material("rod", rod_r.m,
+      vec3(0.45, 0.46, 0.48), 1.0, 0.4)
+    + post;
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(4.2, 0.05, 2.4)),
+    vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+
+  let init_l = cloth_initial_xy(cols, rows, width, height,
+                                vec3(-1.20, 2.2, 0.0), 0.0);
+  let calm = cloth_at(t, cols, rows, width, height, init_l.pos,
+                      1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                      0.0, 0.1, 0.02,
+                      vec3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0, 0.5,
+                      vec3(0.15, 0.35, 0.60));
+  geometry "curtain_calm" calm.mesh;
+
+  let init_r = cloth_initial_xy(cols, rows, width, height,
+                                vec3(0.80, 2.2, 0.0), 0.0);
+  let windy = cloth_at(t, cols, rows, width, height, init_r.pos,
+                       1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.0, 0.1, 0.02,
+                       vec3(0.5, 0.0, 3.0), 0.55, 1.8, 1.1, 0.5,
+                       vec3(0.65, 0.18, 0.12));
+  geometry "curtain_wind" windy.mesh;
+
+  // top-edge pins never move, exactly (indices 0 and 14)
+  assert "calm pins fixed"
+    calm.pos[0].x == init_l.pos[0].x
+      && calm.pos[14].y == init_l.pos[14].y;
+  assert "wind pins fixed"
+    windy.pos[0].x == init_r.pos[0].x
+      && windy.pos[14].y == init_r.pos[14].y;
+  // measured strain stays ~0.005 even billowing
+  assert "strain bounded"
+    calm.max_strain < 0.02 && windy.max_strain < 0.02;
+  assert "above floor" calm.min_y > 0.0 && windy.min_y > 0.0;
+  assert "kinetic bounded"
+    calm.kinetic < 0.1 && windy.kinetic < 0.5;
+  // layers never interpenetrate (self-collision + self-friction)
+  assert "layers stay apart"
+    calm.min_self_dist >= 0.015 && windy.min_self_dist >= 0.015;
+  // bottom-center particle (row 8, col 7 -> index 127): the
+  // calm curtain hangs in its plane (z = 0 exactly, settled
+  // kinetic ~0), the windy one billows toward +Z and keeps
+  // moving under the gust (measured z 0.26..0.33 over
+  // t in [0.5, 6], kinetic never settles to zero)
+  assert "calm hangs flat"
+    abs(calm.pos[127].z) < 0.001
+      && (t < 1.0 || calm.kinetic < 0.000001);
+  assert "wind billows"
+    t < 0.5 || windy.pos[127].z > 0.2;
+
+  output calm.kinetic;
+  output windy.kinetic;
+  output calm.max_strain;
+  output windy.max_strain;
+  output calm.pos[127].z;
+  output windy.pos[127].y;
+  output windy.pos[127].z;
+}

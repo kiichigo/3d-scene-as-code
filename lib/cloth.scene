@@ -1,5 +1,5 @@
 // Library: cloth simulation (v0.44, friction + bending v0.46,
-// self-collision v0.54).
+// self-collision v0.54, wind + self-friction v0.81).
 //
 // A grid of particles with distance constraints (structural +
 // shear, plus optional bending), integrated with Verlet and
@@ -36,7 +36,8 @@
 // the state bundle and the pin/collision contract.
 //
 // Pins: pin_mode 0 = none, 1 = whole top row (row 0), 2 = the two
-// top corners. Pinned particles never move, whatever the
+// top corners, 3 = whole left column (col 0, the hoist edge of
+// a flag, v0.81). Pinned particles never move, whatever the
 // constraints and collisions say -- if a pin starts inside the
 // collision sphere it stays there (the caller's problem, visible
 // in min_sphere_gap).
@@ -62,13 +63,49 @@
 // pre-v0.54 behaviour exactly. There is no continuous collision
 // detection: a layer moving more than `thickness` per step can
 // tunnel through another (at dt = 1/240 that takes ~5 m/s for
-// thickness 0.02), and there is no self-friction, so folded
-// layers still slide over each other freely. The mesh surface
+// thickness 0.02). The mesh surface
 // itself has no thickness beyond this particle spacing
 // (inflate sphere_r by the cloth thickness if the surface
 // chords must clear the ball). cloth_at reports min_self_dist,
 // the smallest non-neighbor distance searched up to `thickness`
 // (== thickness when nothing is closer; 1e9 when disabled).
+//
+// Self-friction (v0.81): `self_friction` in [0, 1] damps the
+// relative tangential step displacement between contacting
+// layers (non-neighbor pairs within thickness + 2 mm), via
+// vec3_array_self_friction: each contact moves both points'
+// implicit velocities halfway toward each other by that
+// fraction (1 = layers stick, 0 = the pre-v0.81 free sliding).
+// Like the sphere/floor friction it is a velocity edit on
+// prev after the projection solve, so positions and the
+// separation guarantee are untouched, and it conserves
+// momentum per contact pair. It needs thickness > 0 to define
+// contacts (require). One coefficient for static/kinetic,
+// Jacobi-averaged over contacts -- an authoring knob, not a
+// measured material constant.
+//
+// Wind (v0.81): `wind` is the air velocity (m/s) and
+// `wind_drag` (>= 0, 1/m) the pressure-drag coefficient. Each
+// particle's surface normal is estimated from its grid
+// neighbors, and the normal component of the relative wind
+// u = wind - v gives a quadratic pressure acceleration
+// a = wind_drag * |u_n| * u_n * n in the Verlet predict step.
+// Tangential (skin) drag is not modeled, so a sheet exactly
+// edge-on to the wind feels nothing until it deflects --
+// cloth_at's gust (below) is the deterministic excitation
+// that starts a flag fluttering. wind_drag = 0 disables the
+// term exactly (pre-v0.81 behaviour); wind = 0 with
+// wind_drag > 0 is still air resistance against still air.
+// The acceleration is resolution-independent (force and mass
+// both scale with cell area), so wind_drag is an authoring
+// knob per cloth, not per particle. cloth_step takes the
+// instantaneous wind for that step; cloth_at takes a steady
+// base wind plus a gust: amplitude `gust` (m/s, >= 0) and
+// frequency `gust_freq` (Hz, >= 0) of a deterministic
+// transverse oscillation (perpendicular to the base wind,
+// two sine harmonics of step time), so the trajectory stays
+// a pure function of t and checkpoint resume is exact. A
+// gust needs a nonzero base wind to define its direction.
 //
 // Friction (v0.46): `friction` is a Coulomb coefficient mu.
 // After the projection solve, a particle in contact (within
@@ -110,7 +147,8 @@ compound cloth_pinned(i: i32, cols: i32, rows: i32, pin_mode: i32)
   let r = i / cols;
   let c = i % cols;
   return pin_mode == 1 && r == 0
-      || pin_mode == 2 && r == 0 && (c == 0 || c == cols - 1);
+      || pin_mode == 2 && r == 0 && (c == 0 || c == cols - 1)
+      || pin_mode == 3 && c == 0;
 }
 
 // Correction from one neighbor constraint, or zero when the
@@ -245,6 +283,73 @@ compound cloth_friction_prev(solved: vec3, before: vec3,
   return if cap > 0.0 { solved - disp2 } else { before };
 }
 
+// Aerodynamic pressure acceleration on one particle (v0.81):
+// surface normal from grid neighbors (central differences,
+// one-sided at the edges), relative wind u = wind - v with
+// v the implicit velocity (pos - prev) / dt, quadratic drag
+// on the normal component only: a = drag * |u_n| * u_n * n.
+// A degenerate neighborhood (zero-area tangents) gives zero.
+compound cloth_wind_accel(pos: vec3[], prev: vec3[], i: i32,
+                          c: i32, r: i32, cols: i32, rows: i32,
+                          dt: f32, wind: vec3, drag: f32)
+    -> (accel: vec3) {
+  let cl = max(c - 1, 0);
+  let cr = min(c + 1, cols - 1);
+  let ru = max(r - 1, 0);
+  let rd = min(r + 1, rows - 1);
+  let tx = pos[r * cols + cr] - pos[r * cols + cl];
+  let ty = pos[rd * cols + c] - pos[ru * cols + c];
+  let n0 = cross(tx, ty);
+  let nl = length(n0);
+  let n = if nl > 0.000000001 {
+    n0 * (1.0 / nl)
+  } else { vec3(0.0, 0.0, 0.0) };
+  let v = (pos[i] - prev[i]) / dt;
+  let un = dot(wind - v, n);
+  return n * (drag * abs(un) * un);
+}
+
+// Verlet predict for one unpinned particle: inertia, gravity,
+// and (only when wind_drag > 0, branched so the zero case is
+// bitwise the pre-v0.81 expression) aerodynamic pressure.
+compound cloth_predict_one(pos: vec3[], prev: vec3[], i: i32,
+                           cols: i32, rows: i32,
+                           dt: f32, gravity: f32, damping: f32,
+                           wind: vec3, wind_drag: f32)
+    -> (p: vec3) {
+  let base = pos[i] + (pos[i] - prev[i]) * (1.0 - damping)
+    + vec3(0.0, 0.0 - gravity * dt * dt, 0.0);
+  let aero = cloth_wind_accel(pos, prev, i, i % cols, i / cols,
+                              cols, rows, dt, wind, wind_drag);
+  return if wind_drag > 0.0 {
+    base + aero.accel * (dt * dt)
+  } else { base };
+}
+
+// Self-friction velocity edit over the whole grid (v0.81):
+// contact range is the separation thickness plus the same
+// 2 mm contact margin the sphere/floor friction uses, since
+// separation leaves layers resting at ~thickness, not below
+// it. Pins are re-imposed exactly after the correction
+// (anchor is the step-start position array).
+compound cloth_self_friction_prev(solved: vec3[],
+                                  fric_prev: vec3[],
+                                  anchor: vec3[],
+                                  cols: i32, rows: i32,
+                                  thickness: f32,
+                                  self_friction: f32,
+                                  pin_mode: i32)
+    -> (prev: vec3[]) {
+  let corr = vec3_array_self_friction(
+    solved, fric_prev, cols, rows, thickness + 0.002,
+    self_friction);
+  let next = collect i in range(cols * rows) {
+    let pin = cloth_pinned(i, cols, rows, pin_mode);
+    if pin.pinned { anchor[i] } else { fric_prev[i] + corr[i] }
+  };
+  return next;
+}
+
 // One simulation step: Verlet predict, then `iterations` Jacobi
 // projection passes, then the friction velocity edit. damping
 // is the fraction of velocity removed per step (0 = none).
@@ -252,14 +357,21 @@ compound cloth_friction_prev(solved: vec3, before: vec3,
 // average; lower is softer / stretchier). friction is the
 // Coulomb coefficient mu (>= 0), bend the bending-constraint
 // scale in [0, 1], and thickness the self-collision minimum
-// particle distance (>= 0); all 0 reproduce v0.44 exactly.
+// particle distance (>= 0); wind is this step's air velocity
+// with pressure-drag coefficient wind_drag (>= 0), and
+// self_friction in [0, 1] damps relative tangential motion
+// between contacting layers (needs thickness > 0). All zero
+// reproduce v0.44 exactly (the wind and self-friction terms
+// are branched out, not added as zeros).
 compound cloth_step(pos: vec3[], prev: vec3[],
                     cols: i32, rows: i32,
                     rest_x: f32, rest_y: f32,
                     dt: f32, gravity: f32, damping: f32,
                     iterations: i32, stiffness: f32, pin_mode: i32,
                     sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                    friction: f32, bend: f32, thickness: f32)
+                    friction: f32, bend: f32, thickness: f32,
+                    wind: vec3, wind_drag: f32,
+                    self_friction: f32)
     -> (pos: vec3[], prev: vec3[]) {
   require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
   require "cloth state length matches grid"
@@ -270,13 +382,18 @@ compound cloth_step(pos: vec3[], prev: vec3[],
   require "cloth friction non-negative" friction >= 0.0;
   require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
   require "cloth thickness non-negative" thickness >= 0.0;
+  require "cloth wind_drag non-negative" wind_drag >= 0.0;
+  require "cloth self_friction in [0, 1]"
+    self_friction >= 0.0 && self_friction <= 1.0;
+  require "cloth self_friction needs thickness"
+    self_friction == 0.0 || thickness > 0.0;
   let predicted = collect i in range(cols * rows) {
     let pin = cloth_pinned(i, cols, rows, pin_mode);
     if pin.pinned {
       pos[i]
     } else {
-      pos[i] + (pos[i] - prev[i]) * (1.0 - damping)
-        + vec3(0.0, 0.0 - gravity * dt * dt, 0.0)
+      cloth_predict_one(pos, prev, i, cols, rows, dt, gravity,
+                        damping, wind, wind_drag).p
     }
   };
   let solved = fold k in range(iterations) from predicted as cur {
@@ -285,7 +402,7 @@ compound cloth_step(pos: vec3[], prev: vec3[],
                   floor_y).pos
   };
   let cap = friction * gravity * dt * dt;
-  let next_prev = collect i in range(cols * rows) {
+  let fric_prev = collect i in range(cols * rows) {
     let pin = cloth_pinned(i, cols, rows, pin_mode);
     if pin.pinned {
       pos[i]
@@ -294,6 +411,11 @@ compound cloth_step(pos: vec3[], prev: vec3[],
                           floor_y, cap).prev
     }
   };
+  let next_prev = if self_friction > 0.0 {
+    cloth_self_friction_prev(solved, fric_prev, pos, cols, rows,
+                             thickness, self_friction,
+                             pin_mode).prev
+  } else { fric_prev };
   return (solved, next_prev);
 }
 
@@ -412,10 +534,12 @@ compound cloth_diagnostics(pos: vec3[], prev: vec3[],
 // interpolation between steps, t < 0 is the initial state).
 // gravity 9.81, damping 0.01/step, 20 projection iterations at
 // stiffness 1 are fixed here so callers state only the scene;
-// friction (Coulomb mu), bend ([0, 1]) and thickness
-// (self-collision minimum distance, >= 0) are scene properties
-// and stay parameters. Use cloth_step directly for other
-// solver settings.
+// friction (Coulomb mu), bend ([0, 1]), thickness
+// (self-collision minimum distance, >= 0), wind (steady air
+// velocity) with wind_drag (>= 0), gust amplitude/frequency
+// and self_friction ([0, 1]) are scene properties and stay
+// parameters. Use cloth_step directly for other solver
+// settings or a fully author-controlled wind history.
 // mesh is the grid surface with a matte material of the given
 // linear-RGB color. The fold checkpoints every 60 steps
 // (0.25 s); the initial array and the captured parameters are
@@ -426,6 +550,9 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
                   pin_mode: i32,
                   sphere_c: vec3, sphere_r: f32, floor_y: f32,
                   friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_freq: f32,
+                  self_friction: f32,
                   color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
@@ -435,21 +562,48 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
   require "cloth size positive" width > 0.0 && height > 0.0;
   require "cloth initial length matches grid"
     i32(array_len(initial)) == cols * rows;
-  require "cloth pin_mode is 0, 1 or 2"
-    pin_mode >= 0 && pin_mode <= 2;
+  require "cloth pin_mode is 0, 1, 2 or 3"
+    pin_mode >= 0 && pin_mode <= 3;
   require "cloth friction non-negative" friction >= 0.0;
   require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
   require "cloth thickness non-negative" thickness >= 0.0;
+  require "cloth wind_drag non-negative" wind_drag >= 0.0;
+  require "cloth gust non-negative" gust >= 0.0;
+  require "cloth gust_freq non-negative" gust_freq >= 0.0;
+  require "cloth self_friction in [0, 1]"
+    self_friction >= 0.0 && self_friction <= 1.0;
+  require "cloth self_friction needs thickness"
+    self_friction == 0.0 || thickness > 0.0;
   let dt = 0.004166667;
   let rest_x = width / f32(cols - 1);
   let rest_y = height / f32(rows - 1);
   let steps = max(0, i32(floor(t / dt + 0.001)));
+  // gust direction: horizontal perpendicular of the base wind
+  // (cross with up); a vertical base wind falls back to cross
+  // with +X, and a zero base wind has no gust direction, so
+  // the gust term vanishes (documented in the header)
+  let gust_cross = cross(wind, vec3(0.0, 1.0, 0.0));
+  let gust_cross2 = if length(gust_cross) > 0.000001 {
+    gust_cross
+  } else { cross(wind, vec3(1.0, 0.0, 0.0)) };
+  let gust_len = length(gust_cross2);
+  let gust_dir = if gust_len > 0.000001 {
+    gust_cross2 * (1.0 / gust_len)
+  } else { vec3(0.0, 0.0, 0.0) };
   let s = fold i in range(steps)
       from cloth_state(initial, initial) as state checkpoint 60 {
+    // instantaneous wind at this step's start time: steady
+    // base plus the deterministic transverse gust (two sine
+    // harmonics). gust = 0 passes the base wind untouched.
+    let ts = f32(i) * dt;
+    let wind_i = if gust > 0.0 {
+      wind + gust_dir * (gust * sin(tau * gust_freq * ts)
+        + 0.5 * gust * sin(tau * gust_freq * 2.7 * ts + 1.3))
+    } else { wind };
     cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
                dt, 9.81, 0.01, 20, 1.0, pin_mode,
                sphere_c, sphere_r, floor_y, friction, bend,
-               thickness)
+               thickness, wind_i, wind_drag, self_friction)
   };
   let diag = cloth_diagnostics(s.pos, s.prev, cols, rows,
                                rest_x, rest_y, dt,

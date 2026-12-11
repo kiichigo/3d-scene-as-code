@@ -1926,6 +1926,18 @@ vec3_array_min_separation(positions: vec3[], cols: i32,
                           rows: i32, cap) -> f32
     // smallest non-neighbor pair distance searched only up to
     // cap (cap itself when no pair is closer) (v0.54)
+vec3_array_self_friction(positions: vec3[], prev: vec3[],
+                         cols: i32, rows: i32,
+                         contact_dist, coeff) -> vec3[]
+    // grid self-friction prev corrections (v0.81): for
+    // non-neighbor pairs closer than contact_dist, remove
+    // coeff ([0, 1], clamped) of the relative tangential step
+    // displacement (disp = pos - prev) between the pair,
+    // half from each point, Jacobi-averaged over contact
+    // count; returns corrections to add to prev (positions
+    // untouched, momentum conserving per pair);
+    // coeff <= 0 or contact_dist <= 0 gives all-zero
+    // corrections; length mismatch is a runtime error
 
 keyframe_f32(times: f32[], values: f32[], t) -> f32
 keyframe_f32_smooth(times: f32[], values: f32[], t) -> f32
@@ -2090,13 +2102,15 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
     -> (energy: f32)
 
 // lib/cloth.scene — 布シミュレーション（v0.44、摩擦・曲げ
-// v0.46、自己衝突 v0.54）。格子質点＋距離拘束（構造＋せん断
-// ＋曲げ）を Verlet＋Jacobi 射影で解く純粋コンパウンド群。
+// v0.46、自己衝突 v0.54、風・自己摩擦 v0.81）。格子質点＋
+// 距離拘束（構造＋せん断＋曲げ）を Verlet＋Jacobi 射影で
+// 解く純粋コンパウンド群。
 // 状態は (pos, prev) の vec3[] の束で fold が進める。
 // checkpoint 60 付き（v0.45）で、時刻 t の評価は近い
 // キャッシュ状態から再開し、フレーム列は新しいステップ
 // だけを積分する（結果は再開なしとビット一致）。
-// ピン留めは pin_mode（0=なし、1=上辺全体、2=上辺両隅）、
+// ピン留めは pin_mode（0=なし、1=上辺全体、2=上辺両隅、
+// 3=左辺全体＝旗の掲揚辺 v0.81）、
 // 衝突は球1個（半径<=0で無効）と床平面 y>=floor_y。
 // friction はクーロン摩擦係数 mu（>=0）。接触質点（球面・
 // 床から2mm以内）の接線方向のステップ変位を最大
@@ -2111,14 +2125,31 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
 // thickness より近いと、各射影反復で vec3_array_separate
 // の分離補正（重なりの半分ずつ、接触数で平均）を加える。
 // 連続衝突判定は無い（1ステップで thickness 以上動く層は
-// すり抜けうる）。自己摩擦も無い。
-// friction=0 かつ bend=0 かつ thickness=0 で v0.44 と
-// 数値一致。
+// すり抜けうる）。
+// self_friction は [0,1] の自己摩擦（v0.81、thickness>0
+// 必須）。接触する層同士（thickness+2mm 以内の非隣接対）の
+// 相対接線ステップ変位をその割合だけ削る速度編集で、
+// 位置と分離保証は触らない。1 で層が貼り付き、0 で自由に
+// 滑る（v0.80 以前の挙動）。
+// wind は定常風の速度ベクトル（m/s）、wind_drag は >=0 の
+// 圧力抗力係数（1/m、v0.81）。質点ごとの法線（格子隣接
+// から推定）と相対風の法線成分で a = wind_drag*|u_n|*u_n*n
+// の二次抗力を予測ステップに加える。接線（表皮）抗力は
+// 無い。wind=0 かつ wind_drag>0 は静止空気への空気抵抗。
+// gust は >=0 の突風振幅（m/s）、gust_freq は >=0 の周波数
+// （Hz）。定常風に垂直な方向の決定的な正弦2倍音振動を
+// ステップ時刻で加える（軌跡は t の純粋関数のまま）。
+// 突風の方向は定常風から決まるため、wind=0 では効かない。
+// friction=0 かつ bend=0 かつ thickness=0 かつ
+// wind_drag=0 かつ self_friction=0 で v0.44 と数値一致。
 compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
                   sphere_c: vec3, sphere_r: f32, floor_y: f32,
                   friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_freq: f32,
+                  self_friction: f32,
                   color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
@@ -2152,10 +2183,14 @@ compound cloth_step(pos: vec3[], prev: vec3[],
                     dt: f32, gravity: f32, damping: f32,
                     iterations: i32, stiffness: f32, pin_mode: i32,
                     sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                    friction: f32, bend: f32, thickness: f32)
+                    friction: f32, bend: f32, thickness: f32,
+                    wind: vec3, wind_drag: f32,
+                    self_friction: f32)
     -> (pos: vec3[], prev: vec3[])
-    // 1ステップ（Verlet予測＋Jacobi射影＋摩擦の速度編集）。
-    // ソルバ設定を変えたい場合はこちらを直接 fold する
+    // 1ステップ（Verlet予測（風の圧力抗力含む）＋Jacobi射影
+    // ＋摩擦・自己摩擦の速度編集）。wind はそのステップの
+    // 瞬時風速。ソルバ設定や風の履歴を変えたい場合は
+    // こちらを直接 fold する
 
 // lib/pendulum.scene — 振り子（閉形式）。揺れ面は X-Y、pivot は吊り点。
 // angle = amplitude * cos(sqrt(9.81/length) * t + phase)

@@ -267,8 +267,10 @@ output row0;  // output path row/0
   演算は `==` / `!=` だけ。`shape[]` / `path[]` も無い
   （collect の本体や配列リテラルには入れられない。表引きは
   if の連鎖で書く）。パスの連結も無いので、番号付きパスは
-  従来通り `instances_prefix(parts, "chair", i)` の番号形式で
-  作る（計算でパスを組み立てる手段は無い）。
+  `instances_prefix(parts, "chair", i)` の番号セグメント形か、
+  `instances_prefix_numbered(parts, "chairs/chair", i + 1.0)` の
+  番号付き命名形（v0.55）で作る（計算でパスを組み立てる
+  手段は無い）。
 - `shape` と `path` は別型で混ざらない。shape 値を path
   ポートやパスを受ける組み込みに渡す（逆も）のはコンパイル
   エラーで、「一致しないだけの空振り」にはならない。
@@ -560,6 +562,21 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   [0, 999999] にクランプする（他の個数パラメータと同じ規約。
   collect の番号は通常正確な整数）。由来パスの引数は
   リテラルでも path 値（v0.52）でもよい。
+- `instances_prefix_numbered(a, "chairs/chair", n)`（v0.55）：
+  読みやすい個体名のためのオプトイン形。番号が末尾セグメントに
+  畳み込まれ `chairs/chair2/leg` になる（実験3の摩擦：collect の
+  番号付けが `chair/0` 形式になり `chair1` と両立しなかった）。
+  グループは親セグメント（`"chairs"`）で、語幹だけの
+  `"chairs/chair"` はセグメントではないので何にも一致しない。
+  セグメント境界一致なので `"chairs/chair1"` は
+  `chairs/chair12/leg` に一致しない。表示される番号は引数
+  そのもので、隠れた +1 は無い：1始まりの名前は
+  `instances_prefix_numbered(parts, "chairs/chair", i + 1.0)` と
+  明示する。丸め・クランプ・f32/i32・path 値の扱いは番号付きの
+  形と同じ。桁揃え（`chair01`）は無く、語幹が数字で終わる場合
+  （`"chair2"` に 3 → `chair23`）の曖昧さも著者の責任。
+  既定の番号セグメント形は不変で、グループと個体の両方を
+  セグメントとして名指ししたい場合はそちらを使う。
 - `instances_filter_path(a, "room/chairs")` /
   `instances_without_path(a, "room/chairs")` /
   `instances_count_path(a, "room/chairs")`：パスによる選択。
@@ -597,6 +614,13 @@ let swapped = instances_without_path(chairs, "chair/2")
 assert "third chair replaced, identity kept"
   instances_count_path(swapped, "chair/2") == 13.0;
 ```
+
+読みやすい名前で同じことをする場合は番号付き命名形（v0.55）：
+生成は `instances_prefix_numbered(placed_chair(i).parts,
+"chairs/chair", i + 1.0)`、差し替えは
+`instances_without_path(chairs, "chairs/chair3")` ＋
+`instances_prefix_numbered(placed_tall_chair(2.0).parts,
+"chairs/chair", 3.0)`（実例 `examples/chair_circle3.scene`）。
 
 上書き時の注意（実験2で確認）：
 
@@ -1248,6 +1272,9 @@ instances_prefix(a, path: path) -> instances   // 由来パスを前置
 instances_prefix(a, path: path, index) -> instances
     // 番号セグメント付き（"path/<index>/..."、丸め＋クランプ）
     // パスはリテラルでも path 値でもよい（v0.52）
+instances_prefix_numbered(a, stem: path, number) -> instances
+    // 番号付き命名（v0.55）："chairs/chair" + 2 -> "chairs/chair2/..."
+    // 番号は引数そのまま（1始まりは i + 1 と明示、丸め＋クランプ）
 instances_filter_path(a, path: path) -> instances  // パス接頭辞で絞る
 instances_without_path(a, path: path) -> instances // その補集合
 instances_count_path(a, path: path) -> f32         // パス接頭辞の個数

@@ -1,0 +1,62 @@
+import "../lib/chair.scene";
+
+// 8 chairs on a circle, all facing the center; chair3 has a
+// taller backrest. Same scene as chair_circle2.scene, but the
+// individuals carry readable names (v0.55): the numbered form
+// instances_prefix_numbered fuses the number into the last
+// segment, so the chairs are chairs/chair1 .. chairs/chair8
+// instead of chair/0 .. chair/7. The group is the parent
+// segment ("chairs"); the stem alone ("chairs/chair") is not a
+// segment and matches nothing. The number shown is the argument
+// itself, so 1-based naming is written explicitly as i + 1.
+// The index-segment form remains the default for cases where
+// group and individual both want to be segments (chair/2).
+
+// One placed chair; identity and placement are decided here, the
+// chair compound itself only builds parts. `number` is the
+// 1-based name number; the circle position derives from it.
+compound placed_chair(number: f32, back_h: f32) -> (parts: instances) {
+  let c = chair(0.45, 0.45, 0.45, back_h);
+  let a = tau * (number - 1.0) / 8.0;
+  let pos = vec3(2.0 * cos(a), 0.0, 2.0 * sin(a));
+  return instances_prefix_numbered(
+    mat4_look_at(pos, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))
+      * c.parts,
+    "chairs/chair", number);
+}
+
+scene {
+  let chairs = collect i in range(8.0) {
+    placed_chair(i + 1.0, 0.45).parts
+  };
+
+  // post-generation override: chair3 gets a tall backrest.
+  // The name in the override reads the way a person would
+  // point at the chair, and the replacement keeps the identity.
+  let swapped = instances_without_path(chairs, "chairs/chair3")
+    + placed_chair(3.0, 0.9).parts;
+  instance swapped;
+
+  assert "8 chairs x 13 parts" instances_count(swapped) == 104.0;
+  assert "group path counts all chairs"
+    instances_count_path(swapped, "chairs") == 104.0;
+  assert "chair3 still 13 parts under the same identity"
+    instances_count_path(swapped, "chairs/chair3") == 13.0;
+  assert "stem alone matches nothing"
+    instances_count_path(swapped, "chairs/chair") == 0.0;
+  // the exception took effect: chair3 backrest top is higher
+  let tall_top = instances_bounds_max(
+    instances_filter_path(swapped, "chairs/chair3/back_post")).y;
+  let std_top = instances_bounds_max(
+    instances_filter_path(swapped, "chairs/chair4/back_post")).y;
+  assert "chair3 backrest is the tall one"
+    abs(tall_top - 1.35) < 0.001 && abs(std_top - 0.9) < 0.001;
+  // and only there: every other chair kept the standard height
+  assert "chair1 and chair8 unchanged"
+    abs(instances_bounds_max(
+          instances_filter_path(swapped, "chairs/chair1/back_post")).y
+        - 0.9) < 0.001
+      && abs(instances_bounds_max(
+          instances_filter_path(swapped, "chairs/chair8/back_post")).y
+        - 0.9) < 0.001;
+}

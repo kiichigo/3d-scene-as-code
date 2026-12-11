@@ -1,0 +1,49 @@
+// Numbered provenance paths (v0.55): instances_prefix_numbered
+// fuses the number into the last segment ("chairs/chair2/seat")
+// instead of appending an index segment ("chair/1/seat"). Opt-in:
+// the index form is unchanged. The number shown is the argument
+// itself -- 1-based naming is written explicitly as i + 1.
+scene {
+  let part = instances_one("seat", mat4_identity());
+  let chairs = collect i in range(4.0) {
+    instances_prefix_numbered(
+      mat4_translation(vec3(i, 0.0, 0.0)) * part,
+      "chairs/chair", i + 1.0)
+  };
+  instance chairs;
+  output instances_count_path(chairs, "chairs");        // 4 (group)
+  output instances_count_path(chairs, "chairs/chair3"); // 1
+  // the stem alone is not a segment, so it matches nothing
+  output instances_count_path(chairs, "chairs/chair");  // 0
+  output instances_count_path(chairs, "chairs/chair5"); // 0
+
+  // post-generation override of one individual, named readably
+  let swapped = instances_without_path(chairs, "chairs/chair2")
+    + instances_prefix_numbered(
+        mat4_translation(vec3(1.0, 0.0, 0.0))
+          * instances_one("seat_tall", mat4_identity()),
+        "chairs/chair", 2.0);
+  output instances_count(swapped);                               // 4
+  output instances_count_path(swapped, "chairs/chair2/seat_tall"); // 1
+  output instances_count_shape(swapped, "seat");                 // 3
+
+  // segment boundary: chair1 must not match chair12
+  let dozen = collect i in range(12.0) {
+    instances_prefix_numbered(part, "chair", i + 1.0)
+  };
+  output instances_count_path(dozen, "chair1");  // 1, not chair10-12
+  output instances_count_path(dozen, "chair12"); // 1
+
+  // i32 number and path-value stem both work
+  let stem = "rows/row";
+  let via_value = instances_prefix_numbered(part, stem, 7);
+  output instances_count_path(via_value, "rows/row7"); // 1
+
+  // rounding / clamping, same convention as the index form
+  let odd = instances_prefix_numbered(part, "x", 2.6)
+          + instances_prefix_numbered(part, "x", -3.0)
+          + instances_prefix_numbered(part, "x", 10000000.0);
+  output instances_count_path(odd, "x3");      // 1 (2.6 rounds to 3)
+  output instances_count_path(odd, "x0");      // 1 (clamped low)
+  output instances_count_path(odd, "x999999"); // 1 (clamped high)
+}

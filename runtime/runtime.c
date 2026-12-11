@@ -835,7 +835,12 @@ void rt_instances_emit(RtInstances *a) {
  * the group ("chair") and the individual ("chair/2") are
  * addressable. The index is rounded and clamped to [0, 999999],
  * the same convention as other f32 count parameters; collect
- * indices are exact integers in normal use. */
+ * indices are exact integers in normal use. The opt-in numbered
+ * form (v0.55, rt_instances_prefix_numbered) instead fuses the
+ * number into the last segment ("chairs/chair2/leg") for readable
+ * individual names; the group is then the parent segment
+ * ("chairs"), and segment-boundary matching keeps "chairs/chair1"
+ * from matching "chairs/chair12/leg". */
 static char *path_join(const char *prefix, const char *old) {
     if (!old) {
         size_t n = strlen(prefix) + 1;
@@ -858,14 +863,38 @@ RtInstances *rt_instances_prefix(RtInstances *a, const char *prefix) {
     return r;
 }
 
-RtInstances *rt_instances_prefix_index(RtInstances *a, const char *name,
-                                       float index) {
+static int clamp_path_number(float index) {
     float v = roundf(index);
     if (!(v > 0.0f)) v = 0.0f;      /* also catches NaN */
     if (v > 999999.0f) v = 999999.0f;
-    char segment[64];
-    snprintf(segment, sizeof(segment), "%s/%d", name, (int)v);
+    return (int)v;
+}
+
+/* Prefix with "<name><sep><number>": sep "/" gives the index
+ * segment form ("chair/2"), sep "" fuses the number into the
+ * last segment ("chairs/chair2", v0.55). The number shown is the
+ * argument itself (rounded/clamped as above); there is no hidden
+ * +1, so 1-based naming is written explicitly as i + 1. */
+static RtInstances *instances_prefix_number(RtInstances *a,
+                                            const char *name,
+                                            const char *sep,
+                                            float index) {
+    int v = clamp_path_number(index);
+    size_t n = strlen(name) + strlen(sep) + 16;
+    char *segment = arena_alloc(n);
+    snprintf(segment, n, "%s%s%d", name, sep, v);
     return rt_instances_prefix(a, segment);
+}
+
+RtInstances *rt_instances_prefix_index(RtInstances *a, const char *name,
+                                       float index) {
+    return instances_prefix_number(a, name, "/", index);
+}
+
+RtInstances *rt_instances_prefix_numbered(RtInstances *a,
+                                          const char *stem,
+                                          float number) {
+    return instances_prefix_number(a, stem, "", number);
 }
 
 /* ---- queries (v0.7) ---- */

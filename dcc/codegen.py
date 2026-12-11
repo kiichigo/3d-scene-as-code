@@ -206,6 +206,7 @@ class Codegen:
             "declare float @rt_instances_count_shape(ptr, ptr)",
             "declare ptr @rt_instances_prefix(ptr, ptr)",
             "declare ptr @rt_instances_prefix_index(ptr, ptr, float)",
+            "declare ptr @rt_instances_prefix_numbered(ptr, ptr, float)",
             "declare ptr @rt_instances_filter_path(ptr, ptr)",
             "declare ptr @rt_instances_without_path(ptr, ptr)",
             "declare float @rt_instances_count_path(ptr, ptr)",
@@ -1352,7 +1353,8 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_instances_rename"
                     f"(ptr {parts}, ptr {from_name}, ptr {to_name})")
             return t
-        if expr.name == "instances_prefix":
+        if expr.name in ("instances_prefix",
+                         "instances_prefix_numbered"):
             parts = self.gen_expr(fb, expr.args[0], env)
             # path argument: literal or path value (v0.52)
             gname = self.gen_expr(fb, expr.args[1], env)
@@ -1363,7 +1365,10 @@ class Codegen:
                     conv = fb.fresh("indexf")
                     fb.emit(f"{conv} = sitofp i32 {index} to float")
                     index = conv
-                fb.emit(f"{t} = call ptr @rt_instances_prefix_index"
+                rt = "rt_instances_prefix_numbered" \
+                    if expr.name == "instances_prefix_numbered" \
+                    else "rt_instances_prefix_index"
+                fb.emit(f"{t} = call ptr @{rt}"
                         f"(ptr {parts}, ptr {gname}, float {index})")
             else:
                 fb.emit(f"{t} = call ptr @rt_instances_prefix"

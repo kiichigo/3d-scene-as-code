@@ -8,18 +8,18 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.54、2026-12-11）
+## 現在地（v0.55、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン54件（v0.1〜v0.54）を積んだ時点の整理。
+マイルストーン55件（v0.1〜v0.55）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み133本（全一覧は SPEC.md）。
+  組み込み134本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
-  （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パスと
-  部分差し替え、構造的差分、干渉チェック、接続座標系、
+  （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パス（番号セグメント形と、読みやすい
+  `chair1` 形の番号付き命名 v0.55）と部分差し替え、構造的差分、干渉チェック、接続座標系、
   キーフレーム補間（線形／smoothstep／Catmull-Rom）、
   色・材質属性とカバレッジ問い合わせ、意味的注釈（note）、
   前提条件（require）。lib には椅子・机・階段・部屋・壁・IK
@@ -36,7 +36,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修）。記録は EXPERIMENTS.md。
-- 規模：言語テスト228ケース全合格＋ツール検証群
+- 規模：言語テスト231ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -332,7 +332,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全133本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全134本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
@@ -412,6 +412,10 @@ scene {
   パラメータの螺旋階段とバリエーション、右回り/左回り含む）、
   `examples/stairs.scene`（段数・全高パラメータの階段と
   バリエーション、目標蹴上げから段数を導出する版付き）、
+  `examples/chair_circle3.scene`（円形配置の椅子8脚を
+  chairs/chair1..chair8 と名付け、chair3 だけ背もたれを
+  差し替える番号付き由来パス v0.55 の実例。chair_circle2 の
+  chair/0 形式と同じ配置）、
   `examples/chair.scene`（パラメータ付き椅子とバリエーション）、
   `examples/desk_room.scene`（机→部屋→建物の3階層）、
   `examples/desk_room_old.scene`（旧方式との比較用）

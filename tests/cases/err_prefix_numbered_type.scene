@@ -1,0 +1,3 @@
+scene {
+  let a = instances_prefix_numbered(instances_empty(), "chair", true);
+}

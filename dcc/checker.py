@@ -378,6 +378,9 @@ BUILTINS = {
 #   instances_prefix(parts, "room/chair1")        -> instances
 #   instances_prefix(parts, "chair", index)       -> instances
 #       (index segment appended: "chair/<index>/...")
+#   instances_prefix_numbered(parts, "chairs/chair", n) -> instances
+#       (number fused into the last segment: "chairs/chair<n>/...",
+#        v0.55; opt-in readable naming, default form unchanged)
 #   instances_filter_path(parts, "room/chair1")   -> instances
 #   instances_without_path(parts, "room/chair1")  -> instances
 #   instances_count_path(parts, "room/chair1")    -> f32
@@ -385,6 +388,7 @@ SPECIAL_BUILTINS = {"array_len", "instances_one",
                     "instances_one_material", "instances_filter",
                     "instances_without", "instances_rename",
                     "instances_count_shape", "instances_prefix",
+                    "instances_prefix_numbered",
                     "instances_filter_path", "instances_without_path",
                     "instances_count_path"}
 ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
@@ -1410,8 +1414,15 @@ class Checker:
             self._check_shape_arg(expr.name, from_arg, env)
             self._check_shape_arg(expr.name, to_arg, env)
             return "instances"
-        if expr.name == "instances_prefix":
-            if len(expr.args) not in (2, 3):
+        if expr.name in ("instances_prefix",
+                         "instances_prefix_numbered"):
+            numbered = expr.name == "instances_prefix_numbered"
+            if numbered and len(expr.args) != 3:
+                raise CompileError(
+                    "instances_prefix_numbered takes 3 arguments "
+                    "(parts, \"path_stem\", number), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            if not numbered and len(expr.args) not in (2, 3):
                 raise CompileError(
                     "instances_prefix takes 2 or 3 arguments "
                     "(parts, \"path\") or (parts, \"path\", index), "
@@ -1420,7 +1431,7 @@ class Checker:
             parts_ty = self._check_expr(parts_arg, env)
             if parts_ty != "instances":
                 raise CompileError(
-                    "instances_prefix expects an instances value as "
+                    f"{expr.name} expects an instances value as "
                     f"its first argument, got {type_name(parts_ty)}",
                     parts_arg.line, parts_arg.col)
             self._check_path_arg(expr.name, path_arg, env)
@@ -1429,7 +1440,8 @@ class Checker:
                                             expected="i32")
                 if index_ty not in ("f32", "i32"):
                     raise CompileError(
-                        "instances_prefix expects an f32 or i32 index "
+                        f"{expr.name} expects an f32 or i32 "
+                        f"{'number' if numbered else 'index'} "
                         f"as its third argument, got {type_name(index_ty)}",
                         expr.args[2].line, expr.args[2].col)
             return "instances"

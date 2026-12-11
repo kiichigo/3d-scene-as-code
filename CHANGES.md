@@ -1497,9 +1497,36 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   vec3_array_separate、err_vec3_array_separate）、
   計228ケース。
 
+## 2026-12-11 v0.55 番号付き由来パスの命名
+
+- 組み込み1本追加（計134本）：
+  `instances_prefix_numbered(parts, "chairs/chair", n)`。
+  番号を末尾セグメントに畳み込み `chairs/chair2/leg` にする
+  オプトイン形で、実験3の摩擦（collect の番号付けが
+  `chair/0` 形式になり読みやすい `chair1` と両立しない）を
+  解消。既定の番号セグメント形
+  `instances_prefix(parts, "chair", i)` は不変。
+- 表示番号は引数そのまま（隠れた +1 なし。1始まりは
+  `i + 1.0` と明示）。丸め・[0, 999999] クランプ・f32/i32・
+  語幹のリテラル／path 値対応は番号セグメント形と同一規約。
+  グループは親セグメント（`chairs`）で、語幹だけ
+  （`chairs/chair`）は何にも一致しない。セグメント境界一致
+  により `chairs/chair1` は `chairs/chair12` に誤一致しない。
+- 書式指定・名前配列・桁揃え（`chair01`）・path 値の構築子は
+  不採用（理由は DESIGN.md v0.55節）。
+- 実例 `examples/chair_circle3.scene`：chair_circle2 と同じ
+  円形配置8脚を chairs/chair1..chair8 と名付け、chair3 だけ
+  背もたれを差し替え。行列集合は chair_circle2 と完全一致。
+- ランタイムの番号前置を共通化し、長い語幹でも切れないよう
+  バッファを動的確保に変更（従来の番号セグメント形の
+  固定64バイト制限も解消）。
+- テスト3ケース追加（92_path_numbered、
+  err_prefix_numbered_args、err_prefix_numbered_type）、
+  計231ケース。
+
 ## 現在の状態
 
-- テスト228ケース全合格＋プレビューZバッファの単体確認
+- テスト231ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証12件＋実USD（pxr）検証9件＋PLYエクスポート検証6件
   ＋glTFエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証

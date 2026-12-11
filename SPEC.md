@@ -1196,7 +1196,9 @@ assert "still closed" geometry_closed(bent);
 - `field_subtract(a, b)`：a から b を削る（geometry 型に無い
   ブーリアンがここでは書ける）
 - `field_smooth_union(a, b, k)`：滑らかな和集合（メタボール）。
-  k はブレンド半径で、継ぎ目が最大 k/4 膨らむ。k <= 0 は通常の和
+  k はブレンド半径で、継ぎ目が最大 k/4 膨らむ。k <= 0 は通常の和。
+  |a - b| >= k の支配域では小さい方の値そのものになり、
+  空の場との合成は単位元になる（v0.73）
 - `field_smooth_subtract(a, b, k)`：滑らかな差（くぼみ・眼窩等）
 - `field_offset(f, r)`：r だけ膨張（r < 0 で収縮）。箱の角丸めにも
 - `field_repeat(f, period: vec3)`：ドメイン繰り返し。
@@ -1244,6 +1246,13 @@ geometry "blob" mesh;
 
 `field_bounds` クエリは無い（場は無限になり得るため）。寸法は
 抽出したメッシュの `geometry_bounds_min/max` で測る。
+
+評価は内部で加速される（v0.73：clamp窓の伝播と固体ボックス
+下界による枝刈り、大きなunionのBVH）。結果は非加速評価と
+バイト一致する正確な加速で、著者が指定することは無い。
+大きなunion（collectで積んだ多数の部品を削る等）や
+Mengerスポンジ級の式木でも抽出が実用時間に収まる。
+`DCC_FIELD_NO_ACCEL=1` で非加速経路に倒せる（検証用）。
 
 ### 反復展開（フラクタル、v0.61）
 

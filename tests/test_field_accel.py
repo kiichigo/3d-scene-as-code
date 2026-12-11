@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Field acceleration checks (v0.73).
+
+Field evaluation propagates a clamp window through the expression
+tree and prunes subtrees whose solid-box lower bound reaches the
+window top; large unions get a BVH over their flattened leaves.
+The invariant is exactness: accelerated output must be
+byte-identical to the unpruned walk (DCC_FIELD_NO_ACCEL=1) --
+including smooth blends, where a capped losing subtree must not
+perturb the result by an ulp, and the Menger sponge extraction
+that motivated the work (depth 3, 1263 tunnel boxes).
+
+Timing is reported and bounded loosely (accelerated at least 3x
+faster on the sponge; measured ~13x) so the test pins the
+acceleration without flaking on a loaded machine.
+"""
+import os
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import importlib.util
+spec = importlib.util.spec_from_file_location(
+    "dcc_cli", os.path.join(ROOT, "dcc.py"))
+dcc_cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dcc_cli)
+
+MENGER = """
+import "../lib/fractal.scene";
+scene {
+  let sponge = menger_sponge(3, 1.8);
+  let mesh = field_to_geometry(sponge.shape,
+    vec3(-1.0, -1.0, -1.0), vec3(1.0, 1.0, 1.0), 60.0);
+  assert "sponge closed" geometry_closed(mesh);
+  geometry "menger" mesh;
+  output geometry_volume(mesh);
+}
+"""
+
+# Every operator in one tree, plus a 200-leaf union (BVH path)
+# subtracted from a smooth blend, extracted and sampled.
+COMPLEX = """
+scene {
+  let balls = collect i in range(200) {
+    let x = -0.9 + 1.8 * mod(f32(i), 10.0) / 9.0;
+    let y = -0.9 + 1.8 * mod(f32(i / 10), 10.0) / 9.0;
+    let z = -0.45 + 0.9 * f32(i / 100);
+    mat4_translation(vec3(x, y, z)) * field_sphere(0.16)
+  };
+  let core = field_smooth_union(
+    mat4_scale(vec3(0.8, 0.6, 1.0)) * field_sphere(1.0),
+    mat4_translation(vec3(0.7, 0.3, 0.0)) * field_torus(0.5, 0.2),
+    0.35);
+  let drilled = field_smooth_subtract(
+    field_offset(field_box(vec3(2.2, 2.2, 2.2)), 0.08),
+    field_cylinder(0.3, 3.0), 0.05);
+  let lattice = field_intersect(
+    field_repeat(field_capsule(vec3(-0.2, 0.0, 0.0),
+                               vec3(0.2, 0.0, 0.0), 0.05),
+                 vec3(0.4)),
+    field_box(vec3(1.6, 1.6, 1.6)));
+  let shape = field_subtract(
+    field_union(core, field_union(drilled, lattice)), balls);
+  let mesh = field_to_geometry(shape,
+    vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 48.0);
+  geometry "complex" mesh;
+  output geometry_volume(mesh);
+  for i in range(500) {
+    let x = -1.2 + 2.4 * mod(f32(i), 10.0) / 9.0;
+    let y = -1.2 + 2.4 * mod(f32(i / 10), 10.0) / 9.0;
+    let z = -1.2 + 2.4 * f32(i / 100) / 4.0;
+    output field_eval(shape, vec3(x, y, z));
+  }
+}
+"""
+
+
+def run_both(name, src):
+    exe = os.path.join(ROOT, "build", f"test_field_accel_{name}")
+    dcc_cli.build(src, exe, os.path.join(ROOT, "build"),
+                  use_cache=False,
+                  base_dir=os.path.join(ROOT, "examples"),
+                  filename=f"<{name}>")
+    results = {}
+    for accel in (True, False):
+        env = dict(os.environ)
+        if accel:
+            env.pop("DCC_FIELD_NO_ACCEL", None)
+        else:
+            env["DCC_FIELD_NO_ACCEL"] = "1"
+        t0 = time.perf_counter()
+        r = subprocess.run([exe], capture_output=True, env=env)
+        results[accel] = (r, time.perf_counter() - t0)
+    (r_accel, t_accel), (r_exact, t_exact) = \
+        results[True], results[False]
+    assert r_accel.returncode == r_exact.returncode == 0, \
+        (r_accel.returncode, r_exact.returncode,
+         r_accel.stderr[:200], r_exact.stderr[:200])
+    assert r_accel.stdout == r_exact.stdout, \
+        f"{name}: accelerated stdout differs from exact walk"
+    assert r_accel.stderr == r_exact.stderr, \
+        f"{name}: accelerated stderr differs from exact walk"
+    print(f"field_accel {name}: stdout identical "
+          f"({len(r_accel.stdout)} bytes), "
+          f"exact {t_exact:.2f}s -> accel {t_accel:.2f}s")
+    return t_accel, t_exact
+
+
+def main():
+    t_accel, t_exact = run_both("menger3", MENGER)
+    assert t_accel * 3 < t_exact, \
+        f"menger3 acceleration too small: {t_exact:.2f}s -> " \
+        f"{t_accel:.2f}s"
+    run_both("complex", COMPLEX)
+    print("field_accel ok")
+
+
+if __name__ == "__main__":
+    main()

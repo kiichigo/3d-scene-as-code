@@ -338,6 +338,29 @@ void rt_arena_pop(void) {
     arena_live = m->live;
 }
 
+/* Frame-lifetime malloc registry (v0.73): evaluation caches
+ * attached to arena values (the field union BVH) must outlive
+ * fold-step arena pops -- a captured field can be evaluated
+ * inside a numeric fold body, and a cache allocated in the arena
+ * there would dangle after the pop -- but must not leak across
+ * frames. Registered blocks are freed at the frame boundary,
+ * when every arena value they hang off is dead. */
+typedef struct FrameMalloc {
+    struct FrameMalloc *next;
+    void *ptr;
+} FrameMalloc;
+
+static FrameMalloc *frame_mallocs = NULL;
+
+static void *frame_malloc(size_t size) {
+    void *ptr = xmalloc(size);
+    FrameMalloc *node = xmalloc(sizeof(FrameMalloc));
+    node->ptr = ptr;
+    node->next = frame_mallocs;
+    frame_mallocs = node;
+    return ptr;
+}
+
 /* Frame boundary: every arena value of the finished frame is
  * dead (output already printed). Blocks stay for reuse. */
 static void arena_frame_reset(void) {
@@ -345,6 +368,12 @@ static void arena_frame_reset(void) {
     if (arena_current) arena_current->used = 0;
     arena_live = 0;
     arena_mark_count = 0;
+    while (frame_mallocs) {
+        FrameMalloc *next = frame_mallocs->next;
+        free(frame_mallocs->ptr);
+        free(frame_mallocs);
+        frame_mallocs = next;
+    }
 }
 
 void *rt_scratch_alloc(long long size) {
@@ -4063,6 +4092,27 @@ typedef struct RtField {
     float p[8];            /* per-kind parameters (see constructors) */
     float inv[16];         /* FIELD_TRANSFORM: inverse matrix */
     struct RtField *a, *b; /* children; b only for binary ops */
+    /* Acceleration metadata (v0.73), computed bottom-up by
+     * field_finish at construction: an axis-aligned box that
+     * contains the solid {f < 0} (empty box mn > mx for the empty
+     * field, infinite box when no finite bound is known), and a
+     * lower-bound factor with the invariant
+     *     p outside the box  =>  f(p) >= lb_factor * dist(p, box)
+     * (lb_factor in [0, 1]; 0 when only f(p) >= 0 is known).
+     * Evaluation propagates a clamp window [lo, hi] and prunes a
+     * subtree when its lower bound reaches hi, which is exact:
+     * the returned value is always clamp(f(p), lo, hi), bit for
+     * bit the unpruned value whenever it lands inside the window.
+     * See field_eval_clip. */
+    float bmn[3], bmx[3];
+    float lb_factor;
+    void *accel;      /* FieldAccel* for large unions, or NULL */
+    int accel_state;  /* 0 = unbuilt, 1 = built, 2 = unavailable */
+    int accel_evals;  /* evaluations seen before building */
+    int node_count;       /* subtree size, for the exact-walk
+                           * heuristic in field_eval */
+    int union_leaves;     /* flattened leaf count if UNION */
+    int max_union_leaves; /* largest union in the subtree */
 } RtField;
 
 static RtField *field_node(int kind, RtField *a, RtField *b) {
@@ -4070,17 +4120,39 @@ static RtField *field_node(int kind, RtField *a, RtField *b) {
     f->kind = kind;
     f->a = a;
     f->b = b;
+    f->node_count = 1 + (a ? a->node_count : 0)
+        + (b ? b->node_count : 0);
+    if (kind == FIELD_UNION)
+        f->union_leaves =
+            (a->kind == FIELD_UNION ? a->union_leaves : 1)
+            + (b->kind == FIELD_UNION ? b->union_leaves : 1);
+    f->max_union_leaves = f->union_leaves;
+    if (a && a->max_union_leaves > f->max_union_leaves)
+        f->max_union_leaves = a->max_union_leaves;
+    if (b && b->max_union_leaves > f->max_union_leaves)
+        f->max_union_leaves = b->max_union_leaves;
     return f;
 }
 
 static float field_smin(float a, float b, float k) {
     if (k <= 0.0f) return a < b ? a : b;
     float h = 0.5f + 0.5f * (b - a) / k;
-    h = h < 0.0f ? 0.0f : (h > 1.0f ? 1.0f : h);
+    /* Dominance is exact (v0.73): once |a - b| >= k the blend is
+     * the smaller input itself. The previous form evaluated
+     * b + (a - b) * 1 there, which rounds away from a by an ulp
+     * when b >> a -- and made the value depend on the losing
+     * input's magnitude, which accelerated evaluation (it caps
+     * the losing subtree) cannot reproduce. Returning the
+     * smaller input directly is both the mathematical smin and
+     * what makes pruning bit-exact. It also makes smooth union
+     * with the empty field (+inf) the identity instead of NaN. */
+    if (h <= 0.0f) return b;
+    if (h >= 1.0f) return a;
     return b + (a - b) * h - k * h * (1.0f - h);
 }
 
-static float field_eval(const RtField *f, float x, float y, float z) {
+static float field_eval_exact(const RtField *f, float x, float y,
+                              float z) {
     switch (f->kind) {
     case FIELD_EMPTY:
         return INFINITY;
@@ -4124,28 +4196,28 @@ static float field_eval(const RtField *f, float x, float y, float z) {
     case FIELD_PLANE:
         return f->p[0] * x + f->p[1] * y + f->p[2] * z - f->p[3];
     case FIELD_UNION: {
-        float da = field_eval(f->a, x, y, z);
-        float db = field_eval(f->b, x, y, z);
+        float da = field_eval_exact(f->a, x, y, z);
+        float db = field_eval_exact(f->b, x, y, z);
         return da < db ? da : db;
     }
     case FIELD_INTERSECT: {
-        float da = field_eval(f->a, x, y, z);
-        float db = field_eval(f->b, x, y, z);
+        float da = field_eval_exact(f->a, x, y, z);
+        float db = field_eval_exact(f->b, x, y, z);
         return da > db ? da : db;
     }
     case FIELD_SUBTRACT: {
-        float da = field_eval(f->a, x, y, z);
-        float db = -field_eval(f->b, x, y, z);
+        float da = field_eval_exact(f->a, x, y, z);
+        float db = -field_eval_exact(f->b, x, y, z);
         return da > db ? da : db;
     }
     case FIELD_SMOOTH_UNION:
-        return field_smin(field_eval(f->a, x, y, z),
-                          field_eval(f->b, x, y, z), f->p[0]);
+        return field_smin(field_eval_exact(f->a, x, y, z),
+                          field_eval_exact(f->b, x, y, z), f->p[0]);
     case FIELD_SMOOTH_SUBTRACT:
-        return -field_smin(-field_eval(f->a, x, y, z),
-                           field_eval(f->b, x, y, z), f->p[0]);
+        return -field_smin(-field_eval_exact(f->a, x, y, z),
+                           field_eval_exact(f->b, x, y, z), f->p[0]);
     case FIELD_OFFSET:
-        return field_eval(f->a, x, y, z) - f->p[0];
+        return field_eval_exact(f->a, x, y, z) - f->p[0];
     case FIELD_REPEAT: {
         float q[3] = {x, y, z};
         for (int axis = 0; axis < 3; axis++) {
@@ -4156,29 +4228,381 @@ static float field_eval(const RtField *f, float x, float y, float z) {
                 q[axis] = m - 0.5f * c;
             }
         }
-        return field_eval(f->a, q[0], q[1], q[2]);
+        return field_eval_exact(f->a, q[0], q[1], q[2]);
     }
     case FIELD_TRANSFORM: {
         const float *m = f->inv;
         float qx = m[0] * x + m[4] * y + m[8] * z + m[12];
         float qy = m[1] * x + m[5] * y + m[9] * z + m[13];
         float qz = m[2] * x + m[6] * y + m[10] * z + m[14];
-        return field_eval(f->a, qx, qy, qz) * f->p[0];
+        return field_eval_exact(f->a, qx, qy, qz) * f->p[0];
     }
     }
     return INFINITY;
 }
 
-RtField *rt_field_empty(void) { return field_node(FIELD_EMPTY, NULL, NULL); }
+
+/* ---- field acceleration metadata (v0.73) ----
+ *
+ * field_finish computes each node's solid box and lower-bound
+ * factor from its children (see the RtField comment for the
+ * invariant). The per-kind factors:
+ *   primitives      1 (exact SDFs; degenerate parameters such as
+ *                   a negative radius get an infinite box, i.e.
+ *                   no pruning, rather than a wrong bound)
+ *   union           min of children (each child value is at
+ *                   least its factor times the distance to its
+ *                   own box, which is at least the distance to
+ *                   the union box)
+ *   intersect       min / sqrt(2) with the intersection box:
+ *                   the excess over the intersection box splits
+ *                   between the two children by axis, so one
+ *                   child accounts for at least half the squared
+ *                   excess. Disjoint boxes fall back to the
+ *                   union box with factor min (max of the two
+ *                   values dominates either child's bound).
+ *   subtract        the left child's (max(a, -b) >= a)
+ *   smooth union    min of children, box expanded by
+ *                   k / (4 * min factor): smin >= min - k/4, and
+ *                   the expansion absorbs the k/4 bulge.
+ *   smooth subtract the left child's (smax(a, -b) >= a)
+ *   offset r > 0    the child's, box expanded by r / factor
+ *   repeat / plane  infinite box (the solid is unbounded)
+ *   transform       child factor * scale / ||M||_F: the distance
+ *                   scale already stored in p[0] is the smallest
+ *                   column length, and the Frobenius norm bounds
+ *                   the largest singular value, so distances in
+ *                   the child domain shrink by at most that ratio.
+ * Boxes are padded by a relative epsilon and factors shrunk by
+ * (1 - 1e-6) so float rounding in the box arithmetic cannot make
+ * a bound exceed the true value and prune a subtree whose exact
+ * value would have landed inside the clamp window.
+ */
+
+static int field_bbox_empty(const RtField *f) {
+    return f->bmn[0] > f->bmx[0] || f->bmn[1] > f->bmx[1]
+        || f->bmn[2] > f->bmx[2];
+}
+
+static int field_bbox_finite(const RtField *f) {
+    for (int axis = 0; axis < 3; axis++)
+        if (!isfinite(f->bmn[axis]) || !isfinite(f->bmx[axis]))
+            return 0;
+    return 1;
+}
+
+static int field_bbox_nan(const RtField *f) {
+    for (int axis = 0; axis < 3; axis++)
+        if (isnan(f->bmn[axis]) || isnan(f->bmx[axis])) return 1;
+    return isnan(f->lb_factor);
+}
+
+static void field_bbox_infinite(RtField *f) {
+    for (int axis = 0; axis < 3; axis++) {
+        f->bmn[axis] = -INFINITY;
+        f->bmx[axis] = INFINITY;
+    }
+    f->lb_factor = 0.0f;
+}
+
+static void field_bbox_set_empty(RtField *f) {
+    for (int axis = 0; axis < 3; axis++) {
+        f->bmn[axis] = INFINITY;
+        f->bmx[axis] = -INFINITY;
+    }
+    f->lb_factor = 1.0f;
+}
+
+static void field_bbox_set(RtField *f, const float *mn,
+                           const float *mx, float factor) {
+    float extent = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        float a = fabsf(mn[axis]), b = fabsf(mx[axis]);
+        if (a > extent) extent = a;
+        if (b > extent) extent = b;
+    }
+    float pad = extent * 1e-6f + 1e-7f;
+    for (int axis = 0; axis < 3; axis++) {
+        f->bmn[axis] = mn[axis] - pad;
+        f->bmx[axis] = mx[axis] + pad;
+    }
+    if (factor > 1.0f) factor = 1.0f;
+    if (factor < 0.0f) factor = 0.0f;
+    f->lb_factor = factor * 0.999999f;
+}
+
+static void field_bbox_copy(RtField *f, const RtField *src) {
+    for (int axis = 0; axis < 3; axis++) {
+        f->bmn[axis] = src->bmn[axis];
+        f->bmx[axis] = src->bmx[axis];
+    }
+    f->lb_factor = src->lb_factor;
+}
+
+/* m is the forward matrix for FIELD_TRANSFORM, else NULL. */
+static void field_finish(RtField *f, const float *m) {
+    const RtField *a = f->a, *b = f->b;
+    float mn[3], mx[3];
+    switch (f->kind) {
+    case FIELD_EMPTY:
+        field_bbox_set_empty(f);
+        return;
+    case FIELD_SPHERE: {
+        float r = f->p[0];
+        if (!(r >= 0.0f) || !isfinite(r)) break;
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = -r;
+            mx[axis] = r;
+        }
+        field_bbox_set(f, mn, mx, 1.0f);
+        return;
+    }
+    case FIELD_BOX:
+        for (int axis = 0; axis < 3; axis++) {
+            if (!(f->p[axis] >= 0.0f) || !isfinite(f->p[axis]))
+                goto infinite;
+            mn[axis] = -f->p[axis];
+            mx[axis] = f->p[axis];
+        }
+        field_bbox_set(f, mn, mx, 1.0f);
+        return;
+    case FIELD_TORUS: {
+        float big = f->p[0], tube = f->p[1];
+        if (!(big >= 0.0f) || !(tube >= 0.0f)
+            || !isfinite(big + tube))
+            break;
+        mn[0] = mn[2] = -(big + tube);
+        mx[0] = mx[2] = big + tube;
+        mn[1] = -tube;
+        mx[1] = tube;
+        field_bbox_set(f, mn, mx, 1.0f);
+        return;
+    }
+    case FIELD_CAPSULE: {
+        float r = f->p[6];
+        if (!(r >= 0.0f) || !isfinite(r)) break;
+        for (int axis = 0; axis < 3; axis++) {
+            float u = f->p[axis], v = f->p[axis + 3];
+            if (!isfinite(u) || !isfinite(v)) goto infinite;
+            mn[axis] = (u < v ? u : v) - r;
+            mx[axis] = (u > v ? u : v) + r;
+        }
+        field_bbox_set(f, mn, mx, 1.0f);
+        return;
+    }
+    case FIELD_CYLINDER: {
+        float r = f->p[0], hh = f->p[1];
+        if (!(r >= 0.0f) || !(hh >= 0.0f)
+            || !isfinite(r) || !isfinite(hh))
+            break;
+        mn[0] = mn[2] = -r;
+        mx[0] = mx[2] = r;
+        mn[1] = -hh;
+        mx[1] = hh;
+        field_bbox_set(f, mn, mx, 1.0f);
+        return;
+    }
+    case FIELD_PLANE:
+        break;
+    case FIELD_UNION:
+        if (field_bbox_nan(a) || field_bbox_nan(b)) break;
+        if (field_bbox_empty(a)) { field_bbox_copy(f, b); return; }
+        if (field_bbox_empty(b)) { field_bbox_copy(f, a); return; }
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = a->bmn[axis] < b->bmn[axis]
+                ? a->bmn[axis] : b->bmn[axis];
+            mx[axis] = a->bmx[axis] > b->bmx[axis]
+                ? a->bmx[axis] : b->bmx[axis];
+        }
+        field_bbox_set(f, mn, mx,
+                       a->lb_factor < b->lb_factor
+                           ? a->lb_factor : b->lb_factor);
+        return;
+    case FIELD_INTERSECT:
+        if (field_bbox_nan(a) || field_bbox_nan(b)) break;
+        if (field_bbox_empty(a) || field_bbox_empty(b)) {
+            field_bbox_set_empty(f);
+            return;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = a->bmn[axis] > b->bmn[axis]
+                ? a->bmn[axis] : b->bmn[axis];
+            mx[axis] = a->bmx[axis] < b->bmx[axis]
+                ? a->bmx[axis] : b->bmx[axis];
+        }
+        if (mn[0] <= mx[0] && mn[1] <= mx[1] && mn[2] <= mx[2]) {
+            float c = a->lb_factor < b->lb_factor
+                ? a->lb_factor : b->lb_factor;
+            field_bbox_set(f, mn, mx, c * 0.70710678f);
+        } else {
+            for (int axis = 0; axis < 3; axis++) {
+                mn[axis] = a->bmn[axis] < b->bmn[axis]
+                    ? a->bmn[axis] : b->bmn[axis];
+                mx[axis] = a->bmx[axis] > b->bmx[axis]
+                    ? a->bmx[axis] : b->bmx[axis];
+            }
+            field_bbox_set(f, mn, mx,
+                           a->lb_factor < b->lb_factor
+                               ? a->lb_factor : b->lb_factor);
+        }
+        return;
+    case FIELD_SUBTRACT:
+        if (field_bbox_nan(a)) break;
+        field_bbox_copy(f, a);
+        return;
+    case FIELD_SMOOTH_UNION: {
+        float k = f->p[0];
+        if (field_bbox_nan(a) || field_bbox_nan(b)) break;
+        if (k <= 0.0f) { /* smin is min: union bound */
+            if (field_bbox_empty(a)) { field_bbox_copy(f, b); return; }
+            if (field_bbox_empty(b)) { field_bbox_copy(f, a); return; }
+            for (int axis = 0; axis < 3; axis++) {
+                mn[axis] = a->bmn[axis] < b->bmn[axis]
+                    ? a->bmn[axis] : b->bmn[axis];
+                mx[axis] = a->bmx[axis] > b->bmx[axis]
+                    ? a->bmx[axis] : b->bmx[axis];
+            }
+            field_bbox_set(f, mn, mx,
+                           a->lb_factor < b->lb_factor
+                               ? a->lb_factor : b->lb_factor);
+            return;
+        }
+        /* smin(inf, b) is NaN in the exact evaluator; keep the
+         * bound useless so pruning never hides that. */
+        if (!isfinite(k) || field_bbox_empty(a)
+            || field_bbox_empty(b)
+            || !field_bbox_finite(a) || !field_bbox_finite(b))
+            break;
+        float c = a->lb_factor < b->lb_factor
+            ? a->lb_factor : b->lb_factor;
+        if (!(c > 0.0f)) break;
+        float expand = k / (4.0f * c);
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = (a->bmn[axis] < b->bmn[axis]
+                ? a->bmn[axis] : b->bmn[axis]) - expand;
+            mx[axis] = (a->bmx[axis] > b->bmx[axis]
+                ? a->bmx[axis] : b->bmx[axis]) + expand;
+        }
+        field_bbox_set(f, mn, mx, c);
+        return;
+    }
+    case FIELD_SMOOTH_SUBTRACT: {
+        float k = f->p[0];
+        if (field_bbox_nan(a)) break;
+        if (k > 0.0f && (field_bbox_empty(a)
+                         || field_bbox_empty(b)
+                         || !isfinite(k)))
+            break; /* exact evaluator yields NaN there */
+        field_bbox_copy(f, a);
+        return;
+    }
+    case FIELD_OFFSET: {
+        float r = f->p[0];
+        if (field_bbox_nan(a) || !isfinite(r)) break;
+        if (field_bbox_empty(a)) { field_bbox_set_empty(f); return; }
+        if (r > 0.0f) {
+            if (!field_bbox_finite(a) || !(a->lb_factor > 0.0f))
+                break;
+            float expand = r / a->lb_factor;
+            for (int axis = 0; axis < 3; axis++) {
+                mn[axis] = a->bmn[axis] - expand;
+                mx[axis] = a->bmx[axis] + expand;
+            }
+            field_bbox_set(f, mn, mx, a->lb_factor);
+            return;
+        }
+        field_bbox_copy(f, a);
+        return;
+    }
+    case FIELD_REPEAT:
+        if (field_bbox_nan(a)) break;
+        if (field_bbox_empty(a)) { field_bbox_set_empty(f); return; }
+        for (int axis = 0; axis < 3; axis++)
+            if (!(f->p[axis] <= 0.0f)) goto infinite;
+        field_bbox_copy(f, a);
+        return;
+    case FIELD_TRANSFORM: {
+        float scale = f->p[0];
+        if (field_bbox_nan(a)) break;
+        if (field_bbox_empty(a)) {
+            if (scale > 0.0f && isfinite(scale))
+                field_bbox_set_empty(f);
+            else
+                field_bbox_infinite(f);
+            return;
+        }
+        if (!m || !field_bbox_finite(a)
+            || !(scale > 0.0f) || !isfinite(scale))
+            break;
+        double frob2 = 0.0;
+        for (int col = 0; col < 3; col++)
+            for (int row = 0; row < 3; row++) {
+                double v = m[col * 4 + row];
+                frob2 += v * v;
+            }
+        double frob = sqrt(frob2);
+        if (!(frob > 0.0) || !isfinite(frob)) break;
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = INFINITY;
+            mx[axis] = -INFINITY;
+        }
+        for (int corner = 0; corner < 8; corner++) {
+            float q[3];
+            for (int axis = 0; axis < 3; axis++)
+                q[axis] = (corner & (1 << axis))
+                    ? a->bmx[axis] : a->bmn[axis];
+            for (int row = 0; row < 3; row++) {
+                float v = m[row] * q[0] + m[4 + row] * q[1]
+                    + m[8 + row] * q[2] + m[12 + row];
+                if (!isfinite(v)) goto infinite;
+                if (v < mn[row]) mn[row] = v;
+                if (v > mx[row]) mx[row] = v;
+            }
+        }
+        field_bbox_set(f, mn, mx,
+                       (float)(a->lb_factor * scale / frob));
+        return;
+    }
+    }
+infinite:
+    field_bbox_infinite(f);
+}
+
+/* Lower bound on f(p): -inf inside the solid box (no
+ * information), lb_factor * dist(p, box) outside it, +inf for
+ * the empty field. */
+static float field_lower_bound(const RtField *f,
+                               float x, float y, float z) {
+    if (field_bbox_empty(f)) return INFINITY;
+    float p[3] = {x, y, z};
+    float d2 = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        float d = 0.0f;
+        if (p[axis] < f->bmn[axis]) d = f->bmn[axis] - p[axis];
+        else if (p[axis] > f->bmx[axis]) d = p[axis] - f->bmx[axis];
+        d2 += d * d;
+    }
+    if (d2 == 0.0f) return -INFINITY;
+    return f->lb_factor * sqrtf(d2);
+}
+
+RtField *rt_field_empty(void) {
+    RtField *f = field_node(FIELD_EMPTY, NULL, NULL);
+    field_finish(f, NULL);
+    return f;
+}
 
 /* collect merge and the + operator: union (min of distances). */
 RtField *rt_field_merge(RtField *a, RtField *b) {
-    return field_node(FIELD_UNION, a, b);
+    RtField *f = field_node(FIELD_UNION, a, b);
+    field_finish(f, NULL);
+    return f;
 }
 
 RtField *rt_field_sphere(float radius) {
     RtField *f = field_node(FIELD_SPHERE, NULL, NULL);
     f->p[0] = radius;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4188,6 +4612,7 @@ RtField *rt_field_box(float sx, float sy, float sz) {
     f->p[0] = 0.5f * sx;
     f->p[1] = 0.5f * sy;
     f->p[2] = 0.5f * sz;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4196,6 +4621,7 @@ RtField *rt_field_torus(float path_radius, float tube_radius) {
     RtField *f = field_node(FIELD_TORUS, NULL, NULL);
     f->p[0] = path_radius;
     f->p[1] = tube_radius;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4205,6 +4631,7 @@ RtField *rt_field_capsule(float ax, float ay, float az,
     f->p[0] = ax; f->p[1] = ay; f->p[2] = az;
     f->p[3] = bx; f->p[4] = by; f->p[5] = bz;
     f->p[6] = radius;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4213,6 +4640,7 @@ RtField *rt_field_cylinder(float radius, float height) {
     RtField *f = field_node(FIELD_CYLINDER, NULL, NULL);
     f->p[0] = radius;
     f->p[1] = 0.5f * height;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4228,30 +4656,39 @@ RtField *rt_field_plane(float nx, float ny, float nz, float offset) {
         f->p[1] = 1.0f;
     }
     f->p[3] = offset;
+    field_finish(f, NULL);
     return f;
 }
 
 RtField *rt_field_union(RtField *a, RtField *b) {
-    return field_node(FIELD_UNION, a, b);
+    RtField *f = field_node(FIELD_UNION, a, b);
+    field_finish(f, NULL);
+    return f;
 }
 
 RtField *rt_field_intersect(RtField *a, RtField *b) {
-    return field_node(FIELD_INTERSECT, a, b);
+    RtField *f = field_node(FIELD_INTERSECT, a, b);
+    field_finish(f, NULL);
+    return f;
 }
 
 RtField *rt_field_subtract(RtField *a, RtField *b) {
-    return field_node(FIELD_SUBTRACT, a, b);
+    RtField *f = field_node(FIELD_SUBTRACT, a, b);
+    field_finish(f, NULL);
+    return f;
 }
 
 RtField *rt_field_smooth_union(RtField *a, RtField *b, float k) {
     RtField *f = field_node(FIELD_SMOOTH_UNION, a, b);
     f->p[0] = k;
+    field_finish(f, NULL);
     return f;
 }
 
 RtField *rt_field_smooth_subtract(RtField *a, RtField *b, float k) {
     RtField *f = field_node(FIELD_SMOOTH_SUBTRACT, a, b);
     f->p[0] = k;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4260,6 +4697,7 @@ RtField *rt_field_smooth_subtract(RtField *a, RtField *b, float k) {
 RtField *rt_field_offset(RtField *a, float r) {
     RtField *f = field_node(FIELD_OFFSET, a, NULL);
     f->p[0] = r;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4268,6 +4706,7 @@ RtField *rt_field_offset(RtField *a, float r) {
 RtField *rt_field_repeat(RtField *a, float px, float py, float pz) {
     RtField *f = field_node(FIELD_REPEAT, a, NULL);
     f->p[0] = px; f->p[1] = py; f->p[2] = pz;
+    field_finish(f, NULL);
     return f;
 }
 
@@ -4312,6 +4751,9 @@ RtField *rt_field_transform(const float *m, RtField *a) {
     if (det == 0.0) {
         f->inv[0] = f->inv[5] = f->inv[10] = f->inv[15] = 1.0f;
         f->p[0] = 1.0f;
+        /* evaluation falls back to the identity mapping, which
+         * the forward matrix does not describe: no bound */
+        field_finish(f, NULL);
         return f;
     }
     for (int row = 0; row < 4; row++)
@@ -4328,7 +4770,444 @@ RtField *rt_field_transform(const float *m, RtField *a) {
         if (len < scale) scale = len;
     }
     f->p[0] = scale;
+    field_finish(f, m);
     return f;
+}
+
+/* ---- accelerated evaluation: clamp-window propagation (v0.73) ----
+ *
+ * field_eval_clip(f, p, lo, hi) returns clamp(f(p), lo, hi) --
+ * exactly the unpruned value whenever it lands inside the
+ * window, the window edge when it provably lands outside. Each
+ * operator propagates a window to its children that is wide
+ * enough to reconstruct the clamped result:
+ *   union      min(clamp(a), clamp(b)) with b's hi tightened to
+ *              a's result once known (the running minimum)
+ *   intersect  max(clamp(a), clamp(b)), lo tightened likewise
+ *   subtract   max(clamp(a), -clamp(b, -hi, -a))
+ *   smooth     children get hi + k (union) / lo - k (subtract):
+ *              smin can undershoot min by k/4 and only reaches
+ *              the smaller input once the other exceeds it by k,
+ *              so a child capped at hi + k cannot change the
+ *              clamped result (likewise smax at lo - k)
+ *   offset / transform / repeat: window shifted / scaled / kept
+ * A subtree is pruned when its lower bound (solid box + factor,
+ * see field_finish) reaches hi: its value is then >= hi and the
+ * clamped result is hi regardless of the exact value. This is
+ * what makes subtract-of-union cheap: at a point inside the
+ * remaining solid with value a < 0, the tunnel union is evaluated
+ * with hi = -a, and every tunnel whose box is farther than that
+ * is skipped without evaluating its transform and box.
+ *
+ * Large unions additionally get a BVH over their flattened
+ * leaves (collect builds left-deep union chains; the Menger
+ * sponge's third generation is a 1200-leaf union). The BVH is
+ * built lazily on the fourth evaluation of the union node --
+ * a field evaluated once should not pay for sorting -- cached
+ * on the node, and freed at the frame boundary (frame_malloc).
+ * Traversal prunes by the same lower bound and tightens hi with
+ * each leaf result, so the returned clamp is identical to the
+ * binary-tree walk; only the visit order differs.
+ */
+
+/* Clamp-window result: v is clamp(f(p), lo, hi); capped is -1
+ * when f(p) <= lo, +1 when f(p) >= hi, 0 when v is the exact
+ * value inside the window. Parents decide dominance cases from
+ * the flag, never from sentinel arithmetic. */
+typedef struct {
+    float v;
+    int capped;
+} FieldClip;
+
+static FieldClip field_eval_clip(const RtField *f, float x, float y,
+                                 float z, float lo, float hi);
+
+typedef struct {
+    float mn[3], mx[3];
+    float c;          /* min lower-bound factor of the subtree */
+    int left, right;  /* child node indices, -1 for a leaf range */
+    int start, count; /* leaf range when left < 0 */
+} FieldBvhNode;
+
+typedef struct {
+    FieldBvhNode *nodes;
+    int node_count;
+    RtField **leaves;
+    int leaf_count;
+} FieldAccel;
+
+#define FIELD_BVH_MIN_LEAVES 24
+#define FIELD_BVH_LEAF_SIZE 8
+#define FIELD_BVH_BUILD_AFTER 4
+
+static int field_bvh_axis;
+
+static int field_bvh_cmp(const void *pa, const void *pb) {
+    const RtField *a = *(RtField *const *)pa;
+    const RtField *b = *(RtField *const *)pb;
+    float ca = 0.5f * (a->bmn[field_bvh_axis]
+                       + a->bmx[field_bvh_axis]);
+    float cb = 0.5f * (b->bmn[field_bvh_axis]
+                       + b->bmx[field_bvh_axis]);
+    if (ca != cb) return ca < cb ? -1 : 1;
+    for (int axis = 0; axis < 3; axis++) {
+        if (a->bmn[axis] != b->bmn[axis])
+            return a->bmn[axis] < b->bmn[axis] ? -1 : 1;
+        if (a->bmx[axis] != b->bmx[axis])
+            return a->bmx[axis] < b->bmx[axis] ? -1 : 1;
+    }
+    return 0;
+}
+
+static int field_bvh_build(FieldAccel *acc, int start, int end) {
+    int idx = acc->node_count++;
+    float mn[3], mx[3], cmn[3], cmx[3];
+    float c = INFINITY;
+    for (int axis = 0; axis < 3; axis++) {
+        mn[axis] = cmn[axis] = INFINITY;
+        mx[axis] = cmx[axis] = -INFINITY;
+    }
+    for (int i = start; i < end; i++) {
+        const RtField *leaf = acc->leaves[i];
+        if (leaf->lb_factor < c) c = leaf->lb_factor;
+        for (int axis = 0; axis < 3; axis++) {
+            if (leaf->bmn[axis] < mn[axis]) mn[axis] = leaf->bmn[axis];
+            if (leaf->bmx[axis] > mx[axis]) mx[axis] = leaf->bmx[axis];
+            float centroid = 0.5f * (leaf->bmn[axis]
+                                     + leaf->bmx[axis]);
+            if (centroid < cmn[axis]) cmn[axis] = centroid;
+            if (centroid > cmx[axis]) cmx[axis] = centroid;
+        }
+    }
+    int axis = 0;
+    for (int i = 1; i < 3; i++)
+        if (cmx[i] - cmn[i] > cmx[axis] - cmn[axis]) axis = i;
+    if (end - start <= FIELD_BVH_LEAF_SIZE
+        || !(cmx[axis] > cmn[axis])) {
+        FieldBvhNode *node = &acc->nodes[idx];
+        for (int i = 0; i < 3; i++) {
+            node->mn[i] = mn[i];
+            node->mx[i] = mx[i];
+        }
+        node->c = c;
+        node->left = node->right = -1;
+        node->start = start;
+        node->count = end - start;
+        return idx;
+    }
+    field_bvh_axis = axis;
+    qsort(acc->leaves + start, (size_t)(end - start),
+          sizeof(RtField *), field_bvh_cmp);
+    int mid = start + (end - start) / 2;
+    int left = field_bvh_build(acc, start, mid);
+    int right = field_bvh_build(acc, mid, end);
+    FieldBvhNode *node = &acc->nodes[idx];
+    for (int i = 0; i < 3; i++) {
+        node->mn[i] = mn[i];
+        node->mx[i] = mx[i];
+    }
+    node->c = c;
+    node->left = left;
+    node->right = right;
+    node->start = start;
+    node->count = 0;
+    return idx;
+}
+
+/* Flatten a union subtree into leaves and build its BVH.
+ * Returns 1 on success. Empty leaves (value +inf, the union
+ * identity) are dropped; a leaf without a finite solid box
+ * makes the whole union ineligible. Descendant union nodes are
+ * marked unavailable so a chain does not build a BVH per link. */
+static int field_accel_build(RtField *root) {
+    int cap = 64, count = 0, stack_cap = 64, stack_count = 0;
+    RtField **leaves = malloc(sizeof(RtField *) * (size_t)cap);
+    RtField **stack = malloc(sizeof(RtField *) * (size_t)stack_cap);
+    stack[stack_count++] = root;
+    int ok = 1;
+    while (stack_count > 0) {
+        RtField *f = stack[--stack_count];
+        if (f->kind == FIELD_UNION) {
+            if (f != root) f->accel_state = 2;
+            if (stack_count + 2 > stack_cap) {
+                stack_cap *= 2;
+                stack = realloc(stack,
+                                sizeof(RtField *) * (size_t)stack_cap);
+            }
+            stack[stack_count++] = f->a;
+            stack[stack_count++] = f->b;
+            continue;
+        }
+        if (field_bbox_empty(f)) continue;
+        if (!field_bbox_finite(f)) { ok = 0; break; }
+        if (count == cap) {
+            cap *= 2;
+            leaves = realloc(leaves,
+                             sizeof(RtField *) * (size_t)cap);
+        }
+        leaves[count++] = f;
+    }
+    free(stack);
+    if (!ok || count < FIELD_BVH_MIN_LEAVES) {
+        free(leaves);
+        root->accel_state = 2;
+        return 0;
+    }
+    FieldAccel *acc = frame_malloc(sizeof(FieldAccel));
+    acc->leaves = frame_malloc(sizeof(RtField *) * (size_t)count);
+    memcpy(acc->leaves, leaves, sizeof(RtField *) * (size_t)count);
+    free(leaves);
+    acc->leaf_count = count;
+    acc->nodes = frame_malloc(sizeof(FieldBvhNode)
+                              * (size_t)(2 * count));
+    acc->node_count = 0;
+    field_bvh_build(acc, 0, count);
+    root->accel = acc;
+    root->accel_state = 1;
+    return 1;
+}
+
+static float field_bvh_lower_bound(const FieldBvhNode *node,
+                                   float x, float y, float z) {
+    float p[3] = {x, y, z};
+    float d2 = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        float d = 0.0f;
+        if (p[axis] < node->mn[axis]) d = node->mn[axis] - p[axis];
+        else if (p[axis] > node->mx[axis])
+            d = p[axis] - node->mx[axis];
+        d2 += d * d;
+    }
+    if (d2 == 0.0f) return -INFINITY;
+    return node->c * sqrtf(d2);
+}
+
+static FieldClip field_union_bvh_eval(FieldAccel *acc, float x,
+                                      float y, float z,
+                                      float lo, float hi) {
+    /* Median splits keep the depth logarithmic; 128 slots cover
+     * any leaf count that fits in memory. */
+    int stack[128];
+    int sp = 0;
+    float best = hi;
+    stack[sp++] = 0;
+    while (sp > 0) {
+        const FieldBvhNode *node = &acc->nodes[stack[--sp]];
+        if (field_bvh_lower_bound(node, x, y, z) >= best) continue;
+        if (node->left < 0) {
+            for (int i = node->start;
+                 i < node->start + node->count; i++) {
+                FieldClip r = field_eval_clip(acc->leaves[i],
+                                              x, y, z, lo, best);
+                if (r.capped < 0) return r;
+                if (r.capped == 0 && r.v < best) best = r.v;
+            }
+        } else {
+            /* Visit the nearer child first so best tightens early. */
+            float lb_left = field_bvh_lower_bound(
+                &acc->nodes[node->left], x, y, z);
+            float lb_right = field_bvh_lower_bound(
+                &acc->nodes[node->right], x, y, z);
+            if (lb_left < lb_right) {
+                if (lb_right < best) stack[sp++] = node->right;
+                if (lb_left < best) stack[sp++] = node->left;
+            } else {
+                if (lb_left < best) stack[sp++] = node->left;
+                if (lb_right < best) stack[sp++] = node->right;
+            }
+        }
+    }
+    if (best < hi) return (FieldClip){best, 0};
+    return (FieldClip){hi, 1};
+}
+
+static FieldClip field_clip_exact(float v, float lo, float hi) {
+    if (v <= lo) return (FieldClip){lo, -1};
+    if (v >= hi) return (FieldClip){hi, 1};
+    return (FieldClip){v, 0};
+}
+
+static FieldClip field_eval_clip(const RtField *f, float x, float y,
+                                 float z, float lo, float hi) {
+    if (hi != INFINITY && field_lower_bound(f, x, y, z) >= hi)
+        return (FieldClip){hi, 1};
+    switch (f->kind) {
+    case FIELD_EMPTY:
+    case FIELD_SPHERE:
+    case FIELD_BOX:
+    case FIELD_TORUS:
+    case FIELD_CAPSULE:
+    case FIELD_CYLINDER:
+    case FIELD_PLANE:
+        return field_clip_exact(field_eval_exact(f, x, y, z),
+                                lo, hi);
+    case FIELD_UNION: {
+        RtField *mut = (RtField *)f;
+        if (mut->accel_state == 0
+            && ++mut->accel_evals >= FIELD_BVH_BUILD_AFTER)
+            field_accel_build(mut);
+        if (mut->accel_state == 1)
+            return field_union_bvh_eval((FieldAccel *)mut->accel,
+                                        x, y, z, lo, hi);
+        FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi);
+        if (ra.capped < 0) return ra;
+        FieldClip rb = field_eval_clip(f->b, x, y, z, lo, ra.v);
+        if (rb.capped > 0) return ra;
+        return rb;
+    }
+    case FIELD_INTERSECT: {
+        FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi);
+        if (ra.capped > 0) return ra;
+        FieldClip rb = field_eval_clip(f->b, x, y, z, ra.v, hi);
+        if (rb.capped < 0) return ra;
+        return rb;
+    }
+    case FIELD_SUBTRACT: {
+        FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi);
+        if (ra.capped > 0) return ra;
+        FieldClip rb = field_eval_clip(f->b, x, y, z, -hi, -ra.v);
+        if (rb.capped < 0) return (FieldClip){hi, 1};
+        if (rb.capped > 0) return ra;
+        float nb = -rb.v;
+        if (ra.capped < 0) return (FieldClip){nb, 0};
+        return (FieldClip){ra.v > nb ? ra.v : nb, 0};
+    }
+    case FIELD_SMOOTH_UNION: {
+        float k = f->p[0];
+        if (!(k > 0.0f)) { /* smin is min (or NaN k: exact) */
+            if (isnan(k))
+                return field_clip_exact(
+                    field_eval_exact(f, x, y, z), lo, hi);
+            FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi);
+            if (ra.capped < 0) return ra;
+            FieldClip rb = field_eval_clip(f->b, x, y, z, lo, ra.v);
+            if (rb.capped > 0) return ra;
+            return rb;
+        }
+        FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi + k);
+        if (ra.capped < 0) return (FieldClip){lo, -1};
+        float bhi = hi + k < ra.v + k ? hi + k : ra.v + k;
+        FieldClip rb = field_eval_clip(f->b, x, y, z, lo, bhi);
+        if (rb.capped < 0) return (FieldClip){lo, -1};
+        /* Dominance shortcuts: when one input exceeds the other
+         * by k, smin is the smaller input exactly (field_smin
+         * returns it directly), so a capped losing subtree --
+         * whose exact value is unknown -- cannot perturb the
+         * result. The capped flags, not the sentinel values,
+         * decide these cases; sentinel arithmetic would round
+         * differently from the exact evaluator by an ulp. */
+        if (rb.capped > 0 && bhi <= ra.v + k && ra.capped == 0)
+            return field_clip_exact(ra.v, lo, hi);
+        if (ra.capped > 0) /* a >= hi + k */
+            return rb.capped > 0 || rb.v > hi
+                ? (FieldClip){hi, 1} : rb;
+        if (rb.capped > 0) /* b >= hi + k, a exact */
+            return ra.v > hi ? (FieldClip){hi, 1}
+                             : (FieldClip){ra.v, 0};
+        if (rb.v >= ra.v + k) return field_clip_exact(ra.v, lo, hi);
+        if (ra.v >= rb.v + k) return field_clip_exact(rb.v, lo, hi);
+        return field_clip_exact(field_smin(ra.v, rb.v, k), lo, hi);
+    }
+    case FIELD_SMOOTH_SUBTRACT: {
+        float k = f->p[0];
+        if (!(k > 0.0f)) {
+            if (isnan(k))
+                return field_clip_exact(
+                    field_eval_exact(f, x, y, z), lo, hi);
+            FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi);
+            if (ra.capped > 0) return ra;
+            FieldClip rb = field_eval_clip(f->b, x, y, z,
+                                           -hi, -ra.v);
+            if (rb.capped < 0) return (FieldClip){hi, 1};
+            if (rb.capped > 0) return ra;
+            float nb = -rb.v;
+            if (ra.capped < 0) return (FieldClip){nb, 0};
+            return (FieldClip){ra.v > nb ? ra.v : nb, 0};
+        }
+        FieldClip ra = field_eval_clip(f->a, x, y, z, lo - k, hi);
+        if (ra.capped > 0) return (FieldClip){hi, 1};
+        FieldClip rb = field_eval_clip(f->b, x, y, z,
+                                       -hi, -ra.v + k);
+        if (rb.capped < 0) return (FieldClip){hi, 1};
+        if (rb.capped > 0) /* b >= -a + k: result is a */
+            return field_clip_exact(ra.v, lo, hi);
+        if (-rb.v >= ra.v + k && ra.capped == 0)
+            return field_clip_exact(-rb.v, lo, hi);
+        if (ra.capped < 0) /* a <= lo - k, b exact */
+            return rb.v >= -lo ? (FieldClip){lo, -1}
+                               : (FieldClip){-rb.v, 0};
+        return field_clip_exact(-field_smin(-ra.v, rb.v, k),
+                                lo, hi);
+    }
+    case FIELD_OFFSET: {
+        float r = f->p[0];
+        if (!isfinite(r))
+            return field_clip_exact(field_eval_exact(f, x, y, z),
+                                    lo, hi);
+        FieldClip rc = field_eval_clip(f->a, x, y, z,
+                                       lo + r, hi + r);
+        if (rc.capped != 0)
+            return (FieldClip){rc.capped < 0 ? lo : hi, rc.capped};
+        return field_clip_exact(rc.v - r, lo, hi);
+    }
+    case FIELD_REPEAT: {
+        float q[3] = {x, y, z};
+        for (int axis = 0; axis < 3; axis++) {
+            float c = f->p[axis];
+            if (isnan(c))
+                return field_clip_exact(
+                    field_eval_exact(f, x, y, z), lo, hi);
+            if (c > 0.0f) {
+                float m = fmodf(q[axis] + 0.5f * c, c);
+                if (m < 0.0f) m += c;
+                q[axis] = m - 0.5f * c;
+            }
+        }
+        return field_eval_clip(f->a, q[0], q[1], q[2], lo, hi);
+    }
+    case FIELD_TRANSFORM: {
+        float scale = f->p[0];
+        if (!(scale > 0.0f) || !isfinite(scale))
+            return field_clip_exact(field_eval_exact(f, x, y, z),
+                                    lo, hi);
+        const float *m = f->inv;
+        float qx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        float qy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        float qz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        FieldClip rc = field_eval_clip(f->a, qx, qy, qz,
+                                       lo / scale, hi / scale);
+        if (rc.capped != 0)
+            return (FieldClip){rc.capped < 0 ? lo : hi, rc.capped};
+        return field_clip_exact(rc.v * scale, lo, hi);
+    }
+    }
+    return field_clip_exact(field_eval_exact(f, x, y, z), lo, hi);
+}
+
+/* Exact evaluation entry point: the clamp window is the whole
+ * line, so pruning only fires where a subtree provably cannot
+ * affect the result. Non-finite points take the unpruned walk
+ * (bounds are meaningless there and NaN propagation is whatever
+ * the exact evaluator does). */
+static float field_eval(const RtField *f, float x, float y,
+                        float z) {
+    /* DCC_FIELD_NO_ACCEL=1 forces the unpruned walk; the
+     * acceleration test compares the two byte for byte. */
+    static int no_accel = -1;
+    if (no_accel < 0) {
+        const char *env = getenv("DCC_FIELD_NO_ACCEL");
+        no_accel = env && env[0] && strcmp(env, "0") != 0;
+    }
+    /* Small trees take the unpruned walk: clamp propagation and
+     * bound checks cost ~10% there and prune almost nothing
+     * (measured on examples/field.scene). The accelerated path
+     * is for large unions and large trees, where it wins by
+     * orders of magnitude. */
+    if (no_accel || !isfinite(x) || !isfinite(y) || !isfinite(z)
+        || (f->max_union_leaves < FIELD_BVH_MIN_LEAVES
+            && f->node_count <= 96))
+        return field_eval_exact(f, x, y, z);
+    return field_eval_clip(f, x, y, z, -INFINITY, INFINITY).v;
 }
 
 float rt_field_eval(RtField *f, float x, float y, float z) {

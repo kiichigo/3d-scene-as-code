@@ -1,0 +1,32 @@
+// Smooth-blend dominance is exact (v0.73): once |a - b| >= k the
+// blend is the smaller input itself, bit for bit, and smooth
+// union with the empty field (+inf) is the identity. Accelerated
+// evaluation caps the losing subtree, so the value must not
+// depend on the loser's magnitude.
+scene {
+  let s = field_sphere(1.0);
+  let far = mat4_translation(vec3(10.0, 0.0, 0.0))
+    * field_sphere(1.0);
+  // At the origin: a = -1, b = 9, k = 0.5 -- a dominates.
+  output field_eval(field_smooth_union(s, far, 0.5),
+                    vec3(0.0, 0.0, 0.0));
+  output field_eval(field_smooth_union(far, s, 0.5),
+                    vec3(0.0, 0.0, 0.0));
+  // Smooth subtract with a far-away tool leaves the shape exact.
+  output field_eval(field_smooth_subtract(s, far, 0.5),
+                    vec3(0.0, 0.0, 0.0));
+  // Empty field is the smooth-union identity (was NaN before
+  // v0.73: smin(inf, b) evaluated inf + (b - inf) * 0).
+  output field_eval(field_smooth_union(field_empty(), s, 0.5),
+                    vec3(2.0, 0.0, 0.0));
+  output field_eval(field_smooth_union(s, field_empty(), 0.5),
+                    vec3(2.0, 0.0, 0.0));
+  // Inside the blend region the value still bulges below min.
+  let a = mat4_translation(vec3(-0.6, 0.0, 0.0))
+    * field_sphere(0.8);
+  let b = mat4_translation(vec3(0.6, 0.0, 0.0))
+    * field_sphere(0.8);
+  assert "blend bulges"
+    field_eval(field_smooth_union(a, b, 0.5), vec3(0.0, 0.0, 0.0))
+      < field_eval(field_union(a, b), vec3(0.0, 0.0, 0.0));
+}

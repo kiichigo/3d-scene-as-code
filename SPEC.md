@@ -859,6 +859,18 @@ instances/splats と同じく不変で、
 y ∈ [-h/2, h/2]）：
 
 - `geometry_box(size: vec3)`：箱（8頂点・12面）
+- `geometry_rounded_box(size: vec3, radius, segments)`：
+  丸み付き箱（v0.69）。内側の箱（半寸法−radius）と半径
+  radius の球のミンコフスキー和で、面は平ら・辺は
+  四分円筒・角は球の八分体。中心原点、外寸は size。
+  segments は四分円弧あたりの分割数（丸めて [1, 32] に
+  クランプ）で、面の平らな部分は1区間なので面数は最大
+  12*(2*segments+1)^2（segments 4 で972面、6 で2028面、
+  8 で3468面。分割を増やすほど体積は解析値へ下から収束）。
+  radius は [0, min(size)/2] にクランプされ、0 では
+  8頂点・12面の通常の箱に退化し、最小辺の半分では
+  その軸の平らな部分が消える（枕形）。頂点は位置で
+  重複排除され、水密（`geometry_closed` が真）
 - `geometry_sphere(radius, segments, rings)`：球
   （頂点 2+(rings-1)*segments、面 2*segments*(rings-1)）
 - `geometry_cylinder(radius, height, segments)`：キャップ付き
@@ -1623,6 +1635,10 @@ geometry_skin_weights(g, anchors: vec3[], radius) -> f32[]
     // アンカー距離減衰でウェイト生成（行は和1に正規化、
     // 半径外は最近傍アンカーに1）
 geometry_box(size: vec3) -> geometry
+geometry_rounded_box(size: vec3, radius, segments) -> geometry
+    // 丸み付き箱（v0.69）。radius は [0, min(size)/2] に
+    // クランプ、segments は四分円弧あたりの分割数 [1, 32]。
+    // 面数最大 12*(2*segments+1)^2、水密
 geometry_sphere(radius, segments, rings) -> geometry
 geometry_cylinder(radius, height, segments) -> geometry
 geometry_lathe_band(r_bottom, r_top, y_bottom, y_top, segments)
@@ -2221,6 +2237,46 @@ compound watch_movement(t: f32)
         second: f32)
     // スケルトンムーブメント全体。gears は材質付きマージ済み
     // geometry、parts は目盛り・ルビー・ネジ等の instances
+
+// lib/parts.scene — geometry 家具部品（v0.69）。箱部品
+// （chair/desk 等）のメッシュ側の対で、旋盤脚・ノブ・
+// 取っ手・モールディング・クッション・曲線レール。
+// 原点・前面 +Z は各部品に明記し、top_y と top_frame
+// （上面中心の接続フレーム）を公開する。材質は付かない
+// （呼び出し側が geometry_material で塗る）。
+// segments は分割数の著者予算（回転体・掃引は24〜32が目安）
+compound turned_leg(height: f32, radius: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 旋盤脚（台座・くびれ・球部・テーパー軸・襟）。
+    // 底 y=0、上 y=height、radius は球部の最大半径。閉じた立体
+compound bun_foot(radius: f32, height: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 饅頭脚。底 y=0（平らな裏面）、上 y=height に
+    // 半径 0.68*radius の平らな受け面
+compound knob(radius: f32, height: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 軸・首・球グリップのノブ。取り付け面 y=0、軸 Y。
+    // 引き出し前面へは mat4_rotation_x(pi/2) で向ける
+compound pull_handle(span: f32, rise: f32, tube_r: f32,
+                     segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4,
+        mount_span: f32)
+    // 引き出し取っ手。取り付け面 z=0、留め金具は
+    // x=+-span/2、グリップ中心 z=rise で X 方向
+compound molding_bar(length: f32, height: f32, depth: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // モールディング材（玉縁・くびれ・玉縁の断面を
+    // X 方向に押し出し）。長さ中心が原点、背面 z=0、
+    // 前面 z=depth、上下は y=+-height/2
+compound cushion(size: vec3, radius: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // クッション（丸み付き箱）。底面中心が原点、
+    // 上面 y=size.y。radius が size.y/2 に近いほど枕形
+compound curved_rail(length: f32, rise: f32, tube_r: f32,
+                     segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // XY 平面の弧レール。両端 x=+-length/2・y=0、
+    // 頂部 y=rise（椅子の笠木等）
 
 ## 最小の実例
 

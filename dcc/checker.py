@@ -289,6 +289,10 @@ BUILTINS = {
     #   merge concatenates, it does not weld seams.
     "geometry_closed": [(["geometry"], "bool")],
     "geometry_box": [(["vec3"], "geometry")],          # size
+    "geometry_rounded_box": [(["vec3", "f32", "f32"], "geometry")],
+    #   size, corner radius (clamped to [0, min(size)/2]),
+    #   segments per quarter arc (v0.69). Watertight; radius 0
+    #   degenerates to the sharp box.
     "geometry_sphere": [(["f32", "f32", "f32"], "geometry")],
     #   radius, segments (around), rings (pole to pole)
     "geometry_cylinder": [(["f32", "f32", "f32"], "geometry")],

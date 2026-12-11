@@ -8,18 +8,19 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.68、2026-12-11）
+## 現在地（v0.69、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン68件（v0.1〜v0.68、タグ61件）を積んだ時点。
-直近は機械式時計のアニメーション（v0.68：輪列＋脱進機を
-実比で、テンプが運動を規定し全体が小ステップで刻む）。
+マイルストーン69件（v0.1〜v0.69、タグ62件）を積んだ時点。
+直近は丸み付き形状とgeometry部品ライブラリ（v0.69：
+geometry_rounded_box＋旋盤脚・クッション等の家具部品で、
+箱集合っぽさからの脱却）。その前は機械式時計（v0.68）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み153本（全一覧は SPEC.md）。
+  組み込み154本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -162,6 +163,13 @@ python3 tools/render.py examples/crank.scene --time 0.35
 python3 dcc.py run examples/watch.scene --frames 41 --dt 0.05
 python3 tools/render.py examples/watch.scene --time 0.3 \
   --azimuth 14 --elevation 18 --no-ground
+
+# 丸み付き家具（v0.69）: geometry_rounded_box（面数最大
+# 12*(2*segments+1)^2、水密）と lib/parts.scene（旋盤脚・
+# 饅頭脚・ノブ・取っ手・モールディング・クッション・曲線
+# レール）。箱椅子とアームチェアの対比でシルエットの差を見る
+python3 tools/render.py examples/rounded_chair.scene \
+  --azimuth 32 --elevation 20
 
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \
@@ -397,7 +405,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全153本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全154本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
@@ -417,7 +425,8 @@ scene {
   bounds_min/bounds_max/volume/closed/material/color/emissive
   （面ごとの色・不透明度・粗さ・発光、v0.38/v0.57）、
   material_face_count/unmaterialed_face_count（v0.49）と生成操作
-  geometry_box/sphere/cylinder/lathe_band/disc/torus/helix_tube/
+  geometry_box/rounded_box（丸み付き箱、v0.69）/sphere/cylinder/
+  lathe_band/disc/torus/helix_tube/
   extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。
   回転体はプロファイル式を collect で帯に積み、weld で溶接）、
   field_empty/merge/transform/sphere/box/torus/capsule/cylinder/
@@ -500,6 +509,7 @@ scene {
   landing_stairs / chair / desk / room / wall / mechanism /
   pendulum / splats / double_pendulum / geometry / field / ik /
   skinning / cloth / paint / ground / fractal / procedural /
+  parts / gear / watch /
   exp4_counter / exp4_table_set）。
   importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）

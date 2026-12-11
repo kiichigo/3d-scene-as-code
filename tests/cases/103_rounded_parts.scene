@@ -1,0 +1,107 @@
+// Rounded box + geometry furniture parts (v0.69): tessellation
+// counts, radius clamping/degeneration, volume convergence to
+// the analytic Minkowski-sum volume, and every lib/parts.scene
+// compound closed with its documented bounds.
+import "../../lib/parts.scene";
+
+scene {
+  // segments 4: grid steps 2*4+1 per axis, faces 12 * 9^2
+  let rb = geometry_rounded_box(vec3(0.6, 0.4, 0.5), 0.08, 4.0);
+  assert "rounded box faces" geometry_face_count(rb) == 972.0;
+  assert "rounded box closed" geometry_closed(rb);
+  assert "rounded box bounds x"
+    abs(geometry_bounds_max(rb).x - 0.3) < 0.0001;
+  assert "rounded box bounds y"
+    abs(geometry_bounds_max(rb).y - 0.2) < 0.0001;
+  assert "rounded box bounds z"
+    abs(geometry_bounds_min(rb).z + 0.25) < 0.0001;
+
+  // radius 0 degenerates to the sharp box
+  let sharp = geometry_rounded_box(vec3(0.6, 0.4, 0.5), 0.0, 4.0);
+  assert "radius 0 vertices" geometry_vertex_count(sharp) == 8.0;
+  assert "radius 0 faces" geometry_face_count(sharp) == 12.0;
+  assert "radius 0 volume"
+    abs(geometry_volume(sharp) - 0.12) < 0.0001;
+  assert "radius 0 closed" geometry_closed(sharp);
+
+  // radius at half the smallest extent: the y flat span
+  // vanishes, one grid step fewer on that axis
+  let pillow = geometry_rounded_box(vec3(0.6, 0.4, 0.5), 0.2, 6.0);
+  assert "pillow faces" geometry_face_count(pillow) == 1924.0;
+  assert "pillow closed" geometry_closed(pillow);
+
+  // radius beyond the clamp behaves as the clamped radius
+  let over = geometry_rounded_box(vec3(0.6, 0.4, 0.5), 9.0, 6.0);
+  assert "radius clamped faces"
+    geometry_face_count(over) == geometry_face_count(pillow);
+  assert "radius clamped volume"
+    abs(geometry_volume(over) - geometry_volume(pillow)) < 0.0001;
+
+  // volume converges to the analytic value as segments grow:
+  // inner box 0.44x0.24x0.34 Minkowski-summed with r = 0.08
+  // sphere: abc + 2r(ab+bc+ca) + pi r^2 (a+b+c) + 4/3 pi r^3
+  // = 0.112445 (segments 8 lands within 0.001, from below)
+  let fine = geometry_rounded_box(vec3(0.6, 0.4, 0.5), 0.08, 8.0);
+  assert "fine faces" geometry_face_count(fine) == 3468.0;
+  assert "volume near analytic"
+    abs(geometry_volume(fine) - 0.112445) < 0.001;
+  assert "volume below sharp box"
+    geometry_volume(fine) < geometry_volume(sharp);
+  assert "coarser is smaller"
+    geometry_volume(rb) < geometry_volume(fine);
+
+  // ---- lib/parts.scene compounds ----
+  let leg = turned_leg(0.45, 0.04, 24.0);
+  assert "leg closed" geometry_closed(leg.parts);
+  assert "leg base" abs(geometry_bounds_min(leg.parts).y) < 0.0001;
+  assert "leg top"
+    abs(geometry_bounds_max(leg.parts).y - 0.45) < 0.0001;
+  assert "leg bulb radius"
+    abs(geometry_bounds_max(leg.parts).x - 0.04) < 0.001;
+  assert "leg top_y port" leg.top_y == 0.45;
+
+  let foot = bun_foot(0.05, 0.07, 24.0);
+  assert "bun foot closed" geometry_closed(foot.parts);
+  assert "bun foot height"
+    abs(geometry_bounds_max(foot.parts).y - 0.07) < 0.0001;
+
+  let kb = knob(0.03, 0.06, 24.0);
+  assert "knob closed" geometry_closed(kb.parts);
+  assert "knob height"
+    abs(geometry_bounds_max(kb.parts).y - 0.06) < 0.0001;
+  assert "knob radius"
+    abs(geometry_bounds_max(kb.parts).x - 0.03) < 0.001;
+
+  let handle = pull_handle(0.18, 0.045, 0.009, 14.0);
+  assert "handle closed" geometry_closed(handle.parts);
+  assert "handle grip reach"
+    abs(geometry_bounds_max(handle.parts).z - 0.054) < 0.002;
+  assert "handle mount span port" handle.mount_span == 0.18;
+
+  let molding = molding_bar(0.8, 0.09, 0.03);
+  assert "molding closed" geometry_closed(molding.parts);
+  assert "molding length"
+    abs(geometry_bounds_max(molding.parts).x - 0.4) < 0.0001;
+  assert "molding depth"
+    abs(geometry_bounds_max(molding.parts).z - 0.03) < 0.0001;
+  assert "molding back plane"
+    abs(geometry_bounds_min(molding.parts).z) < 0.0001;
+
+  let cush = cushion(vec3(0.52, 0.14, 0.50), 0.06, 6.0);
+  assert "cushion closed" geometry_closed(cush.parts);
+  assert "cushion base" abs(geometry_bounds_min(cush.parts).y) < 0.0001;
+  assert "cushion top"
+    abs(geometry_bounds_max(cush.parts).y - 0.14) < 0.0001;
+  assert "cushion volume below its box"
+    geometry_volume(cush.parts) < 0.52 * 0.14 * 0.50;
+
+  let rail = curved_rail(0.58, 0.06, 0.024, 16.0);
+  assert "rail closed" geometry_closed(rail.parts);
+  assert "rail crown"
+    abs(geometry_bounds_max(rail.parts).y - 0.084) < 0.002;
+
+  output geometry_face_count(rb);
+  output geometry_face_count(pillow);
+  output leg.top_y;
+  output cush.top_y;
+}

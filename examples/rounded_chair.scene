@@ -1,0 +1,129 @@
+// Rounded furniture (v0.69): the box chair from lib/chair.scene
+// next to an armchair built from lib/parts.scene geometry parts
+// (turned legs, cushions on geometry_rounded_box, molding aprons,
+// a curved top rail, brass finial knobs) and a small cabinet on
+// bun feet with a pull handle. The point is the silhouette: the
+// same chair proportions stop reading as a box collection once
+// legs are lathed and seat/back/armrests are cushions.
+//
+// Verification is from the meshes themselves: closedness, bounds,
+// volume, material coverage, and face count against the box
+// chair's 13 boxes * 12 faces.
+
+import "../lib/chair.scene";
+import "../lib/parts.scene";
+
+scene {
+  note "comparison" "left: box chair (instances); center: armchair from geometry parts; right: cabinet";
+  note "armchair" "turned legs, cushions, molding aprons, curved rail, brass finials";
+
+  let wood = vec3(0.20, 0.10, 0.045);
+  let fabric = vec3(0.26, 0.34, 0.26);
+  let brass = vec3(0.55, 0.36, 0.10);
+
+  // ---- left: the box chair, baked to geometry for one view ----
+  let box_chair = geometry_material(
+    instances_to_geometry(chair(0.50, 0.48, 0.45, 0.45).parts),
+    wood, 1.0, 0.5);
+  assert "box chair faces" geometry_face_count(box_chair) == 156.0;
+  assert "box chair closed" geometry_closed(box_chair);
+
+  // ---- center: armchair from geometry parts ----
+  // Front posts run floor to armrest; rear posts run to the
+  // finials. Same turned_leg compound, two heights.
+  let front_posts = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.29, 0.0, 0.23))
+      * turned_leg(0.63, 0.036, 24.0).parts
+  };
+  let rear_posts = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.29, 0.0, -0.23))
+      * turned_leg(0.98, 0.036, 24.0).parts
+  };
+  // Molding aprons under the seat, front and sides.
+  let apron_front = mat4_translation(vec3(0.0, 0.315, 0.225))
+    * molding_bar(0.54, 0.09, 0.03).parts;
+  let apron_sides = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.275, 0.315, 0.0))
+      * mat4_rotation_y(sx * pi * 0.5)
+      * molding_bar(0.46, 0.09, 0.03).parts
+  };
+  let top_rail = mat4_translation(vec3(0.0, 0.94, -0.23))
+    * curved_rail(0.58, 0.06, 0.024, 16.0).parts;
+  let armchair_wood = geometry_material(
+    front_posts + rear_posts + apron_front + apron_sides + top_rail,
+    wood, 1.0, 0.42);
+
+  let seat = mat4_translation(vec3(0.0, 0.36, 0.01))
+    * cushion(vec3(0.52, 0.14, 0.50), 0.06, 6.0).parts;
+  let back = mat4_translation(vec3(0.0, 0.52, -0.20))
+    * mat4_rotation_x(-0.14)
+    * cushion(vec3(0.50, 0.46, 0.13), 0.06, 6.0).parts;
+  let armrests = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.29, 0.63, 0.0))
+      * cushion(vec3(0.10, 0.07, 0.54), 0.035, 5.0).parts
+  };
+  let armchair_fabric = geometry_material(
+    seat + back + armrests, fabric, 1.0, 0.92);
+
+  let finials = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.29, 0.98, -0.23))
+      * knob(0.032, 0.07, 24.0).parts
+  };
+  let armchair = armchair_wood + armchair_fabric
+    + geometry_material(finials, brass, 1.0, 0.3);
+
+  assert "armchair closed" geometry_closed(armchair);
+  assert "armchair fully materialed"
+    geometry_unmaterialed_face_count(armchair) == 0.0;
+  assert "armchair stands on floor"
+    abs(geometry_bounds_min(armchair).y) < 0.001;
+  assert "armchair height is finial top"
+    abs(geometry_bounds_max(armchair).y - 1.05) < 0.01;
+  assert "armchair volume positive" geometry_volume(armchair) > 0.03;
+  assert "armchair tessellation dwarfs box chair"
+    geometry_face_count(armchair)
+      > 20.0 * geometry_face_count(box_chair);
+
+  // ---- right: cabinet on bun feet, drawer with pull handle ----
+  let feet = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { 1.0 } else { -1.0 };
+    let sz = if i < 2.0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.20, 0.0, sz * 0.16))
+      * bun_foot(0.045, 0.07, 24.0).parts
+  };
+  let case_body = mat4_translation(vec3(0.0, 0.07 + 0.27, 0.0))
+    * geometry_rounded_box(vec3(0.52, 0.54, 0.42), 0.02, 4.0);
+  let drawer = mat4_translation(vec3(0.0, 0.46, 0.205))
+    * geometry_rounded_box(vec3(0.44, 0.20, 0.03), 0.012, 3.0);
+  let cabinet_wood = geometry_material(
+    feet + case_body + drawer, wood, 1.0, 0.42);
+  let handle = mat4_translation(vec3(0.0, 0.46, 0.22))
+    * pull_handle(0.18, 0.045, 0.009, 14.0).parts;
+  let cabinet = cabinet_wood
+    + geometry_material(handle, brass, 1.0, 0.3);
+  assert "cabinet closed" geometry_closed(cabinet);
+  assert "cabinet stands on bun feet"
+    abs(geometry_bounds_min(cabinet).y) < 0.001;
+  assert "cabinet fully materialed"
+    geometry_unmaterialed_face_count(cabinet) == 0.0;
+
+  let floor = geometry_material(
+    mat4_translation(vec3(0.0, -0.02, 0.0))
+      * geometry_box(vec3(3.4, 0.04, 1.7)),
+    vec3(0.55, 0.50, 0.44), 1.0, 0.95);
+
+  geometry "floor" floor;
+  geometry "box_chair"
+    mat4_translation(vec3(-1.0, 0.0, 0.0)) * box_chair;
+  geometry "armchair" armchair;
+  geometry "cabinet"
+    mat4_translation(vec3(1.05, 0.0, 0.0)) * cabinet;
+
+  output geometry_face_count(armchair);
+  output geometry_volume(armchair);
+}

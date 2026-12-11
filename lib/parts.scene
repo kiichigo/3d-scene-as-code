@@ -1,0 +1,192 @@
+// Library: geometry furniture parts (v0.69).
+//
+// The instances parts (chair, desk, ...) are unit boxes under
+// transforms; these are the mesh counterparts for furniture that
+// should not read as a box collection: lathe-turned legs and
+// knobs, a swept pull handle, an extruded molding profile, and
+// cushions built on geometry_rounded_box (v0.69). Each compound
+// follows the placement convention: origin and front (+Z) are
+// documented per part, the top connection frame and top height
+// are published as ports, and dimensions are require-checked.
+// Parts carry no material; the caller paints them
+// (geometry_material), as with lib/geometry.scene's vase.
+//
+// Segment counts are explicit parameters: they are the author's
+// tessellation budget, visible at the call site. Typical values
+// are 24-32 around a lathe/sweep; a cushion at segments 6 is
+// about 2000 faces, at 4 about 1000.
+
+// Turned leg: foot pad, cove, bulb, tapered shaft, collar.
+// Base at y = 0, top at y = height, axis Y. `radius` is the
+// bulb's maximum radius. Closed solid.
+compound turned_leg(height: f32, radius: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  require "height > 0" height > 0.0;
+  require "radius > 0" radius > 0.0;
+  let r = radius;
+  let h = height;
+  let profile = [
+    vec3(0.70 * r, 0.0, 0.0),
+    vec3(0.80 * r, 0.02 * h, 0.0),
+    vec3(0.58 * r, 0.06 * h, 0.0),
+    vec3(0.92 * r, 0.13 * h, 0.0),
+    vec3(1.00 * r, 0.21 * h, 0.0),
+    vec3(0.78 * r, 0.30 * h, 0.0),
+    vec3(0.58 * r, 0.38 * h, 0.0),
+    vec3(0.54 * r, 0.58 * h, 0.0),
+    vec3(0.60 * r, 0.78 * h, 0.0),
+    vec3(0.86 * r, 0.84 * h, 0.0),
+    vec3(0.86 * r, 0.89 * h, 0.0),
+    vec3(0.70 * r, 0.93 * h, 0.0),
+    vec3(0.70 * r, h, 0.0),
+  ];
+  return (parts: geometry_lathe_profile(profile, segments),
+          top_y: height,
+          top_frame: mat4_translation(vec3(0.0, height, 0.0)));
+}
+
+// Bun foot: squashed ball foot for case furniture. Base at
+// y = 0 (flat underside), top at y = height with a flat land of
+// radius 0.68 * radius for the case to sit on. Closed solid.
+compound bun_foot(radius: f32, height: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  require "radius > 0" radius > 0.0;
+  require "height > 0" height > 0.0;
+  let r = radius;
+  let h = height;
+  let profile = [
+    vec3(0.58 * r, 0.0, 0.0),
+    vec3(0.90 * r, 0.16 * h, 0.0),
+    vec3(1.00 * r, 0.44 * h, 0.0),
+    vec3(0.93 * r, 0.72 * h, 0.0),
+    vec3(0.68 * r, 0.92 * h, 0.0),
+    vec3(0.68 * r, h, 0.0),
+  ];
+  return (parts: geometry_lathe_profile(profile, segments),
+          top_y: height,
+          top_frame: mat4_translation(vec3(0.0, height, 0.0)));
+}
+
+// Knob: stem, neck and ball grip, lathed. Mount plane at
+// y = 0 (the stem base sits on the drawer front / post top),
+// grip top at y = height, axis Y. Rotate to aim it (+Z for a
+// drawer front: mat4_rotation_x(pi / 2)). Closed solid.
+compound knob(radius: f32, height: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  require "radius > 0" radius > 0.0;
+  require "height > 0" height > 0.0;
+  let r = radius;
+  let h = height;
+  let profile = [
+    vec3(0.48 * r, 0.0, 0.0),
+    vec3(0.48 * r, 0.22 * h, 0.0),
+    vec3(0.32 * r, 0.34 * h, 0.0),
+    vec3(0.72 * r, 0.50 * h, 0.0),
+    vec3(1.00 * r, 0.68 * h, 0.0),
+    vec3(0.86 * r, 0.87 * h, 0.0),
+    vec3(0.48 * r, 0.97 * h, 0.0),
+    vec3(0.0, h, 0.0),
+  ];
+  return (parts: geometry_lathe_profile(profile, segments),
+          top_y: height,
+          top_frame: mat4_translation(vec3(0.0, height, 0.0)));
+}
+
+// Pull handle: swept tube bowing out from a front face, with a
+// rosette disc at each mount. Mount plane is z = 0 (the drawer
+// front), mounts at x = +-span/2, grip center at z = rise,
+// grip along X. The path is z = rise * sin(pi t)^0.65 so the
+// ends meet the front steeply. Closed solid (tube caps land
+// inside the rosettes).
+compound pull_handle(span: f32, rise: f32, tube_r: f32,
+                     segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4,
+        mount_span: f32) {
+  require "span > 0" span > 0.0;
+  require "rise > 0" rise > 0.0;
+  require "tube_r > 0" tube_r > 0.0;
+  let path = collect i in range(25.0) {
+    let t = i / 24.0;
+    // max() guards the endpoint: sin(pi) is a hair below zero in
+    // f32 and pow of a negative base is NaN
+    vec3(-span * 0.5 + span * t, 0.0,
+         rise * pow(max(sin(pi * t), 0.0), 0.65))
+  };
+  let tube = geometry_sweep_tube(path, tube_r, segments);
+  let rosette = mat4_rotation_x(pi * 0.5)
+    * geometry_cylinder(tube_r * 2.2, tube_r * 1.4, segments);
+  let mounts =
+    mat4_translation(vec3(-span * 0.5, 0.0, 0.0)) * rosette
+    + mat4_translation(vec3(span * 0.5, 0.0, 0.0)) * rosette;
+  return (parts: tube + mounts,
+          top_y: rise + tube_r,
+          top_frame: mat4_translation(vec3(0.0, 0.0, rise)),
+          mount_span: span);
+}
+
+// Molding bar: ogee-ish profile (bead, cove, bead) extruded
+// along X. Length centered on the origin, back plane at z = 0,
+// profile front reaching z = depth, vertical extent height
+// centered on y = 0. For aprons, cornices, picture rails.
+// Closed solid.
+compound molding_bar(length: f32, height: f32, depth: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  require "length > 0" length > 0.0;
+  require "height > 0" height > 0.0;
+  require "depth > 0" depth > 0.0;
+  let h = height;
+  let d = depth;
+  // Profile plane is .x (vertical) / .z (depth); the extrusion
+  // runs along Y and is then rotated to lie along X.
+  let profile = [
+    vec3(-0.50 * h, 0.0, 0.0),
+    vec3(-0.50 * h, 0.0, 0.55 * d),
+    vec3(-0.34 * h, 0.0, 0.55 * d),
+    vec3(-0.28 * h, 0.0, 0.95 * d),
+    vec3(-0.13 * h, 0.0, 1.00 * d),
+    vec3(0.04 * h, 0.0, 0.60 * d),
+    vec3(0.26 * h, 0.0, 0.60 * d),
+    vec3(0.33 * h, 0.0, 0.92 * d),
+    vec3(0.50 * h, 0.0, 0.92 * d),
+    vec3(0.50 * h, 0.0, 0.0),
+  ];
+  let bar = mat4_rotation_z(pi * 0.5)
+    * geometry_extrude_profile(profile, length);
+  return (parts: bar,
+          top_y: height * 0.5,
+          top_frame: mat4_translation(vec3(0.0, height * 0.5, 0.0)));
+}
+
+// Cushion: rounded box resting on y = 0 (base center at the
+// origin), top at y = size.y. `radius` is the corner radius
+// (clamped by the builtin to half the smallest extent; a
+// radius near size.y/2 gives a pillow edge). Closed solid.
+compound cushion(size: vec3, radius: f32, segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  require "size.x > 0" size.x > 0.0;
+  require "size.y > 0" size.y > 0.0;
+  require "size.z > 0" size.z > 0.0;
+  require "radius >= 0" radius >= 0.0;
+  let body = mat4_translation(vec3(0.0, size.y * 0.5, 0.0))
+    * geometry_rounded_box(size, radius, segments);
+  return (parts: body,
+          top_y: size.y,
+          top_frame: mat4_translation(vec3(0.0, size.y, 0.0)));
+}
+
+// Curved rail: swept tube arcing in the XY plane, ends at
+// x = +-length/2, y = 0, crown at y = rise. For chair top
+// rails, headboards, handles seen from the side. Closed solid.
+compound curved_rail(length: f32, rise: f32, tube_r: f32,
+                     segments: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  require "length > 0" length > 0.0;
+  require "tube_r > 0" tube_r > 0.0;
+  let path = collect i in range(25.0) {
+    let t = i / 24.0;
+    vec3(-length * 0.5 + length * t, rise * sin(pi * t), 0.0)
+  };
+  return (parts: geometry_sweep_tube(path, tube_r, segments),
+          top_y: rise + tube_r,
+          top_frame: mat4_translation(vec3(0.0, rise, 0.0)));
+}

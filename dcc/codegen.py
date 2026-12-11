@@ -251,6 +251,8 @@ class Codegen:
             "declare ptr @rt_geometry_weld(ptr, float)",
             "declare i32 @rt_geometry_closed(ptr)",
             "declare ptr @rt_geometry_box(float, float, float)",
+            "declare ptr @rt_geometry_rounded_box(float, float, "
+            "float, float, float)",
             "declare ptr @rt_geometry_sphere(float, float, float)",
             "declare ptr @rt_geometry_cylinder(float, float, float)",
             "declare ptr @rt_geometry_lathe_band(float, float, float, "
@@ -1061,7 +1063,7 @@ class Codegen:
         if ty == "bool":
             t = fb.fresh("ld")
             fb.emit(f"{t} = load i32, ptr {slot_ptr(offset)}")
-            b = fb.fresh("b")
+            b = fb.fresh("boolv")
             fb.emit(f"{b} = icmp ne i32 {t}, 0")
             return b, self.offset_add(fb, offset, 4)
         if ty in ("vec3", "mat4"):
@@ -2044,7 +2046,7 @@ class Codegen:
         if name == "geometry_closed":
             t = fb.fresh("closed")
             fb.emit(f"{t} = call i32 @rt_geometry_closed(ptr {args[0]})")
-            b = fb.fresh("b")
+            b = fb.fresh("boolv")
             fb.emit(f"{b} = icmp ne i32 {t}, 0")
             return b
         if name == "geometry_box":
@@ -2052,6 +2054,13 @@ class Codegen:
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_geometry_box("
                     + ", ".join(f"float {c}" for c in comps) + ")")
+            return t
+        if name == "geometry_rounded_box":
+            comps = [self.extract_n(fb, args[0], i, 3) for i in range(3)]
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_rounded_box("
+                    + ", ".join(f"float {c}" for c in comps)
+                    + f", float {args[1]}, float {args[2]})")
             return t
         if name in ("geometry_sphere", "geometry_cylinder",
                     "geometry_lathe_band", "geometry_disc",

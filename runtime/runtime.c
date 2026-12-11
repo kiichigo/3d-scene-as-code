@@ -3121,6 +3121,123 @@ RtGeometry *rt_geometry_box(float sx, float sy, float sz) {
     return gb_finish(&b);
 }
 
+/* Rounded box (v0.69): the Minkowski sum of the inner box
+ * (half extents h - r) with a sphere of radius r, tessellated by
+ * projecting a subdivided cube surface onto it: each grid point p
+ * on the sharp box maps to clamp(p, -(h-r), h-r) + r * normalize(
+ * p - clamp(p)). Flat face interiors stay flat, edges become
+ * quarter-cylinders, corners become sphere octants. `segments`
+ * is the subdivision count per quarter arc (rounded, clamped to
+ * [1, 32]); the flat span of each axis is a single segment, so
+ * the face count is 12 * (2*segments + 1)^2 at most (less when
+ * the radius reaches half the smallest extent and an axis's flat
+ * span vanishes) -- segments 4 gives 972 faces, 8 gives 3468.
+ * Radius is clamped to [0, min(size)/2]; radius 0 degenerates
+ * to the sharp box (8 vertices, 12 faces). Vertices are
+ * deduplicated by position so the mesh is watertight by index,
+ * like geometry_box. Centered at the origin, extents = size. */
+static int gb_vertex_dedup(GeomBuilder *b, float x, float y, float z) {
+    for (int i = 0; i < b->vcount; i++) {
+        float dx = b->verts[3 * i] - x;
+        float dy = b->verts[3 * i + 1] - y;
+        float dz = b->verts[3 * i + 2] - z;
+        if (dx * dx + dy * dy + dz * dz < 1e-12f) return i;
+    }
+    return gb_vertex(b, x, y, z);
+}
+
+RtGeometry *rt_geometry_rounded_box(float sx, float sy, float sz,
+                                    float radius, float segments) {
+    float size[3] = {sx, sy, sz};
+    float half[3], inner[3];
+    float r = radius;
+    for (int i = 0; i < 3; i++) {
+        half[i] = fabsf(size[i]) * 0.5f;
+        if (r > half[i]) r = half[i];
+    }
+    if (!(r > 0.0f)) r = 0.0f; /* also catches NaN */
+    int seg = seg_count(segments, 1);
+    if (seg > 32) seg = 32;
+    for (int i = 0; i < 3; i++) inner[i] = half[i] - r;
+
+    /* Grid coordinates along each axis: arc samples from -half
+     * to -inner, the flat span as one step to +inner, arc samples
+     * to +half. Consecutive duplicates (radius 0, or inner == 0)
+     * are dropped, which is what makes those cases degenerate
+     * cleanly instead of emitting zero-area faces. */
+    float grid[3][2 * 32 + 2];
+    int gn[3];
+    for (int axis = 0; axis < 3; axis++) {
+        int n = 0;
+        for (int k = 0; k <= seg; k++) {
+            float a = 1.5707963267948966f * (float)k / (float)seg;
+            grid[axis][n++] = -inner[axis] - r * cosf(a);
+        }
+        grid[axis][n++] = inner[axis];
+        for (int k = 1; k <= seg; k++) {
+            float a = 1.5707963267948966f * (float)k / (float)seg;
+            grid[axis][n++] = inner[axis] + r * sinf(a);
+        }
+        int m = 0;
+        for (int k = 0; k < n; k++) {
+            /* eps scales with r: the arc endpoint -inner - r*cos(pi/2)
+             * differs from -inner by ~r*4e-8 in float, which must
+             * still dedupe when inner == 0 */
+            if (m > 0 &&
+                fabsf(grid[axis][k] - grid[axis][m - 1]) < 1e-6f * r + 1e-12f)
+                continue;
+            grid[axis][m++] = grid[axis][k];
+        }
+        gn[axis] = m;
+    }
+
+    /* Faces: (normal axis, sign, u axis, v axis) with u x v
+     * pointing along the outward normal, so grid quads ordered
+     * (i,j) (i+1,j) (i+1,j+1) (i,j+1) face outward. */
+    static const int face_def[6][4] = {
+        {0, 1, 1, 2},  {0, -1, 2, 1}, /* +X (YxZ), -X (ZxY) */
+        {1, 1, 2, 0},  {1, -1, 0, 2}, /* +Y (ZxX), -Y (XxZ) */
+        {2, 1, 0, 1},  {2, -1, 1, 0}, /* +Z (XxY), -Z (YxX) */
+    };
+    GeomBuilder b = {0};
+    for (int f = 0; f < 6; f++) {
+        int na = face_def[f][0], sign = face_def[f][1];
+        int ua = face_def[f][2], va = face_def[f][3];
+        int nu = gn[ua], nv = gn[va];
+        int *idx = malloc(sizeof(int) * (size_t)nu * (size_t)nv);
+        for (int j = 0; j < nv; j++) {
+            for (int i = 0; i < nu; i++) {
+                float p[3], q[3], d[3];
+                p[na] = sign * half[na];
+                p[ua] = grid[ua][i];
+                p[va] = grid[va][j];
+                float len2 = 0.0f;
+                for (int axis = 0; axis < 3; axis++) {
+                    q[axis] = p[axis] < -inner[axis] ? -inner[axis]
+                              : p[axis] > inner[axis] ? inner[axis]
+                                                       : p[axis];
+                    d[axis] = p[axis] - q[axis];
+                    len2 += d[axis] * d[axis];
+                }
+                float len = sqrtf(len2);
+                float out[3];
+                for (int axis = 0; axis < 3; axis++)
+                    out[axis] = len > 0.0f
+                                    ? q[axis] + r * d[axis] / len
+                                    : p[axis];
+                idx[j * nu + i] =
+                    gb_vertex_dedup(&b, out[0], out[1], out[2]);
+            }
+        }
+        for (int j = 0; j + 1 < nv; j++)
+            for (int i = 0; i + 1 < nu; i++)
+                gb_quad(&b, idx[j * nu + i], idx[j * nu + i + 1],
+                        idx[(j + 1) * nu + i + 1], idx[(j + 1) * nu + i]);
+        free(idx);
+    }
+    return gb_finish(&b);
+}
+
 /* instances_to_geometry(a) -> geometry (v0.59): bake a part set
  * into a mesh. Each element is the unit box (-0.5..0.5) under its
  * transform -- the same box instances_bounds / the views use --

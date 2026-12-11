@@ -1,0 +1,155 @@
+// Experiment 8 (author A) check scene: the entryway pieces
+// from lib/exp8_entry.scene arranged along one wall -- shoe
+// cabinet with the arched mirror above it, wall lamp between,
+// bench and umbrella stand to the right.  Back wall front face
+// at z = -0.70, floor top at y = 0.
+
+import "../lib/exp8_entry.scene";
+
+scene(detail: f32 = 1.0 in [0.25, 2.0]) {
+  let walnut = vec3(0.23, 0.13, 0.07);
+  let oak = vec3(0.42, 0.27, 0.14);
+  let brass = vec3(0.55, 0.38, 0.14);
+  let fabric = vec3(0.16, 0.28, 0.30);
+  let iron = vec3(0.13, 0.14, 0.15);
+
+  let cabinet = exp8_shoe_cabinet(
+    width: 1.1, depth: 0.36, height: 1.08, doors: 2,
+    wood: walnut, brass: brass, detail: detail);
+  let mirror = exp8_wall_mirror(
+    width: 0.62, height: 0.98, center_y: 1.72,
+    wood: walnut, brass: brass, detail: detail);
+  let lamp = exp8_wall_lamp(
+    mount_y: 1.88, reach: 0.27, brass: brass,
+    shade: vec3(0.07, 0.19, 0.15),
+    glow: vec3(3.2, 1.9, 0.8), detail: detail);
+  let bench = exp8_entry_bench(
+    width: 1.0, depth: 0.38, seat_h: 0.46,
+    wood: oak, fabric: fabric, brass: brass, detail: detail);
+  let stand = exp8_umbrella_stand(
+    radius: 0.16, height: 0.58, umbrellas: 2,
+    metal: iron, brass: brass,
+    fabric_a: vec3(0.45, 0.10, 0.08),
+    fabric_b: vec3(0.08, 0.14, 0.35), detail: detail);
+
+  // Placement: cabinet / bench backs near the wall, mirror
+  // above the cabinet, lamp plate on the wall face.
+  let cabinet_at = mat4_translation(vec3(-0.78, 0.0, -0.49))
+    * cabinet.parts;
+  let mirror_at = mat4_translation(vec3(-0.78, 0.0, -0.675))
+    * mirror.parts;
+  let lamp_at = mat4_translation(vec3(-0.02, 0.0, -0.70))
+    * lamp.parts;
+  let bench_at = mat4_translation(vec3(0.72, 0.0, -0.48))
+    * bench.parts;
+  let stand_at = mat4_translation(vec3(1.52, 0.0, -0.44))
+    * stand.parts;
+
+  let entry = geometry_prefix(cabinet_at, "entry/shoe_cabinet")
+    + geometry_prefix(mirror_at, "entry/mirror")
+    + geometry_prefix(lamp_at, "entry/lamp")
+    + geometry_prefix(bench_at, "entry/bench")
+    + geometry_prefix(stand_at, "entry/umbrella_stand");
+
+  // Room shell for the render only: floor slab and back wall.
+  let floor = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.2, -0.025, 0.35))
+        * geometry_rounded_box(vec3(4.2, 0.05, 2.4), 0.01, 2.0),
+      vec3(0.38, 0.30, 0.22), 1.0, 0.6),
+    "room/floor");
+  let wall = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.2, 1.35, -0.74))
+        * geometry_box(vec3(4.2, 2.7, 0.08)),
+      vec3(0.62, 0.58, 0.50), 1.0, 0.95),
+    "room/wall");
+  let wainscot = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.2, 0.42, -0.695))
+        * geometry_box(vec3(4.2, 0.84, 0.012)),
+      vec3(0.30, 0.36, 0.32), 1.0, 0.8),
+    "room/wainscot");
+
+  geometry "entry" entry;
+  geometry "room" floor + wall + wainscot;
+
+  // --- material coverage and material-value queries ---
+  assert "all faces materialed"
+    geometry_unmaterialed_face_count(entry) == 0.0;
+  assert "all faces pathed"
+    geometry_unpathed_face_count(entry) == 0.0;
+  assert "lamp bulb emits"
+    geometry_emissive_face_count(
+      geometry_filter_path(entry, "entry/lamp/bulb")) > 0.0;
+  assert "emission is strong"
+    geometry_max_emissive(entry) > 1.0;
+  assert "mirror glass is transparent"
+    geometry_transparent_face_count(
+      geometry_filter_path(entry, "entry/mirror/glass")) > 0.0;
+  assert "glass opacity about 0.55"
+    abs(geometry_min_opacity(entry) - 0.55) < 0.001;
+  assert "cabinet does not emit"
+    geometry_max_emissive(cabinet.parts) == 0.0;
+
+  // --- dimensions and placement, measured from geometry ---
+  assert "cabinet stands on floor"
+    abs(geometry_bounds_min(cabinet_at).y) < 0.001;
+  assert "cabinet top matches height port"
+    abs(geometry_bounds_max(cabinet_at).y - cabinet.top_y) < 0.001;
+  assert "bench seat top matches seat_h"
+    abs(geometry_bounds_max(bench_at).y - bench.seat_h) < 0.001;
+  assert "stand vessel rim matches height port"
+    abs(geometry_bounds_max(
+          geometry_filter_path(stand_at, "vessel")).y
+        - stand.height) < 0.01;
+  assert "mirror clears cabinet top"
+    mirror.bottom_y > cabinet.top_y + 0.05;
+  assert "mirror bottom from geometry"
+    abs(geometry_bounds_min(mirror_at).y - mirror.bottom_y)
+      < 0.001;
+  assert "lamp bulb in front of wall"
+    frame_origin(lamp.bulb_frame).z > 0.1;
+  assert "cabinet width within footprint port"
+    geometry_bounds_max(cabinet.parts).x
+      <= cabinet.footprint_max.x + 0.001;
+  assert "two doors present"
+    geometry_count_path(cabinet.parts, "doors/door") > 0.0
+    && geometry_count_path(cabinet.parts, "doors/door/1") > 0.0;
+  assert "two umbrellas present"
+    geometry_count_path(stand.parts, "umbrellas/umbrella/1")
+      > 0.0;
+
+  // --- interference between neighbouring pieces ---
+  assert "cabinet vs bench: no interference"
+    geometry_penetration(cabinet_at, bench_at) <= 0.0001;
+  assert "bench vs stand: no interference"
+    geometry_penetration(bench_at, stand_at) <= 0.0001;
+  assert "cabinet vs stand: no interference"
+    geometry_penetration(cabinet_at, stand_at) <= 0.0001;
+  assert "mirror vs cabinet: no interference"
+    geometry_penetration(mirror_at, cabinet_at) <= 0.0001;
+  assert "lamp vs mirror: no interference"
+    geometry_penetration(lamp_at, mirror_at) <= 0.0001;
+
+  // --- face budget and detail scaling ---
+  // Budget is stated at detail 1.0 and scales quadratically
+  // above it (rounded-box corners), per SPEC face-budget notes.
+  assert "face budget"
+    geometry_face_count(entry)
+      <= 60000.0 * max(detail, 1.0) * max(detail, 1.0);
+  let cabinet_low = exp8_shoe_cabinet(
+    width: 1.1, depth: 0.36, height: 1.08, doors: 2,
+    wood: walnut, brass: brass, detail: 0.25);
+  let cabinet_ref = exp8_shoe_cabinet(
+    width: 1.1, depth: 0.36, height: 1.08, doors: 2,
+    wood: walnut, brass: brass, detail: 1.0);
+  assert "detail 0.25 reduces faces"
+    geometry_face_count(cabinet_low.parts)
+      < geometry_face_count(cabinet_ref.parts);
+
+  output geometry_face_count(entry);
+  output geometry_bounds_min(entry);
+  output geometry_bounds_max(entry);
+  note "layout" "mirror above shoe cabinet, lamp between, bench and umbrella stand right";
+}

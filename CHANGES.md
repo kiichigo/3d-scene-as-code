@@ -2296,6 +2296,27 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   llvm-linkに拒否される既存不具合を修正（小数点付き
   指数形式、inf/nanはhex形式）。
 
+## 2026-12-11 v0.84 実験8：並行制作2（geometry由来パス込み）
+
+- 制作担当2名に SPEC.md と lib/*.scene のみを渡し、互いに
+  盲検で玄関まわり（`lib/exp8_entry.scene`）とダイニング
+  （`lib/exp8_dining.scene`）を並行制作。geometry由来
+  パス・材質の値の問い合わせ・detailパラメータを必須要件
+  とした。コンパイル失敗は両担当とも0回、assert失敗は
+  検証シーン側の前提ミスのみ。
+- 統合 `experiments/exp_i_entry_dining.scene`：両部品群を
+  無編集で1室に配置、assert 15件全合格、家具85,272面。
+  名前衝突なし（両担当とも独立に `exp8_` 接頭辞）、
+  規約（床中心原点・+Z正面・由来パス前置・detail範囲・
+  frame型ポート・footprint公開）が独立に一致。
+- 小さい修正（SPEC.md追記）：壁付け部品の原点・壁接面 z、
+  吊り下げ部品、卓上小物の底面中心原点、footprint の
+  定義を規約化。`geometry_penetration` の同一前置融合に
+  よる偽干渉と番号付き前置の必須性を明記。
+- 大きなものは DESIGN.md 次候補へ：開いた回転帯
+  （内殻付きランプシェード）の定型、rounded_box の
+  面数コスト。詳細は EXPERIMENTS.md 実験8。
+
 ## 現在の状態
 
 - テスト272ケース全合格＋プレビューZバッファの単体確認

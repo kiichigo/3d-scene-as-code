@@ -1,0 +1,811 @@
+// Library: dining-room pieces (experiment 8, author B).
+//
+// Conventions (SPEC): metres, Y-up, origin at floor centre,
+// front faces +Z.  Every piece is geometry (lathe / sweep /
+// rounded-box parts from lib/parts.scene), every face carries
+// an explicit material, and every face group is named with a
+// geometry provenance path (top / legs / seat / shade / glass
+// ...).  The pieces do not name themselves: the placing side
+// prefixes, e.g. geometry_prefix(table.parts, "dining/table")
+// gives dining/table/top, dining/table/legs, ...
+//
+// Placement / verification info is published as ports:
+// top_y / seat_y / shade_bottom_y / counter_y (heights, top
+// surface basis unless noted), *_frame connection frames
+// (frame type, +Z front, +Y up), and footprint_min/max
+// (local AABB footprint corners at floor level, y = 0).
+// Tabletop smalls (fruit bowl, vase, place setting) are the
+// exception to the floor origin: their origin is the base
+// centre, so they sit directly on a top_y / runner_top_y.
+//
+// Every compound takes detail: f32 in [0.25, 2] scaling all
+// tessellation counts through detail_segments (lib/parts);
+// structural counts (doors, fruit, studs) do not scale.
+// Colours are linear RGB parameters; roughness is fixed per
+// material role.  Compound names carry an exp8_ prefix so the
+// flat namespace cannot collide with parallel work.
+
+import "parts.scene";
+
+// Paint + name a face group in one step (the repeated
+// geometry_prefix(geometry_material(...)) wrapper).
+compound exp8_paint(g: geometry, path: path, color: vec3,
+                    opacity: f32, roughness: f32)
+    -> (parts: geometry) {
+  return geometry_prefix(
+    geometry_material(g, color, opacity, roughness), path);
+}
+
+compound exp8_paint_glow(g: geometry, path: path, color: vec3,
+                         opacity: f32, roughness: f32,
+                         glow: vec3)
+    -> (parts: geometry) {
+  return geometry_prefix(
+    geometry_material(g, color, opacity, roughness, glow),
+    path);
+}
+
+// Dining table: rounded top with a fabric runner, molding
+// aprons, turned legs, H stretchers, brass leg collars.
+// top_y is the tabletop surface; runner_top_y is where a
+// centrepiece sits.  Long axis X, front (+Z) is a long side.
+// Face groups: top / runner / aprons / legs / stretchers /
+// collars.
+compound exp8_dining_table(width: f32, depth: f32, top_y: f32,
+                           wood: vec3, runner: vec3,
+                           brass: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, runner_top_y: f32,
+        top_frame: frame, footprint_min: vec3,
+        footprint_max: vec3, width: f32, depth: f32) {
+  require "0.9 <= width <= 2.6" width >= 0.9 && width <= 2.6;
+  require "0.7 <= depth <= 1.3" depth >= 0.7 && depth <= 1.3;
+  require "0.65 <= top_y <= 0.85"
+    top_y >= 0.65 && top_y <= 0.85;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let w = width;
+  let d = depth;
+  let h = top_y;
+  let leg_x = w * 0.5 - 0.11;
+  let leg_z = d * 0.5 - 0.11;
+  let top = exp8_paint(
+    mat4_translation(vec3(0.0, h - 0.0225, 0.0))
+      * geometry_rounded_box(vec3(w, 0.045, d), 0.02,
+          detail_segments(3.0, detail).n),
+    "top", wood, 1.0, 0.38).parts;
+  let runner_mesh = exp8_paint(
+    mat4_translation(vec3(0.0, h, 0.0))
+      * cushion(vec3(w * 0.74, 0.012, 0.36), 0.006,
+          detail_segments(1.0, detail).n).parts,
+    "runner", runner, 1.0, 0.9).parts;
+  let apron_y = h - 0.10;
+  let aprons = exp8_paint(
+    mat4_translation(vec3(0.0, apron_y, d * 0.5 - 0.06))
+      * molding_bar(w - 0.22, 0.11, 0.035).parts
+    + mat4_translation(vec3(0.0, apron_y, -(d * 0.5 - 0.06)))
+      * mat4_rotation_y(pi)
+      * molding_bar(w - 0.22, 0.11, 0.035).parts
+    + collect i in range(2) {
+        let sx = if i == 0 { 1.0 } else { -1.0 };
+        mat4_translation(vec3(sx * (w * 0.5 - 0.06),
+                              apron_y, 0.0))
+          * mat4_rotation_y(sx * pi * 0.5)
+          * molding_bar(d - 0.22, 0.11, 0.035).parts
+      },
+    "aprons", wood, 1.0, 0.42).parts;
+  let legs = exp8_paint(
+    collect k in range(4) {
+      let sx = if k % 2 == 0 { 1.0 } else { -1.0 };
+      let sz = if k < 2 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(sx * leg_x, 0.0, sz * leg_z))
+        * turned_leg(h - 0.045, 0.050,
+            detail_segments(16.0, detail).n).parts
+    },
+    "legs", wood, 1.0, 0.42).parts;
+  let stretchers = exp8_paint(
+    collect i in range(2) {
+      let sx = if i == 0 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(sx * leg_x, 0.17, 0.0))
+        * mat4_rotation_x(pi * 0.5)
+        * geometry_cylinder(0.016, leg_z * 2.0,
+            detail_segments(12.0, detail).n)
+    }
+    + mat4_translation(vec3(0.0, 0.17, 0.0))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(0.016, leg_x * 2.0,
+          detail_segments(12.0, detail).n),
+    "stretchers", wood, 1.0, 0.42).parts;
+  let collars = exp8_paint(
+    collect k in range(4) {
+      let sx = if k % 2 == 0 { 1.0 } else { -1.0 };
+      let sz = if k < 2 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(sx * leg_x, h - 0.17, sz * leg_z))
+        * geometry_torus(0.034, 0.008,
+            detail_segments(18.0, detail).n,
+            detail_segments(8.0, detail).n)
+    },
+    "collars", brass, 1.0, 0.30).parts;
+  return (parts: top + runner_mesh + aprons + legs
+            + stretchers + collars,
+          top_y: h,
+          runner_top_y: h + 0.012,
+          top_frame: frame_translation(vec3(0.0, h, 0.0)),
+          footprint_min: vec3(-w * 0.5, 0.0, -d * 0.5),
+          footprint_max: vec3(w * 0.5, 0.0, d * 0.5),
+          width: w, depth: d);
+}
+
+// Dining chair: turned front legs, swept rear posts leaning
+// back, upholstered seat cushion and back panel with brass
+// studs, curved top rail, stretchers, brass finials.
+// Front +Z (the sitter faces +Z, backrest at -Z).
+// seat_y is the cushion top surface; back_h is measured
+// from seat_y to the top of the rear posts (finials above).
+// Face groups: frame / seat / back / studs / finials.
+compound exp8_dining_chair(seat_w: f32, seat_d: f32,
+                           seat_y: f32, back_h: f32,
+                           wood: vec3, fabric: vec3,
+                           brass: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, seat_y: f32,
+        seat_frame: frame, back_top_frame: frame,
+        footprint_min: vec3, footprint_max: vec3) {
+  require "0.42 <= seat_w <= 0.62"
+    seat_w >= 0.42 && seat_w <= 0.62;
+  require "0.40 <= seat_d <= 0.56"
+    seat_d >= 0.40 && seat_d <= 0.56;
+  require "0.40 <= seat_y <= 0.56"
+    seat_y >= 0.40 && seat_y <= 0.56;
+  require "0.35 <= back_h <= 0.68"
+    back_h >= 0.35 && back_h <= 0.68;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let w = seat_w;
+  let d = seat_d;
+  let sy = seat_y;
+  let post_x = w * 0.5 - 0.045;
+  let post_z0 = -(d * 0.5 - 0.045);
+  let lean = 0.075;
+  let post_top_y = sy + back_h;
+  let post_top_z = post_z0 - lean;
+  let front_legs = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * post_x, 0.0, d * 0.5 - 0.045))
+      * turned_leg(sy - 0.10, 0.034,
+          detail_segments(16.0, detail).n).parts
+  };
+  let rear_posts = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    let path = collect j in range(13) {
+      let t = f32(j) / 12.0;
+      let bend = if t < 0.55 { 0.0 }
+        else { (t - 0.55) / 0.45 };
+      vec3(sx * post_x, t * post_top_y,
+           post_z0 - lean * bend * bend)
+    };
+    geometry_sweep_tube(path, 0.022,
+      detail_segments(12.0, detail).n)
+  };
+  let seat_base = mat4_translation(vec3(0.0, sy - 0.085, 0.0))
+    * geometry_rounded_box(vec3(w, 0.05, d - 0.02), 0.015,
+        detail_segments(2.0, detail).n);
+  let top_rail = mat4_translation(
+      vec3(0.0, post_top_y - 0.05, post_top_z))
+    * curved_rail(post_x * 2.0 + 0.02, 0.045, 0.020,
+        detail_segments(12.0, detail).n).parts;
+  let low_rail = mat4_translation(
+      vec3(0.0, sy + 0.055, post_z0 - 0.012))
+    * mat4_rotation_z(pi * 0.5)
+    * geometry_cylinder(0.014, post_x * 2.0,
+        detail_segments(12.0, detail).n);
+  let stretchers = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * post_x, 0.16, 0.0))
+      * mat4_rotation_x(pi * 0.5)
+      * geometry_cylinder(0.012, d - 0.09,
+          detail_segments(12.0, detail).n)
+  } + mat4_translation(vec3(0.0, 0.21, d * 0.5 - 0.045))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(0.012, post_x * 2.0,
+          detail_segments(12.0, detail).n);
+  let frame_mesh = exp8_paint(
+    front_legs + rear_posts + seat_base + top_rail + low_rail
+      + stretchers,
+    "frame", wood, 1.0, 0.42).parts;
+  let seat = exp8_paint(
+    mat4_translation(vec3(0.0, sy - 0.06, 0.005))
+      * cushion(vec3(w - 0.02, 0.06, d - 0.04), 0.028,
+          detail_segments(3.0, detail).n).parts,
+    "seat", fabric, 1.0, 0.85).parts;
+  let back_h_panel = back_h - 0.16;
+  let back = exp8_paint(
+    mat4_translation(vec3(0.0, sy + 0.10, post_z0 + 0.028))
+      * mat4_rotation_x(-0.10)
+      * cushion(vec3(w - 0.11, back_h_panel, 0.07), 0.032,
+          detail_segments(3.0, detail).n).parts,
+    "back", fabric, 1.0, 0.85).parts;
+  let studs = exp8_paint(
+    collect i in range(7) {
+      let t = f32(i) / 6.0;
+      mat4_translation(vec3(
+        (t - 0.5) * (w - 0.16),
+        sy + 0.10 + back_h_panel - 0.035,
+        post_z0 + 0.028 + 0.038
+          - (back_h_panel - 0.035) * 0.10))
+        * geometry_sphere(0.007,
+            detail_segments(8.0, detail).n,
+            detail_segments(6.0, detail).n)
+    },
+    "studs", brass, 1.0, 0.30).parts;
+  let finials = exp8_paint(
+    collect i in range(2) {
+      let sx = if i == 0 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(sx * post_x, post_top_y,
+                            post_top_z))
+        * knob(0.024, 0.055,
+            detail_segments(12.0, detail).n).parts
+    },
+    "finials", brass, 1.0, 0.30).parts;
+  return (parts: frame_mesh + seat + back + studs + finials,
+          top_y: post_top_y + 0.055,
+          seat_y: sy,
+          seat_frame: frame_translation(vec3(0.0, sy, 0.0)),
+          back_top_frame: frame_translation(
+            vec3(0.0, post_top_y, post_top_z)),
+          footprint_min: vec3(-w * 0.5, 0.0,
+                              post_top_z - 0.03),
+          footprint_max: vec3(w * 0.5, 0.0, d * 0.5));
+}
+
+// Pendant lamp: ceiling canopy, rod, open bell shade with a
+// warm emissive inner shell and an emissive bulb under the
+// rim.  Origin is the floor centre below the lamp (x/z
+// centre, y = 0 floor); drop is ceiling to shade bottom rim,
+// so shade_bottom_y = ceiling_y - drop.  Face groups:
+// canopy / rod / shade / shade_inner / socket / bulb.
+compound exp8_pendant_lamp(ceiling_y: f32, drop: f32,
+                           shade_r: f32, shade_h: f32,
+                           metal: vec3, shade_color: vec3,
+                           glow: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, shade_bottom_y: f32,
+        bulb_y: f32, mount_frame: frame, bulb_frame: frame,
+        drop: f32, shade_r: f32) {
+  require "2.2 <= ceiling_y <= 3.6"
+    ceiling_y >= 2.2 && ceiling_y <= 3.6;
+  require "0.45 <= drop <= 1.7" drop >= 0.45 && drop <= 1.7;
+  require "0.12 <= shade_r <= 0.36"
+    shade_r >= 0.12 && shade_r <= 0.36;
+  require "0.14 <= shade_h <= 0.42"
+    shade_h >= 0.14 && shade_h <= 0.42;
+  require "drop > shade_h + 0.22" drop > shade_h + 0.22;
+  require "shade bottom above 1.05"
+    ceiling_y - drop > 1.05;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let bottom = ceiling_y - drop;
+  let top = bottom + shade_h;
+  let seg = detail_segments(32.0, detail).n;
+  let canopy_profile = [
+    vec3(0.0, ceiling_y - 0.075, 0.0),
+    vec3(0.030, ceiling_y - 0.075, 0.0),
+    vec3(0.068, ceiling_y - 0.035, 0.0),
+    vec3(0.075, ceiling_y - 0.008, 0.0),
+    vec3(0.0, ceiling_y, 0.0),
+  ];
+  let canopy = exp8_paint(
+    geometry_lathe_profile(canopy_profile,
+      detail_segments(28.0, detail).n),
+    "canopy", metal, 1.0, 0.32).parts;
+  let rod_len = ceiling_y - 0.06 - top;
+  let rod = exp8_paint(
+    mat4_translation(vec3(0.0, top + rod_len * 0.5, 0.0))
+      * geometry_cylinder(0.008, rod_len + 0.04,
+          detail_segments(12.0, detail).n)
+    + mat4_translation(vec3(0.0, top + rod_len * 0.45, 0.0))
+      * geometry_torus(0.024, 0.007,
+          detail_segments(18.0, detail).n,
+          detail_segments(8.0, detail).n),
+    "rod", metal, 1.0, 0.32).parts;
+  // Bell profile as stacked lathe bands, rim to neck.
+  let shade_outer = collect i in range(9) {
+    let t0 = f32(i) / 9.0;
+    let t1 = f32(i + 1) / 9.0;
+    let r0 = shade_r * (1.0 - 0.66 * pow(t0, 1.6));
+    let r1 = shade_r * (1.0 - 0.66 * pow(t1, 1.6));
+    geometry_lathe_band(r0, r1, bottom + shade_h * t0,
+                        bottom + shade_h * t1, seg)
+  };
+  let rim = mat4_translation(vec3(0.0, bottom, 0.0))
+    * geometry_torus(shade_r, 0.008, seg,
+        detail_segments(8.0, detail).n);
+  let neck = mat4_translation(vec3(0.0, top + 0.012, 0.0))
+    * geometry_cylinder(shade_r * 0.36, 0.045,
+        detail_segments(20.0, detail).n);
+  let shade_mesh = exp8_paint(shade_outer + rim + neck,
+    "shade", shade_color, 1.0, 0.45).parts;
+  let shade_inner = exp8_paint_glow(
+    collect i in range(9) {
+      let t0 = f32(i) / 9.0;
+      let t1 = f32(i + 1) / 9.0;
+      let r0 = shade_r * (1.0 - 0.66 * pow(t0, 1.6)) - 0.007;
+      let r1 = shade_r * (1.0 - 0.66 * pow(t1, 1.6)) - 0.007;
+      geometry_lathe_band(r0, r1, bottom + shade_h * t0,
+                          bottom + shade_h * t1, seg)
+    },
+    "shade_inner", vec3(0.85, 0.72, 0.52), 1.0, 0.9,
+    glow * 0.35).parts;
+  let bulb_r = min(0.046, shade_r * 0.30);
+  let bulb_y = bottom + 0.018;
+  let socket = exp8_paint(
+    mat4_translation(vec3(0.0, bulb_y + bulb_r + 0.03, 0.0))
+      * geometry_cylinder(0.020, 0.07,
+          detail_segments(16.0, detail).n),
+    "socket", metal, 1.0, 0.35).parts;
+  let bulb = exp8_paint_glow(
+    mat4_translation(vec3(0.0, bulb_y, 0.0))
+      * mat4_scale(vec3(1.0, 1.18, 1.0))
+      * geometry_sphere(bulb_r,
+          detail_segments(20.0, detail).n,
+          detail_segments(14.0, detail).n),
+    "bulb", vec3(0.92, 0.78, 0.55), 1.0, 0.4,
+    glow * 2.4).parts;
+  return (parts: canopy + rod + shade_mesh + shade_inner
+            + socket + bulb,
+          top_y: ceiling_y,
+          shade_bottom_y: bottom,
+          bulb_y: bulb_y,
+          mount_frame: frame_translation(
+            vec3(0.0, ceiling_y, 0.0)),
+          bulb_frame: frame_translation(
+            vec3(0.0, bulb_y, 0.0)),
+          drop: drop, shade_r: shade_r);
+}
+
+// Sideboard / china cabinet: bun feet, lower solid doors,
+// counter slab with a decanter set, upper glass doors over
+// shelves of standing plates, molding cornice.  Front +Z.
+// counter_y is the counter top surface.  Face groups:
+// feet / carcass / counter / doors / glass / handles /
+// shelves / dishes / cornice / decanter.
+compound exp8_sideboard(width: f32, depth: f32, height: f32,
+                        doors: i32, wood: vec3, brass: vec3,
+                        glass_color: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, counter_y: f32,
+        counter_frame: frame, footprint_min: vec3,
+        footprint_max: vec3, width: f32, depth: f32,
+        height: f32) {
+  require "1.0 <= width <= 2.4" width >= 1.0 && width <= 2.4;
+  require "0.35 <= depth <= 0.62"
+    depth >= 0.35 && depth <= 0.62;
+  require "1.25 <= height <= 2.05"
+    height >= 1.25 && height <= 2.05;
+  require "2 <= doors <= 4" doors >= 2 && doors <= 4;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let w = width;
+  let d = depth;
+  let h = height;
+  let lower_top = h * 0.50;
+  let counter_y = lower_top + 0.035;
+  let upper_d = d - 0.09;
+  let upper_z = -0.035;
+  let upper_top = h - 0.07;
+  let door_w = (w - 0.10) / f32(doors);
+  let feet = exp8_paint(
+    collect k in range(4) {
+      let sx = if k % 2 == 0 { 1.0 } else { -1.0 };
+      let sz = if k < 2 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(sx * (w * 0.5 - 0.09), 0.0,
+                            sz * (d * 0.5 - 0.09)))
+        * bun_foot(0.055, 0.09,
+            detail_segments(16.0, detail).n).parts
+    },
+    "feet", wood, 1.0, 0.42).parts;
+  let panel = detail_segments(1.0, detail).n;
+  let carcass = exp8_paint(
+    // plinth, lower sides / back / bottom
+    mat4_translation(vec3(0.0, 0.13, 0.0))
+      * geometry_rounded_box(vec3(w - 0.05, 0.09, d - 0.05),
+          0.015, panel)
+    + collect i in range(2) {
+        let sx = if i == 0 { 1.0 } else { -1.0 };
+        mat4_translation(vec3(sx * (w * 0.5 - 0.026),
+                              (0.17 + lower_top) * 0.5, 0.0))
+          * geometry_rounded_box(
+              vec3(0.052, lower_top - 0.17, d - 0.03),
+              0.012, panel)
+      }
+    + mat4_translation(vec3(0.0, (0.17 + lower_top) * 0.5,
+                            -(d * 0.5 - 0.022)))
+      * geometry_box(vec3(w - 0.05, lower_top - 0.17, 0.04))
+    // upper sides / back / top (recessed front)
+    + collect i in range(2) {
+        let sx = if i == 0 { 1.0 } else { -1.0 };
+        mat4_translation(vec3(sx * (w * 0.5 - 0.026),
+                              (counter_y + upper_top) * 0.5,
+                              upper_z))
+          * geometry_rounded_box(
+              vec3(0.052, upper_top - counter_y, upper_d),
+              0.012, panel)
+      }
+    + mat4_translation(vec3(0.0, (counter_y + upper_top) * 0.5,
+                            upper_z - upper_d * 0.5 + 0.02))
+      * geometry_box(vec3(w - 0.05, upper_top - counter_y,
+                          0.04))
+    + mat4_translation(vec3(0.0, upper_top - 0.02, upper_z))
+      * geometry_rounded_box(vec3(w - 0.03, 0.04, upper_d),
+          0.012, panel),
+    "carcass", wood, 1.0, 0.42).parts;
+  let counter = exp8_paint(
+    mat4_translation(vec3(0.0, lower_top + 0.0175, 0.0))
+      * geometry_rounded_box(vec3(w + 0.04, 0.035, d + 0.04),
+          0.015, panel),
+    "counter", wood, 1.0, 0.36).parts;
+  let lower_door_h = lower_top - 0.22;
+  let lower_doors = collect i in range(doors) {
+    let cx = -w * 0.5 + 0.05 + door_w * (f32(i) + 0.5);
+    mat4_translation(vec3(cx, 0.19 + lower_door_h * 0.5,
+                          d * 0.5 - 0.018))
+      * geometry_rounded_box(
+          vec3(door_w - 0.035, lower_door_h, 0.032),
+          0.012, panel)
+    + mat4_translation(vec3(cx, 0.19 + lower_door_h * 0.5,
+                            d * 0.5 + 0.002))
+      * geometry_rounded_box(
+          vec3(door_w - 0.16, lower_door_h - 0.16, 0.018),
+          0.010, panel)
+  };
+  let upper_door_h = upper_top - counter_y - 0.07;
+  let upper_cy = counter_y + 0.035 + upper_door_h * 0.5;
+  let upper_front_z = upper_z + upper_d * 0.5;
+  let upper_frames = collect i in range(doors) {
+    let cx = -w * 0.5 + 0.05 + door_w * (f32(i) + 0.5);
+    let fw = door_w - 0.035;
+    collect s in range(2) {
+      let sx = if s == 0 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(cx + sx * (fw * 0.5 - 0.026),
+                            upper_cy, upper_front_z - 0.014))
+        * geometry_rounded_box(vec3(0.052, upper_door_h, 0.03),
+            0.010, panel)
+    }
+    + collect s in range(3) {
+        let ty = if s == 0 { -0.5 }
+          else { if s == 1 { 0.0 } else { 0.5 } };
+        mat4_translation(vec3(cx,
+                              upper_cy + ty * (upper_door_h
+                                - 0.052),
+                              upper_front_z - 0.014))
+          * geometry_rounded_box(vec3(fw, 0.052, 0.03),
+              0.010, panel)
+      }
+  };
+  let doors_mesh = exp8_paint(lower_doors + upper_frames,
+    "doors", wood, 1.0, 0.40).parts;
+  let glass = exp8_paint(
+    collect i in range(doors) {
+      let cx = -w * 0.5 + 0.05 + door_w * (f32(i) + 0.5);
+      mat4_translation(vec3(cx, upper_cy,
+                            upper_front_z - 0.016))
+        * geometry_box(vec3(door_w - 0.10,
+                            upper_door_h - 0.06, 0.006))
+    },
+    "glass", glass_color, 0.26, 0.06).parts;
+  let handles = exp8_paint(
+    collect i in range(doors) {
+      let cx = -w * 0.5 + 0.05 + door_w * (f32(i) + 0.5);
+      let edge = if i % 2 == 0 { 1.0 } else { -1.0 };
+      mat4_translation(vec3(cx + edge * (door_w * 0.5 - 0.075),
+                            0.19 + lower_door_h - 0.09,
+                            d * 0.5 + 0.008))
+        * mat4_rotation_x(pi * 0.5)
+        * knob(0.019, 0.042,
+            detail_segments(12.0, detail).n).parts
+      + mat4_translation(vec3(
+            cx + edge * (door_w * 0.5 - 0.075),
+            counter_y + 0.14, upper_front_z + 0.002))
+        * mat4_rotation_x(pi * 0.5)
+        * knob(0.017, 0.038,
+            detail_segments(16.0, detail).n).parts
+    },
+    "handles", brass, 1.0, 0.30).parts;
+  let shelf_ys = [counter_y + (upper_top - counter_y) * 0.36,
+                  counter_y + (upper_top - counter_y) * 0.68];
+  let shelves = exp8_paint(
+    collect i in range(2) {
+      mat4_translation(vec3(0.0, shelf_ys[i], upper_z))
+        * geometry_rounded_box(
+            vec3(w - 0.11, 0.026, upper_d - 0.06),
+            0.008, panel)
+    },
+    "shelves", wood, 1.0, 0.45).parts;
+  // Standing plates on the two shelves and the cabinet floor.
+  let plate_rows = [counter_y + 0.10, shelf_ys[0] + 0.115,
+                    shelf_ys[1] + 0.115];
+  let dishes = collect r in range(3) {
+    collect i in range(doors * 3) {
+      let t = (f32(i) + 0.5) / f32(doors * 3);
+      let plate_color = if (i + r) % 3 == 0 {
+          vec3(0.16, 0.30, 0.55)
+        } else { vec3(0.82, 0.78, 0.68) };
+      geometry_material(
+        mat4_translation(vec3((t - 0.5) * (w - 0.30),
+                              plate_rows[r],
+                              upper_z - 0.02))
+          * mat4_rotation_x(pi * 0.5 - 0.16)
+          * geometry_cylinder(0.088, 0.014,
+              detail_segments(20.0, detail).n),
+        plate_color, 1.0, 0.18)
+    }
+  };
+  let dishes_mesh = geometry_prefix(dishes, "dishes");
+  let cornice = exp8_paint(
+    mat4_translation(vec3(0.0, h - 0.035, upper_front_z - 0.01))
+      * molding_bar(w + 0.02, 0.07, 0.045).parts
+    + mat4_translation(vec3(0.0, h - 0.012, upper_z))
+      * geometry_rounded_box(vec3(w + 0.03, 0.028,
+                                  upper_d + 0.05),
+          0.012, panel),
+    "cornice", wood, 1.0, 0.40).parts;
+  // Decanter and two glasses on the counter, front strip.
+  let decanter_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.052, 0.0, 0.0),
+    vec3(0.062, 0.05, 0.0), vec3(0.030, 0.13, 0.0),
+    vec3(0.020, 0.20, 0.0), vec3(0.026, 0.225, 0.0),
+    vec3(0.0, 0.23, 0.0),
+  ];
+  let decanter = exp8_paint(
+    mat4_translation(vec3(-w * 0.32, counter_y, d * 0.5 - 0.10))
+      * geometry_lathe_profile(decanter_profile,
+          detail_segments(20.0, detail).n)
+    + collect i in range(2) {
+        mat4_translation(vec3(-w * 0.32 + 0.13 + f32(i) * 0.10,
+                              counter_y + 0.045,
+                              d * 0.5 - 0.10))
+          * geometry_cylinder(0.032, 0.09,
+              detail_segments(16.0, detail).n)
+      },
+    "decanter", glass_color, 0.38, 0.08).parts;
+  return (parts: feet + carcass + counter + doors_mesh
+            + glass + handles + shelves + dishes_mesh
+            + cornice + decanter,
+          top_y: h,
+          counter_y: counter_y,
+          counter_frame: frame_translation(
+            vec3(0.0, counter_y, d * 0.5 - 0.12)),
+          footprint_min: vec3(-w * 0.5 - 0.02, 0.0,
+                              -d * 0.5 - 0.02),
+          footprint_max: vec3(w * 0.5 + 0.02, 0.0,
+                              d * 0.5 + 0.05),
+          width: w, depth: d, height: h);
+}
+
+// Fruit bowl: lathed shell bowl, ring of fruit with stems
+// and leaves.  Origin is the base centre (sits on a table
+// top_y / runner_top_y).  Face groups: bowl / fruit /
+// stems / leaves.
+compound exp8_fruit_bowl(radius: f32, ceramic: vec3,
+                         detail: f32)
+    -> (parts: geometry, top_y: f32, radius: f32,
+        base_frame: frame) {
+  require "0.10 <= radius <= 0.30"
+    radius >= 0.10 && radius <= 0.30;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let r = radius;
+  let bh = r * 0.58;
+  let profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(0.42 * r, 0.0, 0.0),
+    vec3(0.50 * r, 0.10 * bh, 0.0),
+    vec3(0.86 * r, 0.48 * bh, 0.0),
+    vec3(1.00 * r, 0.86 * bh, 0.0),
+    vec3(0.98 * r, bh, 0.0),
+    vec3(0.88 * r, bh, 0.0),
+    vec3(0.72 * r, 0.58 * bh, 0.0),
+    vec3(0.38 * r, 0.38 * bh, 0.0),
+    vec3(0.0, 0.34 * bh, 0.0),
+  ];
+  let bowl = exp8_paint(
+    geometry_lathe_profile(profile,
+      detail_segments(36.0, detail).n),
+    "bowl", ceramic, 1.0, 0.16).parts;
+  let fr = r * 0.255;
+  let fruit = collect i in range(9) {
+    let ring = if i < 6 { 1.0 } else { 0.42 };
+    let ang = f32(i) * 2.39996;
+    let fy = if i < 6 { bh * 0.92 } else { bh * 0.92 + fr * 1.25 };
+    let fruit_color = if i % 4 == 0 { vec3(0.85, 0.32, 0.05) }
+      else { if i % 4 == 1 { vec3(0.62, 0.06, 0.05) }
+        else { if i % 4 == 2 { vec3(0.35, 0.55, 0.10) }
+          else { vec3(0.90, 0.62, 0.08) } } };
+    geometry_material(
+      mat4_translation(vec3(cos(ang) * r * 0.52 * ring, fy,
+                            sin(ang) * r * 0.52 * ring))
+        * mat4_scale(vec3(1.0, 0.94, 1.0))
+        * geometry_sphere(fr,
+            detail_segments(16.0, detail).n,
+            detail_segments(12.0, detail).n),
+      fruit_color, 1.0, 0.42)
+  };
+  let fruit_mesh = geometry_prefix(fruit, "fruit");
+  let stems = exp8_paint(
+    collect i in range(3) {
+      let ang = f32(i + 6) * 2.39996;
+      mat4_translation(vec3(cos(ang) * r * 0.22,
+                            bh * 0.92 + fr * 2.15,
+                            sin(ang) * r * 0.22))
+        * mat4_rotation_z(0.35)
+        * geometry_cylinder(0.004, 0.045,
+            detail_segments(8.0, detail).n)
+    },
+    "stems", vec3(0.16, 0.10, 0.04), 1.0, 0.8).parts;
+  let leaves = exp8_paint(
+    collect i in range(4) {
+      let ang = f32(i) * 1.7 + 0.4;
+      mat4_translation(vec3(cos(ang) * r * 0.38,
+                            bh * 0.92 + fr * 1.55,
+                            sin(ang) * r * 0.38))
+        * mat4_rotation_y(-ang)
+        * mat4_rotation_z(0.7)
+        * mat4_scale(vec3(1.0, 0.22, 0.45))
+        * geometry_sphere(fr * 0.72,
+            detail_segments(16.0, detail).n,
+            detail_segments(10.0, detail).n)
+    },
+    "leaves", vec3(0.08, 0.32, 0.09), 1.0, 0.7).parts;
+  return (parts: bowl + fruit_mesh + stems + leaves,
+          top_y: bh * 0.92 + fr * 2.4,
+          radius: r,
+          base_frame: frame_identity());
+}
+
+// Table vase: lathed vase, five swept stems fanning out,
+// flower heads with centres, leaves.  Origin is the base
+// centre.  Face groups: vase / stems / flowers / centres /
+// leaves.
+compound exp8_table_vase(height: f32, ceramic: vec3,
+                         flower: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, base_frame: frame) {
+  require "0.14 <= height <= 0.42"
+    height >= 0.14 && height <= 0.42;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let h = height;
+  let profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(0.30 * h, 0.0, 0.0),
+    vec3(0.38 * h, 0.16 * h, 0.0),
+    vec3(0.34 * h, 0.42 * h, 0.0),
+    vec3(0.17 * h, 0.74 * h, 0.0),
+    vec3(0.16 * h, 0.94 * h, 0.0),
+    vec3(0.21 * h, h, 0.0),
+    vec3(0.0, h, 0.0),
+  ];
+  let vase = exp8_paint(
+    geometry_lathe_profile(profile,
+      detail_segments(32.0, detail).n),
+    "vase", ceramic, 1.0, 0.14).parts;
+  let stems = exp8_paint(
+    collect i in range(5) {
+      let ang = f32(i) * 1.25664;
+      let reach = h * (0.34 + 0.10 * sin(f32(i) * 2.3));
+      let path = collect j in range(9) {
+        let t = f32(j) / 8.0;
+        vec3(cos(ang) * reach * t * t,
+             h * 0.82 + h * 0.62 * t,
+             sin(ang) * reach * t * t)
+      };
+      geometry_sweep_tube(path, 0.0045,
+        detail_segments(8.0, detail).n)
+    },
+    "stems", vec3(0.09, 0.30, 0.08), 1.0, 0.75).parts;
+  let flowers = exp8_paint(
+    collect i in range(5) {
+      let ang = f32(i) * 1.25664;
+      let reach = h * (0.34 + 0.10 * sin(f32(i) * 2.3));
+      mat4_translation(vec3(cos(ang) * reach, h * 1.46,
+                            sin(ang) * reach))
+        * mat4_scale(vec3(1.0, 0.72, 1.0))
+        * geometry_sphere(h * 0.115,
+            detail_segments(18.0, detail).n,
+            detail_segments(12.0, detail).n)
+    },
+    "flowers", flower, 1.0, 0.8).parts;
+  let centres = exp8_paint(
+    collect i in range(5) {
+      let ang = f32(i) * 1.25664;
+      let reach = h * (0.34 + 0.10 * sin(f32(i) * 2.3));
+      mat4_translation(vec3(cos(ang) * reach, h * 1.50,
+                            sin(ang) * reach))
+        * geometry_sphere(h * 0.045,
+            detail_segments(12.0, detail).n,
+            detail_segments(10.0, detail).n)
+    },
+    "centres", vec3(0.85, 0.58, 0.10), 1.0, 0.8).parts;
+  let leaves = exp8_paint(
+    collect i in range(4) {
+      let ang = f32(i) * 1.7 + 0.9;
+      mat4_translation(vec3(cos(ang) * h * 0.20, h * 1.02,
+                            sin(ang) * h * 0.20))
+        * mat4_rotation_y(-ang)
+        * mat4_rotation_z(0.85)
+        * mat4_scale(vec3(1.0, 0.20, 0.42))
+        * geometry_sphere(h * 0.13,
+            detail_segments(16.0, detail).n,
+            detail_segments(10.0, detail).n)
+    },
+    "leaves", vec3(0.08, 0.32, 0.09), 1.0, 0.7).parts;
+  return (parts: vase + stems + flowers + centres + leaves,
+          top_y: h * 1.55,
+          base_frame: frame_identity());
+}
+
+// Place setting: dinner plate with a smaller plate on it,
+// cup with a torus handle, fork and knife, folded napkin.
+// Origin is the plate centre at tabletop level; the diner
+// sits at +Z of the setting (cup at back-right, -Z/+X).
+// Face groups: plates / cup / cutlery / napkin.
+compound exp8_place_setting(plate_r: f32, ceramic: vec3,
+                            metal: vec3, napkin: vec3,
+                            detail: f32)
+    -> (parts: geometry, top_y: f32,
+        footprint_min: vec3, footprint_max: vec3) {
+  require "0.09 <= plate_r <= 0.18"
+    plate_r >= 0.09 && plate_r <= 0.18;
+  require "0.25 <= detail <= 2" detail >= 0.25 && detail <= 2.0;
+  let r = plate_r;
+  let seg = detail_segments(28.0, detail).n;
+  let plate_profile = [
+    vec3(0.0, 0.004, 0.0),
+    vec3(0.45 * r, 0.004, 0.0),
+    vec3(0.52 * r, 0.0, 0.0),
+    vec3(0.80 * r, 0.10 * r, 0.0),
+    vec3(1.00 * r, 0.20 * r, 0.0),
+    vec3(0.96 * r, 0.23 * r, 0.0),
+    vec3(0.72 * r, 0.13 * r, 0.0),
+    vec3(0.0, 0.09 * r, 0.0),
+  ];
+  let plates = exp8_paint(
+    geometry_lathe_profile(plate_profile, seg)
+    + mat4_translation(vec3(0.0, 0.016, 0.0))
+      * mat4_scale(vec3(0.68, 0.8, 0.68))
+      * geometry_lathe_profile(plate_profile, seg),
+    "plates", ceramic, 1.0, 0.15).parts;
+  let cup_profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(0.26 * r, 0.0, 0.0),
+    vec3(0.34 * r, 0.10 * r, 0.0),
+    vec3(0.38 * r, 0.46 * r, 0.0),
+    vec3(0.40 * r, 0.52 * r, 0.0),
+    vec3(0.0, 0.52 * r, 0.0),
+  ];
+  let cup_x = r * 1.35;
+  let cup_z = -r * 0.60;
+  let cup = exp8_paint(
+    mat4_translation(vec3(cup_x, 0.0, cup_z))
+      * geometry_lathe_profile(cup_profile,
+          detail_segments(22.0, detail).n)
+    + mat4_translation(vec3(cup_x + r * 0.42, r * 0.28, cup_z))
+      * mat4_rotation_y(pi * 0.5)
+      * geometry_torus(r * 0.20, r * 0.045,
+          detail_segments(20.0, detail).n,
+          detail_segments(8.0, detail).n),
+    "cup", ceramic, 1.0, 0.15).parts;
+  let cutlery = exp8_paint(
+    collect i in range(2) {
+      let sx = if i == 0 { -1.0 } else { 1.0 };
+      mat4_translation(vec3(sx * r * 1.28, 0.006, r * 0.10))
+        * mat4_scale(vec3(1.0, 0.35, 1.0))
+        * mat4_rotation_x(pi * 0.5)
+        * geometry_cylinder(r * 0.075, r * 1.25,
+            detail_segments(14.0, detail).n)
+      + mat4_translation(vec3(sx * r * 1.28, 0.005,
+                              -r * 0.62))
+        * geometry_rounded_box(vec3(r * 0.17, 0.008, r * 0.42),
+            0.004, detail_segments(2.0, detail).n)
+    },
+    "cutlery", metal, 1.0, 0.22).parts;
+  let napkin_mesh = exp8_paint(
+    mat4_translation(vec3(-r * 0.15, 0.030, r * 0.05))
+      * mat4_rotation_y(0.35)
+      * cushion(vec3(r * 0.85, 0.016, r * 0.60), 0.008,
+          detail_segments(2.0, detail).n).parts,
+    "napkin", napkin, 1.0, 0.92).parts;
+  return (parts: plates + cup + cutlery + napkin_mesh,
+          top_y: r * 0.55,
+          footprint_min: vec3(-r * 1.45, 0.0, -r * 1.15),
+          footprint_max: vec3(r * 1.85, 0.0, r * 1.05));
+}

@@ -1,0 +1,189 @@
+// Experiment 8 (author B) verification scene: dining set
+// from lib/exp8_dining.scene arranged as one room corner.
+// Table centre at origin, sideboard against the back (-Z)
+// wall, pendant over the table, four chairs, tabletop
+// smalls placed from the published top_y / runner_top_y
+// ports (no re-stated heights).
+
+import "../lib/exp8_dining.scene";
+
+scene(detail: f32 = 1.0 in [0.25, 2.0]) {
+  let wood = vec3(0.23, 0.13, 0.07);
+  let wood_light = vec3(0.42, 0.27, 0.14);
+  let fabric = vec3(0.16, 0.30, 0.28);
+  let runner = vec3(0.55, 0.20, 0.14);
+  let brass = vec3(0.62, 0.42, 0.14);
+  let ceramic = vec3(0.82, 0.78, 0.68);
+
+  let table = exp8_dining_table(
+    width: 1.80, depth: 0.95, top_y: 0.75,
+    wood: wood, runner: runner, brass: brass,
+    detail: detail);
+  let table_g = geometry_prefix(table.parts, "dining/table");
+
+  // Four chairs: near side (+Z) faces -Z, far side faces +Z.
+  let chair_a = exp8_dining_chair(
+    seat_w: 0.50, seat_d: 0.48, seat_y: 0.47, back_h: 0.50,
+    wood: wood, fabric: fabric, brass: brass,
+    detail: detail);
+  // Per-chair numbered prefixes: one shared prefix would
+  // merge all four chairs into single AABB groups spanning
+  // the table, and geometry_penetration would false-positive.
+  let chairs =
+    geometry_prefix_numbered(
+      frame_translation(vec3(-0.46, 0.0, 0.80))
+        * frame_rotation_y(pi) * chair_a.parts,
+      "dining/chairs/chair", 1.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(0.46, 0.0, 0.80))
+        * frame_rotation_y(pi) * chair_a.parts,
+      "dining/chairs/chair", 2.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(-0.46, 0.0, -0.80))
+        * chair_a.parts,
+      "dining/chairs/chair", 3.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(0.46, 0.0, -0.80))
+        * chair_a.parts,
+      "dining/chairs/chair", 4.0);
+
+  let sideboard = exp8_sideboard(
+    width: 1.70, depth: 0.46, height: 1.78, doors: 3,
+    wood: wood_light, brass: brass,
+    glass_color: vec3(0.55, 0.75, 0.85), detail: detail);
+  let sideboard_g = geometry_prefix(
+    frame_translation(vec3(0.0, 0.0, -1.62))
+      * sideboard.parts,
+    "dining/sideboard");
+
+  let lamp = exp8_pendant_lamp(
+    ceiling_y: 2.60, drop: 0.88, shade_r: 0.27,
+    shade_h: 0.26, metal: brass,
+    shade_color: vec3(0.10, 0.22, 0.20),
+    glow: vec3(1.0, 0.72, 0.42), detail: detail);
+  let lamp_g = geometry_prefix(lamp.parts, "dining/pendant");
+
+  // Tabletop smalls sit on the published heights.
+  let bowl = exp8_fruit_bowl(radius: 0.20,
+    ceramic: vec3(0.16, 0.30, 0.55), detail: detail);
+  let bowl_g = geometry_prefix(
+    frame_translation(vec3(0.18, table.runner_top_y, 0.0))
+      * bowl.parts,
+    "dining/fruit_bowl");
+  let vase = exp8_table_vase(height: 0.26,
+    ceramic: vec3(0.55, 0.20, 0.14),
+    flower: vec3(0.78, 0.36, 0.42), detail: detail);
+  let vase_g = geometry_prefix(
+    frame_translation(vec3(-0.52, table.runner_top_y, 0.0))
+      * vase.parts,
+    "dining/vase");
+  let setting = exp8_place_setting(plate_r: 0.135,
+    ceramic: ceramic, metal: vec3(0.70, 0.72, 0.75),
+    napkin: vec3(0.80, 0.74, 0.60), detail: detail);
+  let settings =
+    geometry_prefix_numbered(
+      frame_translation(vec3(-0.46, table.top_y, 0.330))
+        * setting.parts,
+      "dining/settings/setting", 1.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(0.46, table.top_y, 0.330))
+        * setting.parts,
+      "dining/settings/setting", 2.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(-0.46, table.top_y, -0.330))
+        * frame_rotation_y(pi) * setting.parts,
+      "dining/settings/setting", 3.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(0.46, table.top_y, -0.330))
+        * frame_rotation_y(pi) * setting.parts,
+      "dining/settings/setting", 4.0);
+
+  // Room shell for the render: floor slab and back wall.
+  let floor_g = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, -0.025, 0.0))
+        * geometry_rounded_box(vec3(4.6, 0.05, 4.2),
+            0.01, 2.0),
+      vec3(0.36, 0.24, 0.14), 1.0, 0.6),
+    "room/floor");
+  let wall_g = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, 1.30, -1.92))
+        * geometry_box(vec3(4.6, 2.6, 0.08))
+      + mat4_translation(vec3(0.0, 0.45, -1.875))
+        * geometry_box(vec3(4.6, 0.90, 0.015)),
+      vec3(0.72, 0.66, 0.55), 1.0, 0.92),
+    "room/wall");
+
+  let room = table_g + chairs + sideboard_g + lamp_g
+    + bowl_g + vase_g + settings + floor_g + wall_g;
+  geometry "exp8_dining" room;
+
+  // --- verification ---
+  assert "all faces materialed"
+    geometry_unmaterialed_face_count(room) == 0.0;
+  assert "all faces pathed"
+    geometry_unpathed_face_count(room) == 0.0;
+  assert "lamp glows (emissive faces)"
+    geometry_emissive_face_count(
+      geometry_filter_path(room, "dining/pendant")) > 100.0;
+  assert "bulb emissive strength > 1"
+    geometry_max_emissive(room) > 1.0;
+  assert "glass doors transparent"
+    geometry_transparent_face_count(
+      geometry_filter_path(room, "dining/sideboard/glass"))
+      > 0.0;
+  assert "min opacity is glass-like"
+    geometry_min_opacity(room) < 0.40;
+  assert "table top surface at top_y port"
+    abs(geometry_bounds_max(
+      geometry_filter_path(room, "dining/table/top")).y
+      - table.top_y) < 0.002;
+  assert "runner top at runner_top_y port"
+    abs(geometry_bounds_max(
+      geometry_filter_path(room, "dining/table/runner")).y
+      - table.runner_top_y) < 0.002;
+  assert "chair seat cushion top at seat_y port"
+    abs(geometry_bounds_max(
+      geometry_filter_path(chair_a.parts, "seat")).y
+      - chair_a.seat_y) < 0.002;
+  assert "pendant shade rim at shade_bottom_y port"
+    abs(geometry_bounds_min(
+      geometry_filter_path(lamp.parts, "shade")).y
+      - lamp.shade_bottom_y) < 0.010;
+  assert "sideboard top at top_y port"
+    abs(geometry_bounds_max(sideboard.parts).y
+      - sideboard.top_y) < 0.005;
+  assert "table footprint width"
+    abs((table.footprint_max.x - table.footprint_min.x)
+      - 1.80) < 0.001;
+  assert "chairs clear of table (group AABB)"
+    geometry_penetration(chairs, table_g) <= 0.001;
+  assert "chairs clear of sideboard"
+    geometry_penetration(chairs, sideboard_g) <= 0.001;
+  assert "pendant clear above table"
+    geometry_penetration(lamp_g, table_g) < -0.5;
+  assert "bowl rests on runner (contact, no sink)"
+    geometry_penetration(bowl_g, table_g) <= 0.001;
+  assert "settings rest on tabletop"
+    geometry_penetration(settings, table_g) <= 0.001;
+  // Budget at detail 1.0 is 60000 faces; tessellation
+  // scales roughly with detail^2 (rounded boxes), structure
+  // does not, hence the constant term.
+  assert "face budget"
+    geometry_face_count(room)
+      <= 20000.0 + 40000.0 * detail * detail;
+  assert "detail 0.5 reduces table faces"
+    geometry_face_count(exp8_dining_table(
+      width: 1.80, depth: 0.95, top_y: 0.75, wood: wood,
+      runner: runner, brass: brass, detail: 0.5).parts)
+    < geometry_face_count(exp8_dining_table(
+      width: 1.80, depth: 0.95, top_y: 0.75, wood: wood,
+      runner: runner, brass: brass, detail: 1.0).parts);
+
+  output geometry_face_count(room);
+  output table.top_y;
+  output chair_a.seat_y;
+  output lamp.shade_bottom_y;
+  output sideboard.counter_y;
+}

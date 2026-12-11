@@ -1,0 +1,234 @@
+// Experiment 8 integration: entryway pieces (author A,
+// lib/exp8_entry.scene) and dining pieces (author B,
+// lib/exp8_dining.scene) placed unedited into one room.
+// Both authors worked blind from SPEC.md + lib/*.scene only;
+// this scene only adds the room shell (plank floor, back wall
+// with a window, left wall) and placement transforms.
+// Room: x in [-3.6, 3.6], back wall front face z = -2.30,
+// floor top y = 0, ceiling reference y = 2.60.
+
+import "../lib/exp8_entry.scene";
+import "../lib/exp8_dining.scene";
+import "../lib/wall.scene";
+import "../lib/procedural.scene";
+
+scene(detail: f32 = 1.0 in [0.25, 2.0]) {
+  let walnut = vec3(0.23, 0.13, 0.07);
+  let oak = vec3(0.42, 0.27, 0.14);
+  let brass = vec3(0.58, 0.40, 0.14);
+  let fabric = vec3(0.16, 0.29, 0.29);
+  let iron = vec3(0.13, 0.14, 0.15);
+  let ceramic = vec3(0.82, 0.78, 0.68);
+
+  // ---- author A: entryway along the back-left wall ----
+  let cabinet = exp8_shoe_cabinet(
+    width: 1.1, depth: 0.36, height: 1.08, doors: 2,
+    wood: walnut, brass: brass, detail: detail);
+  let mirror = exp8_wall_mirror(
+    width: 0.62, height: 0.98, center_y: 1.72,
+    wood: walnut, brass: brass, detail: detail);
+  let wall_lamp = exp8_wall_lamp(
+    mount_y: 1.88, reach: 0.27, brass: brass,
+    shade: vec3(0.07, 0.19, 0.15),
+    glow: vec3(3.2, 1.9, 0.8), detail: detail);
+  let bench = exp8_entry_bench(
+    width: 1.0, depth: 0.38, seat_h: 0.46,
+    wood: oak, fabric: fabric, brass: brass, detail: detail);
+  let stand = exp8_umbrella_stand(
+    radius: 0.16, height: 0.58, umbrellas: 2,
+    metal: iron, brass: brass,
+    fabric_a: vec3(0.45, 0.10, 0.08),
+    fabric_b: vec3(0.08, 0.14, 0.35), detail: detail);
+
+  // Mirror back sits at local z = -0.02, lamp plate back at
+  // local z = 0 (author A's comments); both go on the wall
+  // face z = -2.30.
+  let entry =
+    geometry_prefix(
+      frame_translation(vec3(-2.45, 0.0, -2.09))
+        * cabinet.parts, "entry/shoe_cabinet")
+    + geometry_prefix(
+      frame_translation(vec3(-2.45, 0.0, -2.28))
+        * mirror.parts, "entry/mirror")
+    + geometry_prefix(
+      frame_translation(vec3(-1.78, 0.0, -2.30))
+        * wall_lamp.parts, "entry/lamp")
+    + geometry_prefix(
+      frame_translation(vec3(-1.15, 0.0, -2.09))
+        * bench.parts, "entry/bench")
+    + geometry_prefix(
+      frame_translation(vec3(-3.32, 0.0, -2.02))
+        * stand.parts, "entry/umbrella_stand");
+
+  // ---- author B: dining set, table centre x = 1.55 ----
+  let table = exp8_dining_table(
+    width: 1.80, depth: 0.95, top_y: 0.75,
+    wood: walnut, runner: vec3(0.55, 0.20, 0.14),
+    brass: brass, detail: detail);
+  let table_g = geometry_prefix(
+    frame_translation(vec3(1.55, 0.0, 0.35)) * table.parts,
+    "dining/table");
+
+  let chair = exp8_dining_chair(
+    seat_w: 0.50, seat_d: 0.48, seat_y: 0.47, back_h: 0.50,
+    wood: walnut, fabric: fabric, brass: brass,
+    detail: detail);
+  let chairs =
+    geometry_prefix_numbered(
+      frame_translation(vec3(1.09, 0.0, 1.15))
+        * frame_rotation_y(pi) * chair.parts,
+      "dining/chairs/chair", 1.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(2.01, 0.0, 1.15))
+        * frame_rotation_y(pi) * chair.parts,
+      "dining/chairs/chair", 2.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(1.09, 0.0, -0.45))
+        * chair.parts, "dining/chairs/chair", 3.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(2.01, 0.0, -0.45))
+        * chair.parts, "dining/chairs/chair", 4.0);
+
+  let sideboard = exp8_sideboard(
+    width: 1.70, depth: 0.46, height: 1.78, doors: 3,
+    wood: oak, brass: brass,
+    glass_color: vec3(0.55, 0.75, 0.85), detail: detail);
+  let sideboard_g = geometry_prefix(
+    frame_translation(vec3(1.90, 0.0, -2.04))
+      * sideboard.parts, "dining/sideboard");
+
+  let pendant = exp8_pendant_lamp(
+    ceiling_y: 2.60, drop: 0.88, shade_r: 0.27,
+    shade_h: 0.26, metal: brass,
+    shade_color: vec3(0.10, 0.22, 0.20),
+    glow: vec3(1.0, 0.72, 0.42), detail: detail);
+  let pendant_g = geometry_prefix(
+    frame_translation(vec3(1.55, 0.0, 0.35)) * pendant.parts,
+    "dining/pendant");
+
+  let bowl = exp8_fruit_bowl(radius: 0.20,
+    ceramic: vec3(0.16, 0.30, 0.55), detail: detail);
+  let vase = exp8_table_vase(height: 0.26,
+    ceramic: vec3(0.55, 0.20, 0.14),
+    flower: vec3(0.78, 0.36, 0.42), detail: detail);
+  let setting = exp8_place_setting(plate_r: 0.135,
+    ceramic: ceramic, metal: vec3(0.70, 0.72, 0.75),
+    napkin: vec3(0.80, 0.74, 0.60), detail: detail);
+  let smalls =
+    geometry_prefix(
+      frame_translation(
+        vec3(1.73, table.runner_top_y, 0.35)) * bowl.parts,
+      "dining/fruit_bowl")
+    + geometry_prefix(
+      frame_translation(
+        vec3(1.03, table.runner_top_y, 0.35)) * vase.parts,
+      "dining/vase")
+    + geometry_prefix_numbered(
+      frame_translation(vec3(1.09, table.top_y, 0.68))
+        * setting.parts, "dining/settings/setting", 1.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(2.01, table.top_y, 0.68))
+        * setting.parts, "dining/settings/setting", 2.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(1.09, table.top_y, 0.02))
+        * frame_rotation_y(pi) * setting.parts,
+      "dining/settings/setting", 3.0)
+    + geometry_prefix_numbered(
+      frame_translation(vec3(2.01, table.top_y, 0.02))
+        * frame_rotation_y(pi) * setting.parts,
+      "dining/settings/setting", 4.0);
+
+  let dining = table_g + chairs + sideboard_g + pendant_g
+    + smalls;
+  let furniture = entry + dining;
+  geometry "exp8_room" furniture;
+
+  // ---- room shell (integration side) ----
+  let floor = plank_floor(
+    planks: 16, strips: 2, segments: 4,
+    width: 7.2, length: 4.8, thickness: 0.04,
+    color_dark: vec3(0.30, 0.19, 0.10),
+    color_light: vec3(0.52, 0.36, 0.20),
+    roughness: 0.55, seed: 7.0);
+  let back_wall = wall_one(
+    width: 7.2, height: 2.6, thickness: 0.16,
+    open_cx: 3.05, open_w: 0.85, open_y0: 0.95,
+    open_h: 1.35);
+  let left_wall = wall_one(
+    width: 4.8, height: 2.6, thickness: 0.16,
+    open_cx: 0.0, open_w: 0.0, open_y0: 0.0, open_h: 0.0);
+  let shell =
+    instances_prefix(floor.parts, "room/floor")
+    + instances_prefix(
+      instances_material(
+        mat4_translation(vec3(0.0, 0.0, -2.38))
+          * back_wall.parts,
+        vec3(0.72, 0.66, 0.55), 1.0, 0.92),
+      "room/back_wall")
+    + instances_prefix(
+      instances_material(
+        mat4_translation(vec3(-3.68, 0.0, 0.0))
+          * mat4_rotation_y(pi / 2.0) * left_wall.parts,
+        vec3(0.66, 0.60, 0.50), 1.0, 0.92),
+      "room/left_wall")
+    + instances_prefix(
+      instances_one_material("glass",
+        mat4_translation(vec3(3.05, 1.625, -2.38))
+          * mat4_scale(vec3(0.85, 1.35, 0.02)),
+        vec3(0.65, 0.80, 0.90), 0.30, 0.05),
+      "room/window");
+  instance shell;
+
+  note "experiment" "exp8 parallel: entry (A) + dining (B), blind, unedited integration";
+  note "entry" "shoe cabinet, mirror, wall lamp, bench, umbrella stand along back-left wall";
+  note "dining" "table, 4 chairs, sideboard, pendant, tabletop smalls";
+  note "conventions" "both authors: floor-centre origin, +Z front, frame ports, detail in [0.25,2], geometry paths";
+  note "wall-mount" "mirror back local z=-0.02, lamp plate back local z=0 (author A comments)";
+
+  // ---- verification ----
+  assert "all furniture faces materialed"
+    geometry_unmaterialed_face_count(furniture) == 0.0;
+  assert "all furniture faces pathed"
+    geometry_unpathed_face_count(furniture) == 0.0;
+  assert "shell instances materialed"
+    instances_unmaterialed_count(shell) == 0.0;
+  assert "both lamps glow (emissive faces)"
+    geometry_emissive_face_count(
+      geometry_filter_path(furniture, "entry/lamp")) > 0.0
+    && geometry_emissive_face_count(
+      geometry_filter_path(furniture, "dining/pendant"))
+      > 100.0;
+  assert "emissive strength HDR"
+    geometry_max_emissive(furniture) > 1.0;
+  assert "mirror and glass doors transparent"
+    geometry_transparent_face_count(
+      geometry_filter_path(furniture, "entry/mirror/glass"))
+      > 0.0
+    && geometry_transparent_face_count(
+      geometry_filter_path(furniture, "dining/sideboard/glass"))
+      > 0.0;
+  assert "entry clear of dining (group AABB)"
+    geometry_penetration(entry, dining) <= 0.0;
+  assert "chairs clear of table"
+    geometry_penetration(chairs, table_g) <= 0.001;
+  assert "chairs clear of sideboard"
+    geometry_penetration(chairs, sideboard_g) <= 0.001;
+  assert "pendant clear above table"
+    geometry_penetration(pendant_g, table_g) < -0.5;
+  assert "furniture inside room x"
+    geometry_bounds_min(furniture).x >= -3.6
+    && geometry_bounds_max(furniture).x <= 3.6;
+  assert "furniture in front of back wall"
+    geometry_bounds_min(furniture).z >= -2.31;
+  assert "furniture grounded"
+    geometry_bounds_min(furniture).y >= -0.001;
+  assert "back wall valid" back_wall.valid;
+  assert "face budget"
+    geometry_face_count(furniture)
+      <= 30000.0 + 70000.0 * detail * detail;
+
+  output geometry_face_count(furniture);
+  output geometry_face_count(entry);
+  output geometry_face_count(dining);
+  output instances_count(shell);
+}

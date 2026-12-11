@@ -1,0 +1,655 @@
+// Library: entryway pieces (experiment 8, author A).
+//
+// Conventions (SPEC.md): metres, Y-up, origin at the floor
+// centre under each piece, front is +Z (doors / mirror face /
+// bench front / lamp arm all face or reach toward +Z).  Every
+// compound is geometry (no instances), carries explicit
+// material on every face, names its internal face groups with
+// geometry_prefix paths (carcass / doors/door/<k>/panel ...),
+// takes a trailing detail: f32 in [0.25, 2.0] that scales
+// tessellation through detail_segments (lib/parts), and
+// publishes placement frames (frame type), dimensions and the
+// footprint AABB (footprint_min / footprint_max, local space)
+// so an integrator can place and verify without reading the
+// body.  Colours are linear RGB parameters; roughness is fixed
+// per role.  Heights named *_y / top_y are measured from the
+// floor (y = 0); seat_h is the bench cushion top surface.
+
+import "parts.scene";
+
+// ----------------------------------------------------------------
+// Shoe cabinet: bun feet, plinth, panelled doors with louvres
+// and brass knobs, cornice molding and an overhanging rounded
+// top slab.  `height` is the top slab's top surface; the slab
+// overhangs the carcass by 0.03 on each side, so the footprint
+// is (width + 0.06) x (depth + 0.06) plus the knob reach in +Z.
+compound exp8_shoe_cabinet(width: f32, depth: f32, height: f32,
+                           doors: i32, wood: vec3, brass: vec3,
+                           detail: f32)
+    -> (parts: geometry, top_y: f32, top_frame: frame,
+        front_frame: frame, width: f32, depth: f32,
+        height: f32, footprint_min: vec3,
+        footprint_max: vec3) {
+  require "width in [0.5, 1.8]" width >= 0.5 && width <= 1.8;
+  require "depth in [0.25, 0.5]" depth >= 0.25 && depth <= 0.5;
+  require "height in [0.7, 1.4]" height >= 0.7 && height <= 1.4;
+  require "doors in [1, 3]" doors >= 1 && doors <= 3;
+  require "detail in [0.25, 2]" detail >= 0.25 && detail <= 2.0;
+  let seg = detail_segments(18.0, detail).n;
+  let rseg = detail_segments(3.0, detail).n;
+  let foot_h = 0.09;
+  let top_t = 0.045;
+  let body_y0 = foot_h;
+  let body_y1 = height - top_t;
+  let body_h = body_y1 - body_y0;
+  let body_cy = (body_y0 + body_y1) * 0.5;
+  let panel_t = 0.024;
+  let dark = vec3(0.05, 0.035, 0.025);
+
+  // Feet at the four corners, inset from the carcass faces.
+  let feet = collect i in range(4) {
+    let sx = if i == 0 || i == 2 { -1.0 } else { 1.0 };
+    let sz = if i < 2 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * (width * 0.5 - 0.07), 0.0,
+                          sz * (depth * 0.5 - 0.06)))
+      * bun_foot(0.05, foot_h, seg).parts
+  };
+  // Carcass: side panels, back, bottom, a dark recess panel
+  // behind the doors (reads through the door gaps), plinth
+  // rails between the feet.
+  let sides = collect i in range(2) {
+    let sx = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * (width * 0.5 - panel_t * 0.5),
+                          body_cy, 0.0))
+      * geometry_rounded_box(vec3(panel_t, body_h, depth),
+                             0.008, rseg)
+  };
+  let back = mat4_translation(vec3(0.0, body_cy,
+                                   -depth * 0.5 + 0.012))
+    * geometry_rounded_box(vec3(width - 0.02, body_h, 0.024),
+                           0.008, rseg);
+  let bottom = mat4_translation(vec3(0.0, body_y0 + 0.012, 0.0))
+    * geometry_rounded_box(vec3(width - 0.02, 0.024, depth - 0.02),
+                           0.008, rseg);
+  let recess = geometry_material(
+    mat4_translation(vec3(0.0, body_cy, depth * 0.5 - 0.018))
+      * geometry_box(vec3(width - 0.05, body_h - 0.03, 0.012)),
+    dark, 1.0, 0.9);
+  let plinth = molding_bar(width - 0.16, 0.07, 0.03).parts;
+  let plinth_front = mat4_translation(
+      vec3(0.0, foot_h * 0.55, depth * 0.5 - 0.055)) * plinth;
+  let plinth_back = mat4_translation(
+      vec3(0.0, foot_h * 0.55, -depth * 0.5 + 0.025))
+    * mat4_rotation_y(pi) * plinth;
+  let carcass = geometry_prefix(
+    geometry_material(feet + sides + back + bottom
+                        + plinth_front + plinth_back,
+                      wood, 1.0, 0.45)
+      + geometry_prefix(recess, "recess"),
+    "carcass");
+
+  // Top: overhanging rounded slab plus a cornice molding
+  // tucked under its front edge.
+  let slab = mat4_translation(vec3(0.0, height - top_t, 0.0))
+    * cushion(vec3(width + 0.06, top_t, depth + 0.06),
+              0.02, rseg).parts;
+  let cornice = mat4_translation(
+      vec3(0.0, height - top_t - 0.035, depth * 0.5 - 0.02))
+    * molding_bar(width - 0.02, 0.07, 0.045).parts;
+  let top = geometry_prefix(
+    geometry_material(slab + cornice, wood, 1.0, 0.35), "top");
+
+  // Doors: stiles and rails proud of a recessed panel, three
+  // angled louvre slats in the upper half, a brass knob near
+  // the meeting stile at mid height.
+  let door_w = (width - 0.04) / f32(doors);
+  let door_h = body_h - 0.05;
+  let door_cy = body_cy;
+  let door_z = depth * 0.5 + 0.006;
+  let door_set = collect i in range(doors) {
+    let cx = -width * 0.5 + 0.02 + door_w * (f32(i) + 0.5);
+    let stile_w = 0.055;
+    let stiles = collect j in range(2) {
+      let sx = if j == 0 { -1.0 } else { 1.0 };
+      mat4_translation(vec3(
+          cx + sx * (door_w * 0.5 - stile_w * 0.5 - 0.006),
+          door_cy, door_z + 0.012))
+        * geometry_rounded_box(
+            vec3(stile_w, door_h, 0.024), 0.008, rseg)
+    };
+    let rails = collect j in range(3) {
+      let ry = door_cy - door_h * 0.5 + 0.035
+        + f32(j) * (door_h - 0.07) * 0.5;
+      mat4_translation(vec3(cx, ry, door_z + 0.012))
+        * geometry_rounded_box(
+            vec3(door_w - 0.012, 0.07, 0.024), 0.008, rseg)
+    };
+    let panel = mat4_translation(vec3(cx, door_cy, door_z))
+      * geometry_rounded_box(
+          vec3(door_w - 0.07, door_h - 0.07, 0.016),
+          0.006, rseg);
+    let louvres = collect j in range(3) {
+      let ly = door_cy + door_h * 0.16 + f32(j) * 0.055;
+      mat4_translation(vec3(cx, ly, door_z + 0.016))
+        * mat4_rotation_x(-0.55)
+        * geometry_rounded_box(
+            vec3(door_w - 0.17, 0.012, 0.045), 0.005, rseg)
+    };
+    let knob_side = if cx < -0.001 { 1.0 } else { -1.0 };
+    let knob_x = cx + knob_side * (door_w * 0.5 - 0.055);
+    let handle = mat4_translation(vec3(knob_x, door_cy - 0.02,
+                                       door_z + 0.024))
+      * mat4_rotation_x(pi * 0.5)
+      * knob(0.021, 0.045, seg).parts;
+    let one = geometry_prefix(
+        geometry_material(stiles + rails, wood, 1.0, 0.42),
+        "frame")
+      + geometry_prefix(
+          geometry_material(panel + louvres, wood, 1.0, 0.55),
+          "panel")
+      + geometry_prefix(
+          geometry_material(handle, brass, 1.0, 0.3), "handle");
+    geometry_prefix(one, "doors/door", i)
+  };
+
+  return (parts: carcass + top + door_set,
+          top_y: height,
+          top_frame: frame_translation(vec3(0.0, height, 0.0)),
+          front_frame: frame_translation(
+            vec3(0.0, 0.0, depth * 0.5 + 0.03)),
+          width: width, depth: depth, height: height,
+          footprint_min: vec3(-width * 0.5 - 0.03, 0.0,
+                              -depth * 0.5 - 0.03),
+          footprint_max: vec3(width * 0.5 + 0.03, height,
+                              depth * 0.5 + 0.075));
+}
+
+// ----------------------------------------------------------------
+// Wall mirror: arched frame (extruded arch profile) with a
+// brass bead swept around the glass, corner rosettes and a
+// hanging loop.  Origin is the floor centre below the mirror;
+// `center_y` is the mirror centre height, the frame back sits
+// at z = -0.02 (place that against the wall).  The glass is a
+// low-roughness, slightly transparent material over a dark
+// backing, so it reads as mirror rather than a pale panel.
+compound exp8_wall_mirror(width: f32, height: f32,
+                          center_y: f32, wood: vec3,
+                          brass: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, bottom_y: f32,
+        center_frame: frame, width: f32, height: f32,
+        footprint_min: vec3, footprint_max: vec3) {
+  require "width in [0.35, 1.0]" width >= 0.35 && width <= 1.0;
+  require "height in [0.5, 1.6]" height >= 0.5 && height <= 1.6;
+  require "arch fits height" height > width * 0.5 + 0.25;
+  require "bottom above floor" center_y > height * 0.5 + 0.05;
+  require "center_y <= 2.2" center_y <= 2.2;
+  require "detail in [0.25, 2]" detail >= 0.25 && detail <= 2.0;
+  let seg = detail_segments(20.0, detail).n;
+  let arc_n = detail_segments(18.0, detail).n;
+
+  // Arch outline in the profile plane (.x horizontal,
+  // .z vertical), extruded along Y then rotated upright.
+  let a = width * 0.5;
+  let spring = height * 0.5 - a;
+  let arc = collect i in range(arc_n - 1.0) {
+    let t = (i + 1.0) / arc_n;
+    vec3(a * cos(pi * t), 0.0, spring + a * sin(pi * t))
+  };
+  let outline = [vec3(-a, 0.0, -height * 0.5),
+                 vec3(a, 0.0, -height * 0.5),
+                 vec3(a, 0.0, spring)]
+    + arc + [vec3(-a, 0.0, spring)];
+  let frame_slab = mat4_translation(vec3(0.0, center_y, 0.0))
+    * mat4_rotation_x(-pi * 0.5)
+    * geometry_extrude_profile(outline, 0.04);
+
+  // Glass and backing: the same arch shrunk by the frame width.
+  let gw = width - 0.1;
+  let gh = height - 0.1;
+  let ga = gw * 0.5;
+  let gspring = gh * 0.5 - ga;
+  let garc = collect i in range(arc_n - 1.0) {
+    let t = (i + 1.0) / arc_n;
+    vec3(ga * cos(pi * t), 0.0, gspring + ga * sin(pi * t))
+  };
+  let gout = [vec3(-ga, 0.0, -gh * 0.5),
+              vec3(ga, 0.0, -gh * 0.5),
+              vec3(ga, 0.0, gspring)]
+    + garc + [vec3(-ga, 0.0, gspring)];
+  let backing = mat4_translation(vec3(0.0, center_y, 0.012))
+    * mat4_rotation_x(-pi * 0.5)
+    * geometry_extrude_profile(gout, 0.01);
+  let glass = mat4_translation(vec3(0.0, center_y, 0.022))
+    * mat4_rotation_x(-pi * 0.5)
+    * geometry_extrude_profile(gout, 0.006);
+
+  // Brass bead swept around the glass edge, in the XY plane.
+  let ba = ga + 0.012;
+  let bead_arc = collect i in range(arc_n + 1.0) {
+    let t = i / arc_n;
+    vec3(-ba * cos(pi * t),
+         center_y + gspring + ba * sin(pi * t), 0.028)
+  };
+  let bead_path = [vec3(-ba, center_y - gh * 0.5 - 0.012, 0.028),
+                   vec3(-ba, center_y + gspring, 0.028)]
+    + bead_arc
+    + [vec3(ba, center_y - gh * 0.5 - 0.012, 0.028),
+       vec3(-ba, center_y - gh * 0.5 - 0.012, 0.028)];
+  let bead = geometry_sweep_tube(bead_path, 0.008,
+                                 detail_segments(10.0, detail).n);
+
+  // Rosettes at the bottom corners, a finial knob at the arch
+  // crown and the hanging loop behind it.
+  let rosettes = collect i in range(2) {
+    let sx = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * (a - 0.035),
+                          center_y - height * 0.5 + 0.035, 0.026))
+      * mat4_scale(vec3(1.0, 1.0, 0.45))
+      * geometry_sphere(0.026, seg, detail_segments(12.0, detail).n)
+  };
+  let finial = mat4_translation(
+      vec3(0.0, center_y + height * 0.5 - 0.01, 0.0))
+    * knob(0.02, 0.055, seg).parts;
+  let loop = mat4_translation(
+      vec3(0.0, center_y + height * 0.5 + 0.015, -0.018))
+    * mat4_rotation_x(pi * 0.5)
+    * geometry_torus(0.032, 0.006, seg,
+                     detail_segments(8.0, detail).n);
+
+  let parts = geometry_prefix(
+        geometry_material(frame_slab, wood, 1.0, 0.4), "frame")
+    + geometry_prefix(
+        geometry_material(backing, vec3(0.06, 0.07, 0.08),
+                          1.0, 0.6),
+        "backing")
+    + geometry_prefix(
+        geometry_material(glass, vec3(0.62, 0.72, 0.78),
+                          0.55, 0.03),
+        "glass")
+    + geometry_prefix(
+        geometry_material(bead + rosettes + finial + loop,
+                          brass, 1.0, 0.25),
+        "trim");
+  return (parts: parts,
+          top_y: center_y + height * 0.5 + 0.055,
+          bottom_y: center_y - height * 0.5,
+          center_frame: frame_translation(
+            vec3(0.0, center_y, 0.03)),
+          width: width, height: height,
+          footprint_min: vec3(-a, center_y - height * 0.5, -0.025),
+          footprint_max: vec3(a, center_y + height * 0.5 + 0.055,
+                              0.04));
+}
+
+// ----------------------------------------------------------------
+// One folded umbrella, tip at the origin, crook handle at the
+// top, axis +Y.  Painted in place (canopy fabric, dark shaft,
+// wooden crook) with canopy / shaft / handle face groups.
+compound exp8_umbrella(length: f32, fabric: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32) {
+  require "length in [0.6, 1.1]" length >= 0.6 && length <= 1.1;
+  require "detail in [0.25, 2]" detail >= 0.25 && detail <= 2.0;
+  let seg = detail_segments(20.0, detail).n;
+  let len = length;
+  let canopy_profile = [
+    vec3(0.004, 0.16 * len, 0.0),
+    vec3(0.030, 0.28 * len, 0.0),
+    vec3(0.054, 0.46 * len, 0.0),
+    vec3(0.038, 0.62 * len, 0.0),
+    vec3(0.018, 0.76 * len, 0.0),
+    vec3(0.006, 0.82 * len, 0.0),
+  ];
+  let canopy = geometry_lathe_profile(canopy_profile, seg);
+  let strap = mat4_translation(vec3(0.0, 0.40 * len, 0.0))
+    * geometry_torus(0.055, 0.007, seg,
+                     detail_segments(8.0, detail).n);
+  let shaft = mat4_translation(vec3(0.0, len * 0.5, 0.0))
+    * geometry_cylinder(0.006, len, detail_segments(10.0, detail).n);
+  let ferrule_profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(0.009, 0.05 * len, 0.0),
+    vec3(0.011, 0.14 * len, 0.0),
+    vec3(0.007, 0.18 * len, 0.0),
+  ];
+  let ferrule = geometry_lathe_profile(ferrule_profile, seg);
+  // Crook: a half-circle sweep off the shaft top, ending in a
+  // short downward leg.
+  let hook_arc = collect i in range(13.0) {
+    let ang = pi - pi * i / 12.0;
+    vec3(0.036 + 0.036 * cos(ang), len + 0.036 * sin(ang), 0.0)
+  };
+  let hook_path = hook_arc
+    + [vec3(0.072, len - 0.045, 0.0),
+       vec3(0.066, len - 0.075, 0.0)];
+  let hook = geometry_sweep_tube(
+    hook_path, 0.009, detail_segments(10.0, detail).n);
+  let parts = geometry_prefix(
+        geometry_material(canopy, fabric, 1.0, 0.85), "canopy")
+    + geometry_prefix(
+        geometry_material(strap, fabric * 0.55, 1.0, 0.8), "strap")
+    + geometry_prefix(
+        geometry_material(shaft + ferrule,
+                          vec3(0.10, 0.10, 0.11), 1.0, 0.35),
+        "shaft")
+    + geometry_prefix(
+        geometry_material(hook, vec3(0.30, 0.18, 0.09),
+                          1.0, 0.4),
+        "handle");
+  return (parts: parts, top_y: len + 0.045);
+}
+
+// ----------------------------------------------------------------
+// Umbrella stand: a hollow lathed vessel (profile runs up the
+// outside, over the rim and down the inside) with vertical
+// ribs, a brass rim ring, ball feet and a drip tray, holding
+// 1-2 folded umbrellas leaning at slight angles.
+compound exp8_umbrella_stand(radius: f32, height: f32,
+                             umbrellas: i32, metal: vec3,
+                             brass: vec3, fabric_a: vec3,
+                             fabric_b: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, rim_frame: frame,
+        radius: f32, height: f32, footprint_min: vec3,
+        footprint_max: vec3) {
+  require "radius in [0.11, 0.22]" radius >= 0.11 && radius <= 0.22;
+  require "height in [0.4, 0.75]" height >= 0.4 && height <= 0.75;
+  require "umbrellas in [1, 2]" umbrellas >= 1 && umbrellas <= 2;
+  require "detail in [0.25, 2]" detail >= 0.25 && detail <= 2.0;
+  let seg = detail_segments(36.0, detail).n;
+  let r = radius;
+  let base_y = 0.025;
+  let vessel_h = height - base_y;
+  let profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(0.72 * r, 0.0, 0.0),
+    vec3(0.98 * r, 0.05 * vessel_h, 0.0),
+    vec3(1.00 * r, 0.22 * vessel_h, 0.0),
+    vec3(0.93 * r, 0.78 * vessel_h, 0.0),
+    vec3(0.97 * r, 0.96 * vessel_h, 0.0),
+    vec3(1.02 * r, vessel_h, 0.0),
+    vec3(0.90 * r, vessel_h, 0.0),
+    vec3(0.84 * r, 0.80 * vessel_h, 0.0),
+    vec3(0.80 * r, 0.25 * vessel_h, 0.0),
+    vec3(0.0, 0.18 * vessel_h, 0.0),
+  ];
+  let vessel = mat4_translation(vec3(0.0, base_y, 0.0))
+    * geometry_lathe_profile(profile, seg);
+  let ribs = collect i in range(12) {
+    let ang = tau * f32(i) / 12.0;
+    mat4_translation(vec3(0.965 * r * cos(ang),
+                          base_y + vessel_h * 0.5,
+                          0.965 * r * sin(ang)))
+      * geometry_cylinder(0.0075, vessel_h * 0.82,
+                          detail_segments(8.0, detail).n)
+  };
+  let rim = mat4_translation(vec3(0.0, height - 0.008, 0.0))
+    * geometry_torus(0.99 * r, 0.011, seg,
+                     detail_segments(10.0, detail).n);
+  let base_ring = mat4_translation(vec3(0.0, base_y + 0.035, 0.0))
+    * geometry_torus(0.99 * r, 0.009, seg,
+                     detail_segments(10.0, detail).n);
+  let tray_profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(1.08 * r, 0.0, 0.0),
+    vec3(1.16 * r, 0.018, 0.0),
+    vec3(1.10 * r, 0.026, 0.0),
+    vec3(0.0, 0.014, 0.0),
+  ];
+  let tray = geometry_lathe_profile(tray_profile, seg);
+  let feet = collect i in range(3) {
+    let ang = tau * f32(i) / 3.0 + 0.5;
+    mat4_translation(vec3(0.82 * r * cos(ang), 0.017,
+                          0.82 * r * sin(ang)))
+      * mat4_scale(vec3(1.0, 0.62, 1.0))
+      * geometry_sphere(0.027, detail_segments(14.0, detail).n,
+                        detail_segments(10.0, detail).n)
+  };
+  let stand = geometry_prefix(
+        geometry_material(vessel + ribs, metal, 1.0, 0.38),
+        "vessel")
+    + geometry_prefix(
+        geometry_material(rim + base_ring + tray + feet,
+                          brass, 1.0, 0.3),
+        "trim");
+
+  // Umbrellas lean in opposite directions; tips rest inside
+  // the vessel, crooks clear the rim.
+  let umb_len = height + 0.32;
+  let umb_set = collect i in range(umbrellas) {
+    let fabric = if i == 0 { fabric_a } else { fabric_b };
+    let lean = if i == 0 { 0.13 } else { -0.11 };
+    let off_x = if i == 0 { -0.045 } else { 0.05 };
+    let off_z = if i == 0 { 0.02 } else { -0.035 };
+    let placed = mat4_translation(vec3(off_x, 0.16, off_z))
+      * mat4_rotation_z(lean)
+      * mat4_rotation_x(if i == 0 { -0.04 } else { 0.055 })
+      * exp8_umbrella(umb_len, fabric, detail).parts;
+    geometry_prefix(placed, "umbrellas/umbrella", i)
+  };
+  return (parts: stand + umb_set,
+          top_y: 0.16 + umb_len + 0.05,
+          rim_frame: frame_translation(vec3(0.0, height, 0.0)),
+          radius: radius, height: height,
+          // footprint covers the tray and the leaning
+          // umbrellas' hooks, not just the vessel
+          footprint_min: vec3(-max(1.16 * r, 0.24), 0.0,
+                              -max(1.16 * r, 0.24)),
+          footprint_max: vec3(max(1.16 * r, 0.24),
+                              0.16 + umb_len + 0.05,
+                              max(1.16 * r, 0.24)));
+}
+
+// ----------------------------------------------------------------
+// Entry bench: turned legs, a piped cushion with brass studs,
+// molding aprons and a slatted shoe shelf underneath.
+// `seat_h` is the cushion top surface.
+compound exp8_entry_bench(width: f32, depth: f32, seat_h: f32,
+                          wood: vec3, fabric: vec3,
+                          brass: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, seat_frame: frame,
+        width: f32, depth: f32, seat_h: f32,
+        footprint_min: vec3, footprint_max: vec3) {
+  require "width in [0.7, 1.4]" width >= 0.7 && width <= 1.4;
+  require "depth in [0.3, 0.5]" depth >= 0.3 && depth <= 0.5;
+  require "seat_h in [0.38, 0.55]" seat_h >= 0.38 && seat_h <= 0.55;
+  require "detail in [0.25, 2]" detail >= 0.25 && detail <= 2.0;
+  let seg = detail_segments(20.0, detail).n;
+  let rseg = detail_segments(4.0, detail).n;
+  let cush_t = 0.10;
+  let leg_h = seat_h - cush_t;
+  let leg_x = width * 0.5 - 0.08;
+  let leg_z = depth * 0.5 - 0.07;
+
+  let legs = collect i in range(4) {
+    let sx = if i == 0 || i == 2 { -1.0 } else { 1.0 };
+    let sz = if i < 2 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * leg_x, 0.0, sz * leg_z))
+      * turned_leg(leg_h, 0.042, seg).parts
+  };
+  let apron_f = mat4_translation(
+      vec3(0.0, leg_h - 0.045, depth * 0.5 - 0.075))
+    * molding_bar(width - 0.18, 0.09, 0.03).parts;
+  let apron_b = mat4_translation(
+      vec3(0.0, leg_h - 0.045, -depth * 0.5 + 0.045))
+    * mat4_rotation_y(pi)
+    * molding_bar(width - 0.18, 0.09, 0.03).parts;
+  let aprons_side = collect i in range(2) {
+    let sx = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * (leg_x - 0.015), leg_h - 0.045, 0.0))
+      * mat4_rotation_y(sx * pi * 0.5)
+      * molding_bar(depth - 0.16, 0.09, 0.03).parts
+  };
+
+  // Slatted shoe shelf between the legs, on side rails.
+  let shelf_y = 0.15;
+  let slats = collect i in range(5) {
+    let sz = -depth * 0.5 + 0.075 + f32(i) * (depth - 0.15) * 0.25;
+    mat4_translation(vec3(0.0, shelf_y, sz))
+      * geometry_rounded_box(vec3(width - 0.17, 0.024, 0.042),
+                             0.01, detail_segments(2.0, detail).n)
+  };
+  let shelf_rails = collect i in range(2) {
+    let sx = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * leg_x, shelf_y - 0.025, 0.0))
+      * geometry_rounded_box(vec3(0.035, 0.03, depth - 0.1),
+                             0.01, detail_segments(2.0, detail).n)
+  };
+  let stretchers = collect i in range(2) {
+    let sz = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(0.0, 0.09, sz * leg_z))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(0.014, width - 0.16,
+                          detail_segments(12.0, detail).n)
+  };
+  let frame_parts = geometry_prefix(
+    geometry_material(legs + apron_f + apron_b + aprons_side
+                        + slats + shelf_rails + stretchers,
+                      wood, 1.0, 0.42),
+    "frame");
+
+  // Cushion with piping cords around its top edge and a row of
+  // brass studs along the front.
+  let seat = mat4_translation(vec3(0.0, leg_h, 0.0))
+    * cushion(vec3(width, cush_t, depth), 0.045, rseg).parts;
+  let pipe_y = seat_h - 0.018;
+  let pipe_r = 0.008;
+  let pipes_long = collect i in range(2) {
+    let sz = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(0.0, pipe_y, sz * (depth * 0.5 - 0.012)))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(pipe_r, width - 0.05,
+                          detail_segments(8.0, detail).n)
+  };
+  let pipes_short = collect i in range(2) {
+    let sx = if i == 0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * (width * 0.5 - 0.012), pipe_y, 0.0))
+      * mat4_rotation_x(pi * 0.5)
+      * geometry_cylinder(pipe_r, depth - 0.05,
+                          detail_segments(8.0, detail).n)
+  };
+  let seat_parts = geometry_prefix(
+    geometry_material(seat, fabric, 1.0, 0.9), "seat")
+    + geometry_prefix(
+        geometry_material(pipes_long + pipes_short,
+                          fabric * 0.6, 1.0, 0.85),
+        "piping");
+  let studs = collect i in range(9) {
+    let sx = -width * 0.5 + 0.09
+      + f32(i) * (width - 0.18) / 8.0;
+    mat4_translation(vec3(sx, leg_h + 0.028, depth * 0.5 - 0.008))
+      * geometry_sphere(0.0095, detail_segments(10.0, detail).n,
+                        detail_segments(8.0, detail).n)
+  };
+  let stud_parts = geometry_prefix(
+    geometry_material(studs, brass, 1.0, 0.3), "studs");
+
+  return (parts: frame_parts + seat_parts + stud_parts,
+          top_y: seat_h,
+          seat_frame: frame_translation(vec3(0.0, seat_h, 0.0)),
+          width: width, depth: depth, seat_h: seat_h,
+          footprint_min: vec3(-width * 0.5, 0.0, -depth * 0.5),
+          footprint_max: vec3(width * 0.5, seat_h,
+                              depth * 0.5 + 0.01));
+}
+
+// ----------------------------------------------------------------
+// Wall lamp: back plate with rosette, a swept brass arm
+// reaching +Z, a bell shade (open lathe bands) and an emissive
+// bulb, plus a pull chain.  Origin is the floor centre below
+// the mount; the back plate back sits at z = 0, so place the
+// origin on the wall face.  `mount_y` is the plate centre
+// height, `reach` the bulb centre distance from the wall.
+// `glow` is the bulb emissive colour (components may exceed 1
+// for intensity); the shade carries a faint share of it.
+compound exp8_wall_lamp(mount_y: f32, reach: f32, brass: vec3,
+                        shade: vec3, glow: vec3, detail: f32)
+    -> (parts: geometry, top_y: f32, bulb_frame: frame,
+        mount_frame: frame, mount_y: f32, reach: f32,
+        footprint_min: vec3, footprint_max: vec3) {
+  require "mount_y in [1.2, 2.3]" mount_y >= 1.2 && mount_y <= 2.3;
+  require "reach in [0.14, 0.45]" reach >= 0.14 && reach <= 0.45;
+  require "detail in [0.25, 2]" detail >= 0.25 && detail <= 2.0;
+  let seg = detail_segments(28.0, detail).n;
+  let bulb_y = mount_y + 0.015;
+  let rim_y = mount_y + 0.045;
+  let shade_top_y = mount_y + 0.175;
+  let shade_r = 0.13;
+
+  let plate = mat4_translation(vec3(0.0, mount_y, 0.014))
+    * mat4_rotation_x(pi * 0.5)
+    * geometry_cylinder(0.072, 0.028, seg);
+  let rosette = mat4_translation(vec3(0.0, mount_y, 0.032))
+    * mat4_rotation_x(pi * 0.5)
+    * geometry_torus(0.046, 0.009, seg,
+                     detail_segments(10.0, detail).n);
+  let boss = mat4_translation(vec3(0.0, mount_y, 0.04))
+    * mat4_scale(vec3(1.0, 1.0, 0.6))
+    * geometry_sphere(0.024, seg, detail_segments(14.0, detail).n);
+  let arm_path = [
+    vec3(0.0, mount_y, 0.03),
+    vec3(0.0, mount_y + 0.035, reach * 0.35),
+    vec3(0.0, mount_y + 0.10, reach * 0.68),
+    vec3(0.0, mount_y + 0.155, reach * 0.92),
+    vec3(0.0, shade_top_y, reach),
+  ];
+  let arm = geometry_sweep_tube(
+    arm_path, 0.011, detail_segments(12.0, detail).n);
+  let socket = mat4_translation(vec3(0.0, shade_top_y - 0.02, reach))
+    * geometry_cylinder(0.02, 0.05, detail_segments(16.0, detail).n);
+  let finial = mat4_translation(vec3(0.0, shade_top_y + 0.005, reach))
+    * knob(0.016, 0.045, detail_segments(16.0, detail).n).parts;
+  let chain = collect i in range(7) {
+    mat4_translation(vec3(shade_r * 0.72,
+                          rim_y - 0.015 - f32(i) * 0.016,
+                          reach + 0.03))
+      * geometry_sphere(0.0055, detail_segments(8.0, detail).n,
+                        detail_segments(6.0, detail).n)
+  };
+  let chain_pull = mat4_translation(
+      vec3(shade_r * 0.72, rim_y - 0.135, reach + 0.03))
+    * mat4_scale(vec3(0.8, 1.5, 0.8))
+    * geometry_sphere(0.011, detail_segments(12.0, detail).n,
+                      detail_segments(10.0, detail).n);
+  let metal_parts = geometry_prefix(
+    geometry_material(plate + rosette + boss + arm + socket
+                        + finial + chain + chain_pull,
+                      brass, 1.0, 0.28),
+    "fixture");
+
+  // Bell shade as open lathe bands (a closed profile would cap
+  // the mouth), flaring toward the rim.
+  let bands = detail_segments(7.0, detail).n;
+  let shade_mesh = collect i in range(bands) {
+    let t0 = i / bands;
+    let t1 = (i + 1.0) / bands;
+    let r0 = 0.032 + (shade_r - 0.032) * pow(1.0 - t0, 1.7);
+    let r1 = 0.032 + (shade_r - 0.032) * pow(1.0 - t1, 1.7);
+    mat4_translation(vec3(0.0, 0.0, reach))
+      * geometry_lathe_band(r0, r1,
+                            rim_y + (shade_top_y - rim_y) * t0,
+                            rim_y + (shade_top_y - rim_y) * t1,
+                            seg)
+  };
+  let shade_rim = mat4_translation(vec3(0.0, rim_y, reach))
+    * geometry_torus(shade_r, 0.006, seg,
+                     detail_segments(8.0, detail).n);
+  let shade_parts = geometry_prefix(
+    geometry_material(shade_mesh + shade_rim, shade, 1.0, 0.55,
+                      glow * 0.12),
+    "shade");
+  let bulb = mat4_translation(vec3(0.0, bulb_y, reach))
+    * mat4_scale(vec3(1.0, 1.25, 1.0))
+    * geometry_sphere(0.034, seg, detail_segments(18.0, detail).n);
+  let bulb_parts = geometry_prefix(
+    geometry_material(bulb, vec3(1.0, 0.85, 0.6), 1.0, 0.35,
+                      glow),
+    "bulb");
+
+  return (parts: metal_parts + shade_parts + bulb_parts,
+          top_y: shade_top_y + 0.05,
+          bulb_frame: frame_translation(vec3(0.0, bulb_y, reach)),
+          mount_frame: frame_translation(vec3(0.0, mount_y, 0.0)),
+          mount_y: mount_y, reach: reach,
+          footprint_min: vec3(-shade_r, mount_y - 0.16, 0.0),
+          footprint_max: vec3(shade_r, shade_top_y + 0.05,
+                              reach + shade_r));
+}

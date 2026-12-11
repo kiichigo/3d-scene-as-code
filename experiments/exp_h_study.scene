@@ -1,0 +1,709 @@
+// exp_h_study: a study corner, built geometry-first.
+// Instances are only where a box is the honest shape: plank floor,
+// two walls (back wall from lib/wall.scene with a window opening),
+// and the window glass.  Everything else -- desk, chair, shelf,
+// armchair, cabinet, lamp, globe, plant, clock, painting, rug --
+// is geometry (lib/furniture.scene, lib/parts.scene, and local
+// compounds below), so the room does not read as a box collection.
+//
+// Layout: back wall z = -2 (window left of center), left wall
+// x = -2.4, floor x in [-2.4, 2.4], z in [-2.0, 1.6].  The +X/+Z
+// sides are open for the default camera.  Desk under the window,
+// bookshelf on the left wall, reading armchair + floor lamp on
+// the right, cabinet with globe under the wall clock.
+
+import "../lib/furniture.scene";
+import "../lib/parts.scene";
+import "../lib/procedural.scene";
+import "../lib/wall.scene";
+import "../lib/paint.scene";
+import "../lib/geometry.scene";
+
+// ----------------------------------------------------------------
+// Local compounds.  All return fully materialed geometry.
+// Origin at floor center, front +Z, unless noted.
+// ----------------------------------------------------------------
+
+// Writing desk: rounded top, molding aprons, turned legs, a
+// three-drawer pedestal on the right with swept pull handles,
+// one shallow drawer on the left.  Top surface y = 0.76.
+compound writing_desk(wood: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32) {
+  let top = mat4_translation(vec3(0.0, 0.735, 0.0))
+    * geometry_rounded_box(vec3(1.70, 0.05, 0.78), 0.02, 3.0);
+  let apron_f = mat4_translation(vec3(0.0, 0.655, 0.325))
+    * molding_bar(1.52, 0.10, 0.035).parts;
+  let apron_b = mat4_translation(vec3(0.0, 0.655, -0.36))
+    * molding_bar(1.52, 0.10, 0.035).parts;
+  let apron_s = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.765, 0.655, 0.0))
+      * mat4_rotation_y(sx * pi * 0.5)
+      * molding_bar(0.62, 0.10, 0.035).parts
+  };
+  let legs = collect k in range(4) {
+    let sx = if k % 2 == 0 { 1.0 } else { -1.0 };
+    let sz = if k < 2 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.76, 0.0, sz * 0.30))
+      * turned_leg(0.71, 0.045, 20.0).parts
+  };
+  // drawer pedestal (right) and shallow drawer (left)
+  let pedestal = mat4_translation(vec3(0.52, 0.42, 0.0))
+    * geometry_rounded_box(vec3(0.46, 0.56, 0.66), 0.015, 2.0);
+  let drawers = collect r in range(3) {
+    let dy = 0.245 + f32(r) * 0.175;
+    mat4_translation(vec3(0.52, dy, 0.335))
+      * geometry_rounded_box(vec3(0.40, 0.145, 0.025), 0.010, 2.0)
+  };
+  let handles = collect r in range(3) {
+    let dy = 0.245 + f32(r) * 0.175;
+    mat4_translation(vec3(0.52, dy, 0.348))
+      * pull_handle(0.18, 0.040, 0.008, 12.0).parts
+  };
+  let shallow = mat4_translation(vec3(-0.42, 0.625, 0.335))
+    * geometry_rounded_box(vec3(0.62, 0.13, 0.025), 0.010, 2.0);
+  let shallow_knobs = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(-0.42 + sx * 0.20, 0.625, 0.348))
+      * mat4_rotation_x(pi * 0.5)
+      * knob(0.020, 0.045, 16.0).parts
+  };
+  return (parts: geometry_material(
+              top + apron_f + apron_b + apron_s + legs
+                + pedestal + drawers + shallow, wood, 1.0, 0.40)
+            + geometry_material(handles + shallow_knobs,
+                                brass, 1.0, 0.30),
+          top_y: 0.76);
+}
+
+// Desk chair: turned front legs, tall turned rear posts, leather
+// seat/back cushions, curved top rail, cylinder stretchers.
+// Seat top about y = 0.54, back top about y = 0.98.
+compound desk_chair(wood: vec3, leather: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32) {
+  let front_legs = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.22, 0.0, 0.20))
+      * turned_leg(0.46, 0.034, 18.0).parts
+  };
+  let rear_posts = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.22, 0.0, -0.20))
+      * turned_leg(0.92, 0.034, 18.0).parts
+  };
+  let stretchers = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.22, 0.15, 0.0))
+      * mat4_rotation_x(pi * 0.5)
+      * geometry_cylinder(0.013, 0.40, 12.0)
+  };
+  let stretcher_f = mat4_translation(vec3(0.0, 0.20, 0.20))
+    * mat4_rotation_z(pi * 0.5)
+    * geometry_cylinder(0.013, 0.44, 12.0);
+  let apron = mat4_translation(vec3(0.0, 0.40, 0.185))
+    * molding_bar(0.42, 0.08, 0.028).parts;
+  let top_rail = mat4_translation(vec3(0.0, 0.88, -0.20))
+    * curved_rail(0.46, 0.05, 0.022, 12.0).parts;
+  let finials = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.22, 0.92, -0.20))
+      * knob(0.026, 0.06, 16.0).parts
+  };
+  let seat = mat4_translation(vec3(0.0, 0.45, 0.01))
+    * cushion(vec3(0.50, 0.09, 0.46), 0.040, 4.0).parts;
+  let back = mat4_translation(vec3(0.0, 0.60, -0.185))
+    * mat4_rotation_x(-0.10)
+    * cushion(vec3(0.44, 0.34, 0.09), 0.040, 4.0).parts;
+  return (parts: geometry_material(
+              front_legs + rear_posts + stretchers + stretcher_f
+                + apron + top_rail, wood, 1.0, 0.42)
+            + geometry_material(seat + back, leather, 1.0, 0.65)
+            + geometry_material(finials, brass, 1.0, 0.30),
+          top_y: 0.98);
+}
+
+// Desk lamp: lathed base, swept arc arm, emissive conical shade
+// and a brighter emissive bulb sphere under the rim.  Base at
+// y = 0 (sits on the desk top), shade reaches toward +X.
+compound desk_lamp_mesh(brass: vec3, shade: vec3, glow: vec3)
+    -> (parts: geometry, top_y: f32) {
+  let base_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.085, 0.0, 0.0),
+    vec3(0.095, 0.018, 0.0), vec3(0.060, 0.040, 0.0),
+    vec3(0.028, 0.060, 0.0), vec3(0.0, 0.065, 0.0),
+  ];
+  let base = geometry_lathe_profile(base_profile, 28.0);
+  let arm_path = collect i in range(17) {
+    let t = f32(i) / 16.0;
+    vec3(0.30 * t * t, 0.05 + 0.38 * sin(t * pi * 0.62), 0.0)
+  };
+  let arm = geometry_sweep_tube(arm_path, 0.011, 12.0);
+  let joint = mat4_translation(vec3(0.0, 0.07, 0.0))
+    * geometry_sphere(0.024, 16.0, 12.0);
+  let shade_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.105, 0.0, 0.0),
+    vec3(0.115, 0.020, 0.0), vec3(0.055, 0.130, 0.0),
+    vec3(0.040, 0.150, 0.0), vec3(0.0, 0.155, 0.0),
+  ];
+  let shade_mesh = mat4_translation(vec3(0.32, 0.34, 0.0))
+    * mat4_rotation_z(0.35)
+    * geometry_lathe_profile(shade_profile, 32.0);
+  let bulb = mat4_translation(vec3(0.345, 0.335, 0.0))
+    * geometry_sphere(0.032, 20.0, 14.0);
+  return (parts: geometry_material(base + arm + joint,
+                                   brass, 1.0, 0.30)
+            + geometry_material(shade_mesh, shade, 1.0, 0.85,
+                                glow * 0.55)
+            + geometry_material(bulb, vec3(0.9, 0.75, 0.5),
+                                1.0, 0.4, glow * 2.2),
+          top_y: 0.52);
+}
+
+// Globe: ocean sphere with flattened continent blobs, tilted
+// brass meridian torus, lathed stand.  Base at y = 0.
+compound globe_mesh(wood: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32) {
+  let stand_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.13, 0.0, 0.0),
+    vec3(0.14, 0.020, 0.0), vec3(0.07, 0.050, 0.0),
+    vec3(0.035, 0.090, 0.0), vec3(0.035, 0.140, 0.0),
+    vec3(0.0, 0.150, 0.0),
+  ];
+  let stand = geometry_lathe_profile(stand_profile, 28.0);
+  let tilt = mat4_translation(vec3(0.0, 0.36, 0.0))
+    * mat4_rotation_z(0.41);
+  let ocean = tilt * geometry_sphere(0.20, 36.0, 24.0);
+  let meridian = tilt * mat4_rotation_x(pi * 0.5)
+    * geometry_torus(0.215, 0.008, 40.0, 10.0);
+  let axis_pin = tilt
+    * geometry_cylinder(0.007, 0.50, 10.0);
+  let continents = collect k in range(24) {
+    let lon = hash01(vec3(f32(k), 1.0, 0.0), 11.0) * tau;
+    let lat = (hash01(vec3(f32(k), 2.0, 0.0), 11.0) - 0.5) * 1.9;
+    let s = 0.055 + 0.055 * hash01(vec3(f32(k), 3.0, 0.0), 11.0);
+    tilt
+      * mat4_rotation_y(lon)
+      * mat4_rotation_z(lat)
+      * mat4_translation(vec3(0.0, 0.196, 0.0))
+      * mat4_scale(vec3(1.5, 0.28, 1.0))
+      * geometry_sphere(s, 14.0, 10.0)
+  };
+  return (parts: geometry_material(stand, wood, 1.0, 0.42)
+            + geometry_material(ocean, vec3(0.06, 0.20, 0.38),
+                                1.0, 0.35)
+            + geometry_material(continents,
+                                vec3(0.30, 0.38, 0.14), 1.0, 0.8)
+            + geometry_material(meridian + axis_pin,
+                                brass, 1.0, 0.28),
+          top_y: 0.60);
+}
+
+// Potted plant: lathed terracotta pot, swept curved trunk and
+// branches, ellipsoid leaves scattered deterministically.
+compound plant_mesh() -> (parts: geometry, top_y: f32) {
+  let pot_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.16, 0.0, 0.0),
+    vec3(0.20, 0.05, 0.0), vec3(0.23, 0.30, 0.0),
+    vec3(0.26, 0.34, 0.0), vec3(0.26, 0.40, 0.0),
+    vec3(0.22, 0.40, 0.0), vec3(0.0, 0.40, 0.0),
+  ];
+  let pot = geometry_lathe_profile(pot_profile, 32.0);
+  let soil = mat4_translation(vec3(0.0, 0.395, 0.0))
+    * geometry_cylinder(0.215, 0.02, 28.0);
+  let trunk_path = [
+    vec3(0.0, 0.38, 0.0), vec3(0.03, 0.62, 0.01),
+    vec3(-0.02, 0.88, -0.02), vec3(0.04, 1.12, 0.02),
+  ];
+  let trunk = geometry_sweep_tube(trunk_path, 0.022, 12.0);
+  let branches = collect b in range(5) {
+    let ang = f32(b) * tau / 5.0 + 0.6;
+    let y0 = 0.78 + 0.09 * f32(b);
+    let path = [
+      vec3(0.0, y0, 0.0),
+      vec3(0.16 * cos(ang), y0 + 0.16, 0.16 * sin(ang)),
+      vec3(0.30 * cos(ang), y0 + 0.30, 0.30 * sin(ang)),
+    ];
+    geometry_sweep_tube(path, 0.010, 10.0)
+  };
+  let leaves = collect k in range(42) {
+    let ang = hash01(vec3(f32(k), 1.0, 0.0), 23.0) * tau;
+    let rad = 0.10 + 0.34 * hash01(vec3(f32(k), 2.0, 0.0), 23.0);
+    let ly = 0.95 + 0.55 * hash01(vec3(f32(k), 3.0, 0.0), 23.0);
+    let ls = 0.055 + 0.045 * hash01(vec3(f32(k), 4.0, 0.0), 23.0);
+    let shade = 0.7 + 0.6 * hash01(vec3(f32(k), 5.0, 0.0), 23.0);
+    geometry_material(
+      mat4_translation(vec3(rad * cos(ang), ly, rad * sin(ang)))
+        * mat4_rotation_y(-ang)
+        * mat4_rotation_z(-0.5
+            + hash01(vec3(f32(k), 6.0, 0.0), 23.0))
+        * mat4_scale(vec3(2.1, 0.30, 0.85))
+        * geometry_sphere(ls, 14.0, 10.0),
+      vec3(0.05, 0.24, 0.08) * shade, 1.0, 0.85)
+  };
+  return (parts: geometry_material(pot, vec3(0.42, 0.18, 0.10),
+                                   1.0, 0.85)
+            + geometry_material(soil, vec3(0.08, 0.05, 0.03),
+                                1.0, 1.0)
+            + geometry_material(trunk + branches,
+                                vec3(0.16, 0.10, 0.05), 1.0, 0.9)
+            + leaves,
+          top_y: 1.58);
+}
+
+// Wall clock: torus rim, cylinder face, sphere hour markers,
+// two hands.  Center at origin, face toward +Z.
+compound wall_clock(wood: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32) {
+  let rim = mat4_rotation_x(pi * 0.5)
+    * geometry_torus(0.26, 0.030, 44.0, 14.0);
+  let face = mat4_rotation_x(pi * 0.5)
+    * geometry_cylinder(0.255, 0.025, 44.0);
+  let markers = collect k in range(12) {
+    let ang = f32(k) * tau / 12.0;
+    mat4_translation(vec3(0.205 * sin(ang), 0.205 * cos(ang),
+                          0.018))
+      * geometry_sphere(0.011, 10.0, 8.0)
+  };
+  let hour_hand = mat4_rotation_z(-2.35)
+    * mat4_translation(vec3(0.0, 0.065, 0.022))
+    * geometry_rounded_box(vec3(0.020, 0.15, 0.008), 0.004, 2.0);
+  let minute_hand = mat4_rotation_z(-0.85)
+    * mat4_translation(vec3(0.0, 0.095, 0.026))
+    * geometry_rounded_box(vec3(0.014, 0.21, 0.008), 0.004, 2.0);
+  let pin = mat4_translation(vec3(0.0, 0.0, 0.030))
+    * geometry_sphere(0.018, 14.0, 10.0);
+  return (parts: geometry_material(rim, wood, 1.0, 0.42)
+            + geometry_material(face, vec3(0.78, 0.74, 0.64),
+                                1.0, 0.7)
+            + geometry_material(markers + hour_hand
+                                  + minute_hand + pin,
+                                brass, 1.0, 0.35),
+          top_y: 0.29);
+}
+
+// Framed painting: molding frame, canvas made of horizontal
+// gradient strips (sky to field) plus a flattened sun disc.
+// Center at origin, front +Z, 0.95 x 0.72.
+compound painting_mesh(wood: vec3) -> (parts: geometry,
+                                       top_y: f32) {
+  let strips = collect r in range(9) {
+    let t = f32(r) / 8.0;
+    let cy = -0.32 + f32(r) * 0.08;
+    let col = color_lerp(vec3(0.16, 0.30, 0.14),
+                         vec3(0.55, 0.68, 0.80), t).color;
+    geometry_material(
+      mat4_translation(vec3(0.0, cy, 0.0))
+        * geometry_rounded_box(vec3(0.84, 0.082, 0.018),
+                               0.006, 2.0),
+      col, 1.0, 0.9)
+  };
+  let sun = mat4_translation(vec3(-0.22, 0.18, 0.014))
+    * mat4_scale(vec3(1.0, 1.0, 0.25))
+    * geometry_sphere(0.075, 24.0, 16.0);
+  let hills = collect k in range(3) {
+    let hx = -0.28 + f32(k) * 0.28;
+    mat4_translation(vec3(hx, -0.16 - 0.03 * f32(k), 0.012))
+      * mat4_scale(vec3(1.9, 0.55, 0.18))
+      * geometry_sphere(0.13, 20.0, 14.0)
+  };
+  let frame_h = collect i in range(2) {
+    let sy = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(0.0, sy * 0.36, 0.0))
+      * molding_bar(0.99, 0.07, 0.045).parts
+  };
+  let frame_v = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.475, 0.0, 0.0))
+      * mat4_rotation_z(pi * 0.5)
+      * molding_bar(0.72, 0.07, 0.045).parts
+  };
+  return (parts: strips
+            + geometry_material(sun, vec3(0.85, 0.62, 0.20),
+                                1.0, 0.9, vec3(0.25, 0.16, 0.03))
+            + geometry_material(hills, vec3(0.10, 0.22, 0.10),
+                                1.0, 0.9)
+            + geometry_material(frame_h + frame_v, wood,
+                                1.0, 0.42),
+          top_y: 0.40);
+}
+
+// Rug: rounded slab, inset border strips, center medallion
+// (flattened torus + disc), fringe strands on the short ends.
+// Top at y = 0.024, footprint 3.4 x 2.2.
+compound rug_mesh() -> (parts: geometry, top_y: f32) {
+  let base = mat4_translation(vec3(0.0, 0.012, 0.0))
+    * geometry_rounded_box(vec3(3.40, 0.024, 2.20), 0.011, 2.0);
+  let border_long = collect i in range(2) {
+    let sz = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(0.0, 0.0255, sz * 0.94))
+      * geometry_rounded_box(vec3(3.08, 0.006, 0.09), 0.003, 1.0)
+  };
+  let border_short = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 1.54, 0.0255, 0.0))
+      * geometry_rounded_box(vec3(0.09, 0.006, 1.80), 0.003, 1.0)
+  };
+  let medallion = mat4_translation(vec3(0.0, 0.026, 0.0))
+    * mat4_scale(vec3(1.6, 0.18, 1.0))
+    * geometry_torus(0.34, 0.045, 40.0, 10.0);
+  let center_disc = mat4_translation(vec3(0.0, 0.0255, 0.0))
+    * mat4_scale(vec3(1.6, 1.0, 1.0))
+    * geometry_cylinder(0.16, 0.006, 32.0);
+  let fringe = collect k in range(44) {
+    let side = if k < 22 { 1.0 } else { -1.0 };
+    let fz = -1.0 + f32(k % 22) * (2.0 / 21.0);
+    mat4_translation(vec3(side * 1.76, 0.008, fz))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(0.006, 0.13, 6.0)
+  };
+  return (parts: geometry_material(base, vec3(0.34, 0.09, 0.08),
+                                   1.0, 0.96)
+            + geometry_material(border_long + border_short,
+                                vec3(0.55, 0.38, 0.18), 1.0, 0.96)
+            + geometry_material(medallion + center_disc,
+                                vec3(0.08, 0.22, 0.24), 1.0, 0.96)
+            + geometry_material(fringe, vec3(0.62, 0.55, 0.42),
+                                1.0, 1.0),
+          top_y: 0.030);
+}
+
+// Pleated curtain pair + rod for the window.  Local frame:
+// window center x = 0, rod at y = 2.42, panels hang to y = 0.70,
+// z = 0 is the curtain plane (place in front of the wall).
+compound curtains_mesh(fabric: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32) {
+  let rod = mat4_translation(vec3(0.0, 2.42, 0.0))
+    * mat4_rotation_z(pi * 0.5)
+    * geometry_cylinder(0.014, 2.15, 16.0);
+  let finials = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 1.10, 2.42, 0.0))
+      * geometry_sphere(0.032, 16.0, 12.0)
+  };
+  let panels = collect k in range(16) {
+    let side = if k < 8 { 1.0 } else { -1.0 };
+    let col = f32(k % 8);
+    let cx = side * (0.84 + col * 0.042);
+    let path = collect j in range(9) {
+      let t = f32(j) / 8.0;
+      vec3(cx + side * 0.05 * t * t,
+           2.40 - 1.70 * t,
+           0.035 * sin(col * 1.7 + t * 2.2))
+    };
+    let shade = 0.82 + 0.30 * hash01(vec3(col, side, 0.0), 7.0);
+    geometry_material(geometry_sweep_tube(path, 0.034, 10.0),
+                      fabric * shade, 1.0, 0.95)
+  };
+  let tiebacks = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 1.02, 1.25, 0.0))
+      * mat4_rotation_x(pi * 0.5)
+      * geometry_torus(0.13, 0.016, 28.0, 10.0)
+  };
+  return (parts: geometry_material(rod + finials, brass,
+                                   1.0, 0.30)
+            + panels
+            + geometry_material(tiebacks, brass, 1.0, 0.45),
+          top_y: 2.46);
+}
+
+// Desk-top props: open book, a stack of closed books, mug with
+// torus handle, pencil cup with pencils.  Base at y = 0.
+compound desk_props() -> (parts: geometry, top_y: f32) {
+  let cover = mat4_translation(vec3(0.0, 0.008, 0.0))
+    * geometry_rounded_box(vec3(0.46, 0.016, 0.32), 0.006, 2.0);
+  let pages = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * 0.108, 0.022, 0.0))
+      * mat4_rotation_z(-sx * 0.07)
+      * geometry_rounded_box(vec3(0.21, 0.012, 0.30), 0.005, 2.0)
+  };
+  let stack = collect k in range(3) {
+    let col = color_lerp(vec3(0.30, 0.10, 0.08),
+                         vec3(0.08, 0.20, 0.28),
+                         f32(k) * 0.5).color;
+    geometry_material(
+      mat4_translation(vec3(-0.52, 0.022 + f32(k) * 0.045, -0.05))
+        * mat4_rotation_y(0.12 * f32(k) - 0.10)
+        * geometry_rounded_box(
+            vec3(0.30 - 0.02 * f32(k), 0.042, 0.22), 0.008, 2.0),
+      col, 1.0, 0.8)
+  };
+  let mug_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.038, 0.0, 0.0),
+    vec3(0.045, 0.012, 0.0), vec3(0.047, 0.085, 0.0),
+    vec3(0.043, 0.095, 0.0), vec3(0.0, 0.095, 0.0),
+  ];
+  let mug = mat4_translation(vec3(0.38, 0.0, 0.10))
+    * geometry_lathe_profile(mug_profile, 28.0);
+  let mug_handle = mat4_translation(vec3(0.435, 0.048, 0.10))
+    * geometry_torus(0.028, 0.007, 24.0, 10.0);
+  let coffee = mat4_translation(vec3(0.38, 0.088, 0.10))
+    * geometry_cylinder(0.040, 0.006, 24.0);
+  let cup = mat4_translation(vec3(0.52, 0.0, -0.14))
+    * geometry_lathe_profile(mug_profile, 24.0);
+  let pencils = collect k in range(5) {
+    let ang = f32(k) * tau / 5.0;
+    let col = color_lerp(vec3(0.70, 0.45, 0.08),
+                         vec3(0.55, 0.12, 0.10),
+                         f32(k) * 0.25).color;
+    geometry_material(
+      mat4_translation(vec3(0.52 + 0.018 * cos(ang), 0.10,
+                            -0.14 + 0.018 * sin(ang)))
+        * mat4_rotation_z(0.16 * cos(ang))
+        * mat4_rotation_x(0.16 * sin(ang))
+        * geometry_cylinder(0.004, 0.17, 8.0),
+      col, 1.0, 0.7)
+  };
+  return (parts: geometry_material(cover, vec3(0.24, 0.08, 0.06),
+                                   1.0, 0.75)
+            + geometry_material(pages, vec3(0.82, 0.78, 0.68),
+                                1.0, 0.95)
+            + stack
+            + geometry_material(mug + mug_handle,
+                                vec3(0.10, 0.28, 0.34), 1.0, 0.25)
+            + geometry_material(coffee, vec3(0.05, 0.03, 0.02),
+                                1.0, 0.3)
+            + geometry_material(cup, vec3(0.45, 0.30, 0.12),
+                                1.0, 0.5)
+            + pencils,
+          top_y: 0.20);
+}
+
+scene {
+  // palette (linear RGB)
+  let walnut = vec3(0.16, 0.08, 0.04);
+  let dark_wood = vec3(0.11, 0.06, 0.03);
+  let brass = vec3(0.45, 0.30, 0.10);
+  let cream = vec3(0.72, 0.66, 0.55);
+  let sage = vec3(0.34, 0.42, 0.32);
+  let frame_white = vec3(0.80, 0.78, 0.72);
+
+  // ---- instances: floor, walls, glass (boxes are honest here) ----
+  let floor_raw = plank_floor(12, 3, 6, 4.8, 3.6, 0.08,
+    vec3(0.20, 0.11, 0.05), vec3(0.42, 0.27, 0.14), 0.5, 5.0);
+  let floor_parts = instances_prefix(
+    mat4_translation(vec3(0.0, 0.0, -0.2)) * floor_raw.parts,
+    "floor");
+
+  let back_raw = wall_one(4.8, 2.7, 0.12,
+                          -1.25, 1.5, 0.85, 1.45);
+  let back_wall = paint_path(
+    instances_material(
+      instances_prefix(
+        mat4_translation(vec3(0.0, 0.0, -2.0)) * back_raw.parts,
+        "walls/back"),
+      cream, 1.0, 0.95),
+    "walls/back/opening", frame_white, 1.0, 0.6).parts;
+
+  // left wall: plain wall() with no openings, shortened so it
+  // touches (not overlaps) the back wall's inner face
+  let left_raw = wall(3.54, 2.7, 0.12, array_empty_f32());
+  let left_wall = instances_material(
+    instances_prefix(
+      mat4_translation(vec3(-2.4, 0.0, -0.17))
+        * mat4_rotation_y(pi * 0.5) * left_raw.parts,
+      "walls/left"),
+    sage, 1.0, 0.95);
+
+  // glass fills the opening inside the frame (frame width 0.07,
+  // so it touches the frame exactly, penetration 0)
+  let glass = instances_prefix(
+    instances_one_material("glass",
+      mat4_translation(vec3(-1.25, 1.575, -2.0))
+        * mat4_scale(vec3(1.358, 1.308, 0.02)),
+      vec3(0.55, 0.75, 0.85), 0.30, 0.05),
+    "window");
+
+  let box_parts = floor_parts + back_wall + left_wall + glass;
+
+  // ---- geometry: furniture and props ----
+  let rug = mat4_translation(vec3(0.45, 0.0, -0.5))
+    * rug_mesh().parts;
+
+  let desk = writing_desk(walnut, brass);
+  let desk_geo = mat4_translation(vec3(-0.55, 0.0, -1.55))
+    * desk.parts;
+  let props_geo = mat4_translation(vec3(-0.50, desk.top_y, -1.52))
+    * desk_props().parts;
+  let lamp = desk_lamp_mesh(brass, vec3(0.85, 0.68, 0.42),
+                            vec3(1.0, 0.62, 0.28));
+  let lamp_geo = mat4_translation(vec3(-1.28, desk.top_y, -1.72))
+    * mat4_rotation_y(-0.35)
+    * mat4_scale(vec3(1.18, 1.18, 1.18)) * lamp.parts;
+
+  let chair = desk_chair(dark_wood, vec3(0.30, 0.13, 0.05),
+                         brass);
+  let chair_geo = mat4_translation(vec3(-0.55, 0.024, -0.82))
+    * mat4_rotation_y(pi) * chair.parts;
+
+  let shelf = bookshelf_mesh(1.6, 0.34, 2.1, 4, dark_wood, 3.0);
+  let shelf_geo = mat4_translation(vec3(-2.15, 0.0, -0.9))
+    * mat4_rotation_y(pi * 0.5) * shelf.parts;
+
+  let arm = armchair(dark_wood, vec3(0.05, 0.18, 0.16), brass);
+  let arm_geo = mat4_translation(vec3(1.45, 0.024, -0.95))
+    * mat4_rotation_y(-0.5) * arm.parts;
+
+  let cab = cabinet(1.2, 0.45, 0.85, walnut, brass);
+  let cab_geo = mat4_translation(vec3(1.25, 0.0, -1.72))
+    * cab.parts;
+  let globe_geo = mat4_translation(vec3(0.95, cab.top_y, -1.72))
+    * globe_mesh(dark_wood, brass).parts;
+  let clock_geo = mat4_translation(vec3(1.55, 1.95, -1.90))
+    * wall_clock(dark_wood, brass).parts;
+
+  let flamp = floor_lamp(1.65, brass, vec3(0.85, 0.70, 0.48),
+                         vec3(0.85, 0.50, 0.20));
+  let flamp_geo = mat4_translation(vec3(2.12, 0.0, -1.62))
+    * flamp.parts;
+
+  let table = round_table(0.30, 0.62, walnut, brass);
+  let table_geo = mat4_translation(vec3(1.98, 0.0, -0.30))
+    * table.parts;
+  let vase_raw = vase(0.30, 0.055, 0.085, 0.045, 10.0, 28.0);
+  let vase_geo = geometry_material(
+    mat4_translation(vec3(1.92, table.top_y, -0.36))
+      * vase_raw.parts,
+    vec3(0.12, 0.32, 0.38), 1.0, 0.15);
+  let table_book = geometry_material(
+    mat4_translation(vec3(2.08, table.top_y + 0.021, -0.20))
+      * mat4_rotation_y(0.4)
+      * geometry_rounded_box(vec3(0.24, 0.042, 0.17), 0.008, 2.0),
+    vec3(0.10, 0.24, 0.16), 1.0, 0.8);
+
+  let plant_geo = mat4_translation(vec3(-1.95, 0.0, 0.95))
+    * plant_mesh().parts;
+  let painting_geo = mat4_translation(vec3(-2.30, 1.72, 0.85))
+    * mat4_rotation_y(pi * 0.5) * painting_mesh(dark_wood).parts;
+  let curtains_geo = mat4_translation(vec3(-1.25, 0.0, -1.84))
+    * curtains_mesh(vec3(0.38, 0.12, 0.08), brass).parts;
+
+  // baseboards and window muntins: geometry trim over the walls
+  let base_back = geometry_material(
+    mat4_translation(vec3(0.0, 0.07, -1.935))
+      * molding_bar(4.7, 0.14, 0.03).parts,
+    frame_white, 1.0, 0.7);
+  let base_left = geometry_material(
+    mat4_translation(vec3(-2.335, 0.07, -0.17))
+      * mat4_rotation_y(pi * 0.5)
+      * molding_bar(3.5, 0.14, 0.03).parts,
+    frame_white, 1.0, 0.7);
+  let muntin_v = geometry_material(
+    mat4_translation(vec3(-1.25, 1.575, -1.99))
+      * geometry_rounded_box(vec3(0.035, 1.31, 0.03), 0.008, 2.0),
+    frame_white, 1.0, 0.6);
+  let muntin_h = geometry_material(
+    mat4_translation(vec3(-1.25, 1.575, -1.99))
+      * geometry_rounded_box(vec3(1.36, 0.035, 0.03), 0.008, 2.0),
+    frame_white, 1.0, 0.6);
+  let sill = geometry_material(
+    mat4_translation(vec3(-1.25, 0.83, -1.92))
+      * molding_bar(1.66, 0.06, 0.10).parts,
+    frame_white, 1.0, 0.6);
+  let trim_geo = base_back + base_left + muntin_v + muntin_h
+    + sill;
+
+  let mesh_total = rug + desk_geo + props_geo + lamp_geo
+    + chair_geo + shelf_geo + arm_geo + cab_geo + globe_geo
+    + clock_geo + flamp_geo + table_geo + vase_geo + table_book
+    + plant_geo + painting_geo + curtains_geo + trim_geo;
+
+  // ---- output ----
+  instance box_parts;
+  geometry "rug" rug;
+  geometry "desk" desk_geo;
+  geometry "desk_props" props_geo;
+  geometry "desk_lamp" lamp_geo;
+  geometry "desk_chair" chair_geo;
+  geometry "bookshelf" shelf_geo;
+  geometry "armchair" arm_geo;
+  geometry "cabinet" cab_geo;
+  geometry "globe" globe_geo;
+  geometry "wall_clock" clock_geo;
+  geometry "floor_lamp" flamp_geo;
+  geometry "side_table" table_geo;
+  geometry "vase" vase_geo;
+  geometry "table_book" table_book;
+  geometry "plant" plant_geo;
+  geometry "painting" painting_geo;
+  geometry "curtains" curtains_geo;
+  geometry "trim" trim_geo;
+  output instances_count(box_parts);
+  output geometry_face_count(mesh_total);
+  output geometry_vertex_count(mesh_total);
+
+  // ---- notes: intent that asserts cannot check ----
+  note "window_side" "the back (-Z) wall holds the window; desk sits under it for daylight";
+  note "open_corner" "the +X/+Z sides are deliberately open so the default camera sees into the corner";
+  note "reading_corner" "armchair, floor lamp and side table form the reading corner on the right";
+  note "bookshelf_wall" "bookshelf fills the left wall; painting and plant balance it toward the camera";
+  note "walls/back" "role" "window wall, cream; frame repainted white by path";
+  note "floor" "role" "procedural plank floor, top surface at y=0";
+  note "lamp_glow" "desk lamp bulb and floor lamp shade are emissive; they only light the room under --gi";
+
+  // ---- asserts ----
+  assert "instances fully materialed"
+    instances_unmaterialed_count(box_parts) == 0.0;
+  assert "geometry fully materialed"
+    geometry_unmaterialed_face_count(mesh_total) == 0.0;
+  assert "window wall valid" back_raw.valid;
+  assert "left wall valid" left_raw.valid;
+  assert "window opening width from shape"
+    abs(back_raw.opening_w - 1.5) < 0.0001;
+  assert "window opening height from shape"
+    abs(back_raw.opening_h - 1.45) < 0.0001;
+  assert "floor piece count by path"
+    instances_count_path(box_parts, "floor") == 216.0;
+  assert "back wall piece count by path"
+    instances_count_path(box_parts, "walls/back") == 8.0;
+  assert "left wall piece count by path"
+    instances_count_path(box_parts, "walls/left") == 1.0;
+  assert "glass count by path"
+    instances_count_path(box_parts, "window") == 1.0;
+  assert "total instance count"
+    instances_count(box_parts) == 226.0;
+  assert "floor top at y=0 from bounds"
+    abs(instances_bounds_max(floor_parts).y) < 0.0001;
+  assert "floor width from bounds"
+    abs(instances_bounds_max(floor_parts).x
+        - instances_bounds_min(floor_parts).x - 4.8) < 0.001;
+  assert "back wall height from bounds"
+    abs(instances_bounds_max(
+          instances_filter_path(box_parts, "walls/back")).y
+        - 2.7) < 0.001;
+  assert "glass width from bounds"
+    abs(instances_bounds_max(glass).x
+        - instances_bounds_min(glass).x - 1.358) < 0.001;
+  assert "floor vs walls contact only"
+    instances_penetration(floor_parts, back_wall + left_wall)
+      <= 0.0;
+  assert "glass vs back wall contact only"
+    instances_penetration(glass, back_wall) <= 0.0;
+  assert "back vs left wall contact only"
+    instances_penetration(back_wall, left_wall) <= 0.0;
+  assert "desk top height from bounds"
+    abs(geometry_bounds_max(desk_geo).y - 0.76) < 0.001;
+  assert "bookshelf height from bounds"
+    abs(geometry_bounds_max(shelf_geo).y - 2.1) < 0.001;
+  assert "armchair height from bounds"
+    abs(geometry_bounds_max(arm_geo).y - 1.074) < 0.01;
+  assert "chair feet on rug top from bounds"
+    abs(geometry_bounds_min(chair_geo).y - 0.024) < 0.001;
+  assert "lamp rises above desk top"
+    geometry_bounds_max(lamp_geo).y > desk.top_y + 0.4;
+  assert "globe diameter from bounds"
+    abs(geometry_bounds_max(globe_geo).x
+        - geometry_bounds_min(globe_geo).x - 0.46) < 0.03;
+  assert "plant taller than 1.3 from bounds"
+    geometry_bounds_max(plant_geo).y > 1.3;
+  assert "rug footprint from bounds"
+    abs(geometry_bounds_max(rug).x
+        - geometry_bounds_min(rug).x - 3.65) < 0.01;
+  assert "mesh face budget"
+    geometry_face_count(mesh_total) > 15000.0;
+  assert "clock face proud of back wall"
+    geometry_bounds_max(clock_geo).z > -1.90;
+  assert "painting clear of left wall face"
+    geometry_bounds_min(painting_geo).x > -2.34;
+}

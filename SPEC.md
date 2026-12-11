@@ -813,6 +813,11 @@ assert "furniture vs floor: contact only"
   `--overlap-eps` の既定値は 0.0001（実験6で確認）。
   グループ同士の厳密な無干渉は、由来パスで切り分けた集合同士の
   `instances_penetration(...) <= 0.0` assert で別に検証すること。
+  ただし開口の内寸ちょうどにガラスを嵌めるような「接触ちょうど」
+  設計では、f32 誤差で 1e-7 程度の正の侵入が出て `<= 0.0`
+  assert が落ちることがある（実験7で確認。CLI の eps 既定
+  0.0001 では通る）。言語 assert 側は `<= 0.0001` 程度の許容を
+  付けるか、部品を 1mm 程度逃がすこと。
 - 空き空間の検証（入口前・通路・開口が塞がれていないこと）は、
   出力しないプローブ箱を `instances_one` で作って家具集合との
   `instances_penetration(probe, furniture) <= 0.0` を assert する
@@ -882,7 +887,9 @@ y ∈ [-h/2, h/2]）：
 - `geometry_disc(radius, segments)`：XZ平面の扇（+Y向き）。
   回転体のキャップ用（底は回転で反転）
 - `geometry_torus(path_radius, tube_radius, segments, tube_segments)`：
-  トーラス（軸Y）
+  トーラス（軸Y、輪はXZ平面）。壁掛け時計のリムのように輪を
+  XY平面に立てたい場合は X軸回りに90度回転が要る（実験7で
+  回転し忘れを目視で発見した。assert では捕まらない類）
 - `geometry_helix_tube(path_radius, tube_radius, height, turns,
   segments, sides)`：螺旋に沿ったキャップ付きチューブ掃引
   （底は y=0、turns 負で左巻き）

@@ -9,8 +9,9 @@
   `scene` ブロックをちょうど1つ置く（ライブラリファイルは scene なし）。
 - **コンパウンド**は型付き入出力ポートを持つ純粋関数。部品集合は
   副作用で発行せず、`instances` 型の値として返す。
-- **scene** は配線と出力の場：let束縛、`instance` 文（出力）、
-  `output`（数値出力）、`assert`（検証）、`for` ループ。
+- **scene** は配線と出力の場：let束縛、`instance` / `splats` /
+  `geometry` 文（出力）、`output`（数値出力）、`assert`（検証）、
+  `note`（意味的注釈）、`for` ループ。
 - 座標系：Y-up、右手系。単位は任意（実例はメートル想定）。
   角度はラジアン。部品は「単位箱をトランスフォームでスケールしたもの」
   として扱う（形状名＋mat4）。**単位箱は中心原点で各軸 -0.5〜0.5**。
@@ -1217,6 +1218,7 @@ geometry_grid(positions: vec3[], cols: i32, rows: i32) -> geometry
     // row-major grid surface (cloth / heightfield, v0.44)
 
 array_empty_f32() -> f32[]                     // empty arrays (v0.27)
+array_empty_i32() -> i32[]
 array_empty_vec3() -> vec3[]
 array_empty_mat4() -> mat4[]
 array_len(a) -> f32                            // a: f32[]/vec3[]/mat4[]
@@ -1935,8 +1937,10 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - ミューテーション（再代入）、while ループ、再帰
   （状態遷移は fold で書く。履歴は配列状態の fold で貯める）
 - geometry 型のブーリアン演算（場のCSG field_subtract 等では
-  書ける）、頂点属性（色・UV・保持法線）、
-  生の頂点列リテラル（プロファイル／パス点列は書ける）
+  書ける）、頂点属性（頂点色・UV・保持法線。色は面ごとの
+  材質スロット geometry_material で付ける、v0.38）、
+  生の頂点列リテラル（プロファイル／パス点列と、fold の計算
+  結果を渡す geometry_grid の位置列は書ける）
 - 乱数（決定的評価）
 - スキニングの高度な形：デュアルクォータニオンブレンド、
   疎な影響リスト、ボーン階層そのものの型（ボーン行列列は

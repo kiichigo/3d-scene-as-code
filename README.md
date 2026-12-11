@@ -8,6 +8,35 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
+## 現在地（v0.50、2026-12-11）
+
+2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
+マイルストーン50件（v0.1〜v0.50）を積んだ時点の整理。
+
+- 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
+  `splats` / `geometry` / `field` / 配列（`f32[]` 等）。
+  組み込み131本（全一覧は SPEC.md）。
+- 機能：import、名前付き引数・return、collect / fold
+  （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パスと
+  部分差し替え、構造的差分、干渉チェック、接続座標系、
+  キーフレーム補間（線形／smoothstep／Catmull-Rom）、
+  色・材質属性とカバレッジ問い合わせ、意味的注釈（note）、
+  前提条件（require）。lib には椅子・机・階段・部屋・壁・IK
+  （6DOF含む）・スキニング・クランク機構・布シミュレーション等。
+- 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
+  glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
+  PLY（3DGS形式）。プロシージャルはベイク前提で、
+  シーンプログラムが正、出口は評価結果のスナップショット。
+  自前レンダラと各種プレビューは検証用ビュー。
+- 記述しやすさの実験1〜5を実施（仕様書のみでの新規作成、
+  他人のシーンの部分修正、カフェ店内の新規制作、
+  複数エージェントの並行制作と統合、新機能を使った既存
+  シーンの改修）。記録は EXPERIMENTS.md。
+- 規模：言語テスト214ケース全合格＋ツール検証群
+  （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
+  キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,400行、
+  シーンプログラム（lib / examples / experiments）約6,900行。
+
 ## 実行方法
 
 ```sh
@@ -223,6 +252,12 @@ python3 tools/render.py examples/tentacle.scene --time 1.5 --distance 5.4
 # range(i32)はi32変数、range(f32)は従来通りf32変数
 python3 dcc.py run examples/int.scene --summary
 python3 tools/render.py examples/int.scene
+
+# 布シミュレーション（v0.44〜v0.46）: 質点＋距離拘束をfoldで解く。
+# 摩擦で球上に留まるドレープと、曲げ剛性の比較
+python3 dcc.py run examples/cloth.scene --frames 121 --dt 0.025
+python3 tools/render.py examples/cloth.scene --time 3
+python3 tools/render.py examples/cloth_bend.scene --time 3
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。
@@ -250,7 +285,10 @@ scene {
 }
 ```
 
-- 型：`f32`, `bool`, `vec3`, `mat4`（列優先）、`instances`
+- 型：`f32`, `i32`（v0.34。個数・添字用、暗黙変換なし）,
+  `bool`, `vec3`, `mat4`（列優先）、配列 `f32[]` / `i32[]` /
+  `vec3[]` / `mat4[]`（v0.27。リテラル・添字・collect構築・
+  fold状態）、`instances`
   （形状名＋mat4の不変リスト。コンパウンドが部品集合を値として返せる）、
   `splats`（3Dガウシアンの不変リスト。手続き的に生成・合成できる）、
   `geometry`（インデックス付き三角形メッシュの不変値。生成操作を
@@ -276,8 +314,10 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み：vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
-  rotation_x/y/z/basis/transpose/inverse、transform_point/dir、translation_of、
+- 組み込み（全131本の一覧と署名は SPEC.md「組み込み関数」）：
+  vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
+  rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
+  transform_point/dir、translation_of、
   sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
   mod/floor/ceil/round、定数 pi/tau、
   instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max/
@@ -295,8 +335,11 @@ scene {
   回転体はプロファイル式を collect で帯に積み、weld で溶接）、
   field_empty/merge/transform/sphere/box/torus/capsule/cylinder/
   plane/union/intersect/subtract/smooth_union/smooth_subtract/
-  offset/repeat/eval/to_geometry（`+` と collect マージは union。
-  抽出範囲と解像度 cells は明示引数）
+  offset/repeat/eval/to_geometry/to_splats（`+` と collect マージは union。
+  抽出範囲と解像度 cells は明示引数）、
+  keyframe_f32/vec3/mat4（+ `_smooth` / `_catmull`、v0.28/v0.40）、
+  geometry_skin/skin_weights（v0.31）、geometry_grid（v0.44）、
+  array_len / array_empty_*（v0.27）
 - `assert "ラベル" 式;` と書くと出力に行番号ではなくラベルが出て、
   f32比較の失敗時には両辺の値が表示される
 - コンパウンド内に `require "ラベル" bool式;`（v0.43）と書くと
@@ -358,12 +401,14 @@ scene {
 - `dcc.py` — ドライバ（IR生成→opt→llc→clang、ビルドキャッシュ付き）
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
-  landing_stairs / chair / desk / pendulum / splats /
-  double_pendulum / geometry / field / ik / skinning / cloth）。
+  landing_stairs / chair / desk / room / wall / mechanism /
+  pendulum / splats / double_pendulum / geometry / field / ik /
+  skinning / cloth / exp4_counter / exp4_table_set）。
   importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
-- `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加、
-  他人のシーンの部分修正、カフェ店内の新規制作）
+- `experiments/` — 記述しやすさ実験1〜5の成果物（本棚と椅子への
+  追加、他人のシーンの部分修正、カフェ店内の新規制作、
+  並行制作した部品の統合ベーカリー、改修版カフェ）
 - `tests/` — テストハーネスとケース
 - `tools/preview.py` — SVGプレビュー（上面図）
 - `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）
@@ -371,6 +416,8 @@ scene {
   影付き方向光・半球環境光・Blinn-Phong、適応的2x2スーパーサンプリング、
   決定的出力。splatsは対象外）
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
+- `tools/diff_scenes.py` — 構造的差分（由来パス＋形状名キー、
+  剛体グループ移動・材質変更・注釈変更の検出。v0.21）
 - `tools/export_usd.py` — USD（USDAテキスト）エクスポート
   （形状名グループ＋部品ごとのXform/Cube、geometry値はMeshプリム、
   フレーム列はtimeSamples）

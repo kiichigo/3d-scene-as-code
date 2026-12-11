@@ -120,6 +120,11 @@ python3 tools/preview_geometry.py examples/geometry_materials.scene
 python3 tools/export_usd.py examples/geometry_materials.scene
 python3 tools/export_obj.py examples/geometry_materials.scene
 
+# 意味的注釈（v0.39）: note "key" "text"; / note "対象パス" "key" "text";
+# で検証不能な意図（窓側・来客用椅子・店員通路）を機械可読に残す。
+# --summary 末尾に再掲され、diff_scenes は注釈変更を報告する
+python3 dcc.py run examples/materials.scene --summary
+
 # レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30
@@ -264,6 +269,10 @@ scene {
   抽出範囲と解像度 cells は明示引数）
 - `assert "ラベル" 式;` と書くと出力に行番号ではなくラベルが出て、
   f32比較の失敗時には両辺の値が表示される
+- `note "key" "text";` / `note "対象パス" "key" "text";`（v0.39）で
+  検証不能な制作意図を機械可読に残せる。評価には影響せず、
+  `note` 行として出力され `--summary` に再掲、構造的差分では
+  note-added/removed/changed として報告される
 - `import "相対パス";` で他ファイルのコンパウンドを再利用できる
   （ライブラリは `lib/` 以下。循環import・名前衝突はエラー）
 - 時間は `scene(t: f32)` と明示的な入力で受ける（暗黙のグローバル

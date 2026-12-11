@@ -1,0 +1,4 @@
+scene {
+  note "window_side" "north";
+  note "window_side" "south";
+}

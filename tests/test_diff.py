@@ -261,6 +261,32 @@ def cli_checks():
             r.stdout + r.stderr
     checks += 1
 
+    # semantic annotations (v0.39): a changed note text is a
+    # difference even when no instance moved
+    with tempfile.TemporaryDirectory() as td:
+        def noted(name, window, extra=""):
+            path = os.path.join(td, name)
+            with open(path, "w") as f:
+                f.write('scene { note "window_side" '
+                        f'"{window}"; {extra} '
+                        'instance "box" mat4_identity(); }')
+            return path
+        a = noted("a.scene", "north wall")
+        b = noted("b.scene", "south wall",
+                  'note "chairs/chair1" "role" "guest chair";')
+        r = cli(a, b)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert 'note-changed window_side "north wall" -> ' \
+            '"south wall"' in r.stdout, r.stdout
+        assert 'note-added chairs/chair1 role "guest chair"' \
+            in r.stdout, r.stdout
+        assert "notes-changed 2" in r.stdout, r.stdout
+        assert "result different" in r.stdout
+        r = cli(a, a)
+        assert r.returncode == 0 and "note-" not in r.stdout, \
+            r.stdout + r.stderr
+    checks += 1
+
     # usage / missing file: exit 2, no traceback
     r = cli("examples/override.scene")
     assert r.returncode == 2 and "usage:" in r.stderr

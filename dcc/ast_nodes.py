@@ -177,6 +177,21 @@ class Assert(Node):
 
 
 @dataclass
+class Note(Node):
+    # note "key" "text";  /  note "target/path" "key" "text";  (v0.39)
+    # Semantic annotation: unverifiable authorial intent (which wall
+    # has the windows, which chair is for guests) kept machine-
+    # readable, where assert keeps verifiable intent and comments
+    # keep human-only intent. All parts are string literals (no
+    # string type); target, when present, is a provenance path.
+    # Notes never affect evaluation: they emit a note line and are
+    # collected into --summary, nothing else.
+    target: Optional[str] = None
+    key: str = ""
+    text: str = ""
+
+
+@dataclass
 class For(Node):
     var: str = ""
     count: object = None  # expression; f32 (var f32) or i32 (var i32, v0.34)

@@ -28,6 +28,8 @@ Grammar (v0.6):
               | 'geometry' STRING? expr ';'  (emit a mesh, v0.12)
               | 'output' expr ';'
               | 'assert' STRING? expr ';'   (optional label)
+              | 'note' STRING STRING ';'          (key, text; v0.39)
+              | 'note' STRING STRING STRING ';'   (target path, key, text)
               | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
   expr       := or_expr
   or_expr    := and_expr ('||' and_expr)*
@@ -208,6 +210,13 @@ class Parser:
             return self.parse_let()
         if t.kind == "ident" and t.text == "return":
             return self.parse_return()
+        if t.kind == "ident" and t.text == "note":
+            self.error(
+                "'note' is a scene statement, not a compound "
+                "statement: annotations record scene-level intent "
+                "(compounds stay pure value functions); put the note "
+                "in the scene, targeting a provenance path if it "
+                "concerns one part", t)
         self.error(
             f"expected 'let' or 'return' in compound body, got '{t.text}'", t)
 
@@ -366,6 +375,27 @@ class Parser:
                 expr = self.parse_expr()
                 self.expect_sym(";")
                 return A.Assert(kw.line, kw.col, None, expr, label)
+            if t.text == "note":
+                # Contextual keyword (like fold's from/as): 'note'
+                # stays usable as a variable name elsewhere.
+                # note "key" "text";            scene-level
+                # note "target/path" "key" "text";  targeted (v0.39)
+                kw = self.next()
+                strs = []
+                while self.peek().kind == "string":
+                    strs.append(self.next().text)
+                if len(strs) not in (2, 3):
+                    self.error(
+                        "note takes two or three string literals: "
+                        'note "key" "text"; or '
+                        'note "target/path" "key" "text"; '
+                        f"got {len(strs)}", kw)
+                self.expect_sym(";")
+                if len(strs) == 2:
+                    return A.Note(kw.line, kw.col, None,
+                                  None, strs[0], strs[1])
+                return A.Note(kw.line, kw.col, None,
+                              strs[0], strs[1], strs[2])
             if t.text == "for":
                 kw = self.next()
                 var = self.expect_ident("loop variable")
@@ -380,7 +410,7 @@ class Parser:
                 return A.For(kw.line, kw.col, None, var.text, count, body)
         self.error(
             "expected 'let', 'instance', 'splats', 'geometry', 'output', "
-            "'assert' or 'for' "
+            "'assert', 'note' or 'for' "
             f"in scene block, got '{t.text}'", t)
 
     # ---- expressions ----

@@ -163,6 +163,7 @@ class Codegen:
             "declare void @rt_output_vec3(float, float, float)",
             "declare void @rt_output_mat4(ptr)",
             "declare void @rt_assert(i32, i32, ptr)",
+            "declare void @rt_note(ptr, ptr, ptr)",
             "declare void @rt_assert_cmp(i32, i32, ptr, ptr, float, float)",
             "declare ptr @rt_instances_empty()",
             "declare ptr @rt_instances_one(ptr, ptr)",
@@ -280,10 +281,16 @@ class Codegen:
             "",
         ]
         for name, text in self.string_globals:
-            esc = text.replace("\\", "\\5C").replace('"', "\\22")
+            # UTF-8 bytes with \XX escapes for non-printable /
+            # non-ASCII bytes: note text and assert labels may be
+            # Japanese (v0.39); the array length is in bytes.
+            raw = text.encode("utf-8")
+            esc = "".join(
+                chr(b) if 0x20 <= b < 0x7f and chr(b) not in '"\\'
+                else f"\\{b:02X}" for b in raw)
             header.append(
                 f'{name} = private unnamed_addr constant '
-                f'[{len(text) + 1} x i8] c"{esc}\\00"')
+                f'[{len(raw) + 1} x i8] c"{esc}\\00"')
         if self.string_globals:
             header.append("")
         return "\n".join(header + funcs) + "\n"
@@ -381,6 +388,15 @@ class Codegen:
                     fb.emit(f"call void @rt_output_mat4(ptr {ptr})")
             elif isinstance(stmt, A.Assert):
                 self.gen_assert(fb, stmt, env)
+            elif isinstance(stmt, A.Note):
+                # Semantic annotation (v0.39): emits a note line and
+                # is collected into --summary; no effect on values.
+                target_ptr = (self.string_global(stmt.target)
+                              if stmt.target is not None else "null")
+                key_ptr = self.string_global(stmt.key)
+                text_ptr = self.string_global(stmt.text)
+                fb.emit(f"call void @rt_note(ptr {target_ptr}, "
+                        f"ptr {key_ptr}, ptr {text_ptr})")
             elif isinstance(stmt, A.For):
                 self.gen_for(fb, stmt, env)
 

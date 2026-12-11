@@ -1,0 +1,12 @@
+// Semantic annotations (v0.39): scene-level and targeted notes,
+// Japanese text, and a note inside a for loop (repeats identically
+// in the note lines, deduplicated in --summary).
+scene {
+  note "window_side" "the -Z wall has the windows";
+  note "chairs/chair1" "role" "来客用の椅子";
+  for i in range(2) {
+    note "loop_note" "same every iteration";
+  }
+  instance "leg" mat4_identity();
+  output 1.0;
+}

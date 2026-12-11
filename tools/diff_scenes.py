@@ -16,13 +16,18 @@ on "(none)"). The report is line-oriented for LLM consumption:
   renamed <old-name> -> <new-name>
   material-changed <name>   (same transform, different explicit
                              material; v0.37)
+  note-added [target] <key> "<text>"     (semantic annotations,
+  note-removed [target] <key> "<text>"    v0.39; a changed text on
+  note-changed [target] <key> "<before>" -> "<after>"
+                                          the same (target, key))
   moved-group <parent> count <n> delta <dx> <dy> <dz> dist <d>
               [rotation <angle-rad> axis <ax> <ay> <az>]
   moved <name> delta <dx> <dy> <dz> dist <d> maxdiff <x>
   added <name> at <x> <y> <z>
   removed <name> at <x> <y> <z>
   summary unchanged <n> moved <n> renamed <n> added <n> removed <n>
-          [material-changed <n>]   (only when nonzero)
+          [material-changed <n>] [notes-changed <n>]
+          (only when nonzero)
   result identical|different
 
 Matching rules (deterministic; identity is only as good as the
@@ -73,6 +78,7 @@ present); the numeric output remains the source of truth.
 """
 import math
 import os
+import shlex
 import subprocess
 import sys
 
@@ -122,6 +128,44 @@ def parse_instances(text):
         elif parts[0] in other:
             other[parts[0]] += 1
     return instances, other
+
+
+def parse_notes(text):
+    """Semantic annotations (v0.39): {(target|None, key): text}.
+
+    Note lines are `note <key> "<text>"` or
+    `note <target> <key> "<text>"`; shlex recovers the quoted text
+    exactly (the runtime backslash-escapes it). Duplicate lines
+    (note inside a for loop / frame sequence) collapse."""
+    notes = {}
+    for line in text.splitlines():
+        if not line.startswith("note "):
+            continue
+        toks = shlex.split(line)
+        if len(toks) == 3:
+            notes[(None, toks[1])] = toks[2]
+        elif len(toks) == 4:
+            notes[(toks[1], toks[2])] = toks[3]
+    return notes
+
+
+def diff_notes(before, after):
+    """(added, removed, changed) note lists, sorted by (target, key).
+    Changed = same (target, key), different text: the recorded
+    intent itself was edited, which is exactly what a reviewer of
+    a partial edit needs to see."""
+    added = [(t, k, after[(t, k)]) for t, k in sorted(
+        after, key=lambda p: (p[0] or "", p[1])) if (t, k) not in before]
+    removed = [(t, k, before[(t, k)]) for t, k in sorted(
+        before, key=lambda p: (p[0] or "", p[1])) if (t, k) not in after]
+    changed = [(t, k, before[(t, k)], after[(t, k)]) for t, k in sorted(
+        before, key=lambda p: (p[0] or "", p[1]))
+        if (t, k) in after and before[(t, k)] != after[(t, k)]]
+    return added, removed, changed
+
+
+def _quote(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def maxdiff(a, b):
@@ -432,14 +476,14 @@ def fmt(v):
 
 
 def report(before_name, after_name, before, after, other_b, other_a,
-           eps, show_unchanged, by_name):
+           eps, show_unchanged, by_name, notes_b=None, notes_a=None):
     d = diff_instances(before, after, eps)
     lines = [f"diff {before_name} -> {after_name} eps {eps:g}",
              f"instances before {len(before)} after {len(after)}"]
     if other_b["geometry"] or other_a["geometry"] \
             or other_b["splat"] or other_a["splat"]:
         lines.append(
-            "note geometry/splat lines not diffed "
+            "geometry/splat lines not diffed "
             f"(before geometry {other_b['geometry']} "
             f"splat {other_b['splat']}; after geometry "
             f"{other_a['geometry']} splat {other_a['splat']})")
@@ -509,13 +553,27 @@ def report(before_name, after_name, before, after, other_b, other_a,
             lines += [entry[4] for entry in entries]
     n_moved = len(d["moved"]) + n_grouped
     n_mat = len(d["material_changed"])
+    n_added, n_removed, n_changed = diff_notes(notes_b or {},
+                                               notes_a or {})
+    for target, key, text in n_added:
+        lines.append(f"note-added {target + ' ' if target else ''}"
+                     f"{key} {_quote(text)}")
+    for target, key, text in n_removed:
+        lines.append(f"note-removed {target + ' ' if target else ''}"
+                     f"{key} {_quote(text)}")
+    for target, key, tb, ta in n_changed:
+        lines.append(f"note-changed {target + ' ' if target else ''}"
+                     f"{key} {_quote(tb)} -> {_quote(ta)}")
+    n_notes = len(n_added) + len(n_removed) + len(n_changed)
     n_diff = n_moved + len(d["renamed"]) + len(d["added"]) \
-        + len(d["removed"]) + n_mat
+        + len(d["removed"]) + n_mat + n_notes
     summary = (f"summary unchanged {len(d['unchanged'])} "
                f"moved {n_moved} renamed {len(d['renamed'])} "
                f"added {len(d['added'])} removed {len(d['removed'])}")
     if n_mat:
         summary += f" material-changed {n_mat}"
+    if n_notes:
+        summary += f" notes-changed {n_notes}"
     lines.append(summary)
     lines.append("result " + ("identical" if n_diff == 0 else "different"))
     return lines, n_diff
@@ -565,11 +623,14 @@ def main(argv):
         if not os.path.exists(scene):
             print(f"no such scene file: {scene}", file=sys.stderr)
             return 2
-    before, other_b = parse_instances(run_scene(scenes[0], time_t))
-    after, other_a = parse_instances(run_scene(scenes[1], time_t))
+    out_b = run_scene(scenes[0], time_t)
+    out_a = run_scene(scenes[1], time_t)
+    before, other_b = parse_instances(out_b)
+    after, other_a = parse_instances(out_a)
     lines, n_diff = report(scenes[0], scenes[1], before, after,
                            other_b, other_a, eps, show_unchanged,
-                           by_name)
+                           by_name, parse_notes(out_b),
+                           parse_notes(out_a))
     print("\n".join(lines))
     return 0 if n_diff == 0 else 1
 

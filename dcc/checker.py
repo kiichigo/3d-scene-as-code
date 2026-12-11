@@ -334,6 +334,9 @@ SHAPE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*\Z")
 PATH_NAME_RE = re.compile(
     r"[A-Za-z0-9_][A-Za-z0-9_.\-]*"
     r"(?:/[A-Za-z0-9_][A-Za-z0-9_.\-]*)*\Z")
+# A note key (v0.39) appears bare in machine-readable output, like a
+# shape name: one segment, no spaces, no '/'.
+NOTE_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]*\Z")
 
 CONSTANTS = {"pi": "f32", "tau": "f32"}
 
@@ -362,6 +365,7 @@ def _suggest(name, candidates):
 class Checker:
     def __init__(self, program):
         self.program = program
+        self._note_keys = set()  # (target, key) pairs, v0.39
         self.compounds = {}
         for c in program.compounds:
             if c.name in ALL_BUILTIN_NAMES:
@@ -575,6 +579,45 @@ class Checker:
         for name, port in zip(stmt.names, comp.outputs):
             env[name] = port.ty
 
+    def _check_note(self, stmt):
+        """note "key" "text"; / note "target" "key" "text"; (v0.39).
+
+        Semantic annotation: intent that cannot be asserted (which
+        wall has the windows, which chair is for guests), kept
+        machine-readable instead of living only in comments. Key
+        and target are compile-time symbols like shape names / paths
+        (they appear bare in output); text is a free literal. One
+        note per (target, key): a second note on the same pair is
+        ambiguous intent, so it is an error rather than last-wins.
+        Notes never affect evaluation."""
+        if stmt.target is not None and \
+                not PATH_NAME_RE.match(stmt.target):
+            raise CompileError(
+                f"invalid note target {stmt.target!r}: a provenance "
+                "path of segments (letters, digits, '_', '.', '-') "
+                "joined by '/' (no spaces; it appears in "
+                "machine-readable output)", stmt.line, stmt.col)
+        if not NOTE_KEY_RE.match(stmt.key):
+            raise CompileError(
+                f"invalid note key {stmt.key!r}: use letters, "
+                "digits, '_', '.', '-' starting with a letter or "
+                "'_' (no spaces, no '/'; the key appears in "
+                "machine-readable output)", stmt.line, stmt.col)
+        if not stmt.text:
+            raise CompileError(
+                "note text must not be empty: a note records intent, "
+                "e.g. note \"window_side\" \"the -Z wall has the "
+                "windows\";", stmt.line, stmt.col)
+        pair = (stmt.target, stmt.key)
+        if pair in self._note_keys:
+            where = (f" on '{stmt.target}'" if stmt.target else "")
+            raise CompileError(
+                f"duplicate note '{stmt.key}'{where}: one note per "
+                "(target, key), so the recorded intent stays "
+                "unambiguous; merge the texts or use another key",
+                stmt.line, stmt.col)
+        self._note_keys.add(pair)
+
     def _check_scene(self, stmts, env):
         for stmt in stmts:
             if isinstance(stmt, A.Let):
@@ -709,6 +752,8 @@ class Checker:
                     raise CompileError(
                         f"assert expects a bool, got {type_name(ty)}",
                         stmt.expr.line, stmt.expr.col)
+            elif isinstance(stmt, A.Note):
+                self._check_note(stmt)
             elif isinstance(stmt, A.For):
                 ty = self._check_expr(stmt.count, env, expected="i32")
                 if ty not in ("f32", "i32"):
@@ -758,7 +803,8 @@ class Checker:
                 "instances_without / instances_rename / "
                 "instances_count_shape / instances_prefix / "
                 "instances_filter_path / instances_without_path / "
-                "instances_count_path, or as an assert label",
+                "instances_count_path, or as an assert label or "
+                "note key/target/text",
                 expr.line, expr.col)
         if isinstance(expr, A.Var):
             if expr.name in CONSTANTS and expr.name not in env:

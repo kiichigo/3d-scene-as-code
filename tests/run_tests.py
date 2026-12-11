@@ -30,6 +30,9 @@ Optional keys:
       -- for --summary runs: the compact outliner block
   "splats": [[13 floats], ...]
       -- expected `splat` lines (pos3, cov6, opacity, color3), v0.10
+  "notes": [[target-or-null, key, text], ...]
+      -- expected `note` lines in emission order (v0.39); the
+         summary block may carry the same list under "notes"
   "geometries": [{"name": "vase", "vertices": N, "faces": M,
                   "materials": [[r,g,b,opacity,roughness], ...],
                   "face_materials": [slot or -1 per face]}, ...]
@@ -45,6 +48,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -66,6 +70,7 @@ def close(a, b):
 
 def parse_output(text):
     instances, outputs, asserts, frames, summaries = [], [], [], [], []
+    notes = []
     splats = []
     geometries = []
     geo = None
@@ -83,6 +88,11 @@ def parse_output(text):
             elif parts[1] in ("bounds_min", "bounds_max",
                               "splat_bounds_min", "splat_bounds_max"):
                 summary[parts[1]] = [float(x) for x in parts[2:5]]
+            elif parts[1] == "note":
+                toks = shlex.split(line)
+                summary.setdefault("notes", []).append(
+                    [None, toks[2], toks[3]] if len(toks) == 4
+                    else [toks[2], toks[3], toks[4]])
             elif parts[1] == "splats":
                 summary["splats"] = int(parts[2])
             elif parts[1] == "geometries":
@@ -157,6 +167,11 @@ def parse_output(text):
                             "v": vals[0] if kind in ("f32", "bool") else vals})
         elif parts[0] == "assert":
             asserts.append(line)
+        elif parts[0] == "note":
+            toks = shlex.split(line)
+            assert len(toks) in (3, 4), f"bad note line: {line!r}"
+            notes.append([None, toks[1], toks[2]] if len(toks) == 3
+                         else [toks[1], toks[2], toks[3]])
         else:
             raise AssertionError(f"unparsed output line: {line!r}")
     for g in geometries:
@@ -167,7 +182,7 @@ def parse_output(text):
             f"geometry {g['name']!r}: {g['face_lines']} face " \
             f"lines != header {g['faces']}"
     return instances, outputs, asserts, frames, summaries, splats, \
-        geometries
+        geometries, notes
 
 
 def check_case(name, src, expected, workdir):
@@ -210,7 +225,7 @@ def check_case(name, src, expected, workdir):
     else:
         assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
     instances, outputs, asserts, frames, summaries, splats, \
-        geometries = parse_output(r.stdout)
+        geometries, notes = parse_output(r.stdout)
     if "assert_fail_contains" not in expected and \
             "stderr_contains" not in expected:
         for a in asserts:
@@ -233,6 +248,9 @@ def check_case(name, src, expected, workdir):
             if key in exp:
                 assert got.get(key) == exp[key], \
                     f"summary {key} {got.get(key)} != {exp[key]}"
+        if "notes" in exp:
+            assert got.get("notes", []) == exp["notes"], \
+                f"summary notes {got.get('notes')} != {exp['notes']}"
         for key in ("bounds_min", "bounds_max",
                     "splat_bounds_min", "splat_bounds_max",
                     "geometry_bounds_min", "geometry_bounds_max"):
@@ -305,6 +323,9 @@ def check_case(name, src, expected, workdir):
             assert got["face_materials"] == exp["face_materials"], \
                 f"face materials {got['face_materials']} != " \
                 f"{exp['face_materials']}"
+
+    exp_notes = expected.get("notes", [])
+    assert notes == exp_notes, f"notes {notes} != {exp_notes}"
 
     exp_out = expected.get("outputs", [])
     assert len(outputs) == len(exp_out), \

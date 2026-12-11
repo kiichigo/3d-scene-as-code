@@ -1,0 +1,7 @@
+compound chair() -> (parts: instances) {
+  note "role" "guest";
+  return instances_empty();
+}
+scene {
+  instance chair().parts;
+}

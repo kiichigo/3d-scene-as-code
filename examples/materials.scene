@@ -126,6 +126,15 @@ scene {
   instance room;
   output instances_count(room);
 
+  // Semantic annotations (v0.39): intent that cannot be asserted,
+  // recorded machine-readably instead of only in comments. Read
+  // them back with --summary or tools/diff_scenes.py.
+  note "window_side" "the -Z back wall has the window; daylight comes from behind the table";
+  note "staff_passage" "keep the gap between counter and table clear: staff walk through it to the back";
+  note "walls/back/window" "role" "only window; do not block it with tall furniture";
+  note "chairs/chair1" "role" "guest chair (green); chair2 is the owner's chair, left uncolored on purpose";
+  note "counter" "role" "order counter; glossy red front faces the entrance side (+Z)";
+
   assert "wall input valid" back.valid;
   assert "glass fits the opening"
     abs((instances_bounds_max(glass).x

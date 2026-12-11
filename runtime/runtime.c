@@ -14,6 +14,10 @@
  *   output mat4 <16 floats>
  *   assert ok ["label" | line=<n>]
  *   assert FAIL ["label" | line=<n>] [: <lhs> <op> <rhs> is false]
+ *   note [target/path] <key> "<text>"   (v0.39; semantic annotation,
+ *     unverifiable intent in machine-readable form; text is
+ *     double-quoted with backslash escapes. --summary repeats the
+ *     notes deduplicated as "summary note ..." lines)
  * Exit code is nonzero if any assert failed.
  *
  * Instances values (v0.2): immutable lists of (shape name, mat4) passed
@@ -278,6 +282,59 @@ void rt_assert_cmp_i32(int ok, int line, const char *label,
         assert_failures++;
     }
     printf("\n");
+}
+
+/* Semantic annotations (v0.39): note "key" "text"; records intent
+ * that cannot be asserted (which wall has the windows, which chair
+ * is for guests) in machine-readable form, where comments are
+ * human-only. With a target, note "room/chair1" "role" "...";
+ * addresses a provenance path. Notes never affect evaluation:
+ * rt_note prints a note line in emission order and records it for
+ * --summary (deduplicated there, first-appearance order -- a note
+ * inside a for loop or a frame sequence repeats identically).
+ * Text is printed double-quoted with backslash escapes, so a
+ * shell-style tokenizer recovers it exactly. */
+typedef struct {
+    const char *target; /* provenance path, or NULL (scene-level) */
+    const char *key;
+    const char *text;
+} EmittedNote;
+
+static EmittedNote *emitted_notes = NULL;
+static int emitted_notes_count = 0;
+static int emitted_notes_cap = 0;
+
+static void print_quoted(const char *s) {
+    putchar('"');
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\')
+            putchar('\\');
+        putchar(*s);
+    }
+    putchar('"');
+}
+
+static void print_note(const char *prefix, const EmittedNote *n) {
+    printf("%s", prefix);
+    if (n->target)
+        printf(" %s", n->target);
+    printf(" %s ", n->key);
+    print_quoted(n->text);
+    printf("\n");
+}
+
+void rt_note(const char *target, const char *key, const char *text) {
+    if (emitted_notes_count == emitted_notes_cap) {
+        emitted_notes_cap = emitted_notes_cap ? emitted_notes_cap * 2 : 16;
+        emitted_notes = realloc(emitted_notes,
+                                sizeof(EmittedNote)
+                                    * (size_t)emitted_notes_cap);
+    }
+    EmittedNote *n = &emitted_notes[emitted_notes_count++];
+    n->target = target;
+    n->key = key;
+    n->text = text;
+    print_note("note", n);
 }
 
 /* ---- instances values ---- */
@@ -3188,6 +3245,26 @@ static void print_summary(void) {
                (double)splat_mx[0], (double)splat_mx[1],
                (double)splat_mx[2]);
     }
+    /* semantic annotations (v0.39), deduplicated in
+     * first-appearance order; absent entirely when the scene has
+     * no notes, so existing summary output is unchanged */
+    for (int i = 0; i < emitted_notes_count; i++) {
+        int seen_before = 0;
+        for (int j = 0; j < i; j++) {
+            const EmittedNote *a = &emitted_notes[i];
+            const EmittedNote *b = &emitted_notes[j];
+            if (((a->target == NULL && b->target == NULL)
+                 || (a->target && b->target
+                     && strcmp(a->target, b->target) == 0))
+                && strcmp(a->key, b->key) == 0
+                && strcmp(a->text, b->text) == 0) {
+                seen_before = 1;
+                break;
+            }
+        }
+        if (!seen_before)
+            print_note("summary note", &emitted_notes[i]);
+    }
 }
 
 /* ---- simulation checkpoint cache (v0.11) ----
@@ -3503,6 +3580,7 @@ int main(int argc, char **argv) {
         if (frames > 1)
             printf("frame %ld t=%.9g\n", f, t);
         emitted_count = 0;
+        emitted_notes_count = 0;
         emitted_splats = 0;
         emitted_geometries = 0;
         emitted_geometry_verts = 0;

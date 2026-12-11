@@ -48,6 +48,8 @@ scene_stmt := 'let' ... ';'（分解束縛も可）
               | 'geometry' STRING? expr ';'   // メッシュ出力（名前は任意）
               | 'output' expr ';'
               | 'assert' STRING? expr ';'   // 任意のラベル文字列
+              | 'note' STRING STRING ';'          // key, text（v0.39）
+              | 'note' STRING STRING STRING ';'   // target, key, text
               | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
 expr       := or_expr
               // 演算子優先順位: || < && < == != < < <= > >= < + - < * / % < 単項 - !
@@ -105,7 +107,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   フラット名前空間で直接呼べる（推移的 import）。
   import 先ファイルに scene があるとエラー。
 - コンパウンド本体は let と return のみ（instance / output / assert /
-  for は scene 専用）。return は本体の最後に1つ置くのが通常形
+  note / for は scene 専用）。return は本体の最後に1つ置くのが通常形
   （出力ポートが複数なら `return (a, b);`、単一なら `return a;`。
   タプルは出力ポート宣言順の位置対応。名前付きreturn
   （v0.25）ではポート名で束縛でき、順序は自由）。
@@ -856,6 +858,48 @@ geometry "blob" mesh;
   失敗すると例えば
   `assert FAIL "top height": 0.034 < 0.0001 is false` と出る
   （左辺が実際の誤差の大きさ）。
+- `note "キー" "テキスト";` / `note "対象パス" "キー" "テキスト";`：
+  意味的注釈（v0.39、下記「意味的注釈」）。
+
+### 意味的注釈（v0.39）
+
+検証できない制作意図（この壁側が窓、この椅子は来客用、ここは
+店員通路）を、コメントではなく機械可読な形でシーンに残す文。
+assert が検証可能な意図を保持するのに対し、note は検証不能な
+意図を保持する。実験2で「窓側はどちらか」等の曖昧さが、意図が
+書かれていないことから生じたのが動機。
+
+```text
+note "window_side" "the -Z back wall has the window";
+note "staff_passage" "keep the gap between counter and table clear";
+note "chairs/chair1" "role" "guest chair";
+```
+
+- 2文字列の形はシーン全体への注釈、3文字列の形は対象（由来パス）
+  への注釈。対象は `instances_prefix` で付けた由来パスを指すのが
+  定型（実在チェックはしない：注釈は評価に影響せず、対象の
+  有無で意味が変わるべきではないため。綴りは著者の責任）。
+- キーと対象はコンパイル時シンボル（文字列型は導入しない）。
+  キーは英字/`_` 始まりで英数字・`_`・`.`・`-`、対象は由来パスと
+  同じ文法。テキストは自由な文字列リテラル（日本語可。引用符と
+  改行は含められない）。空テキストはエラー。
+- 同じ（対象、キー）の注釈は1つだけ。重複はエラー（後勝ちに
+  すると意図が曖昧になるため。テキストを統合するかキーを分ける）。
+- note は scene 専用文（コンパウンド本体には書けない：注釈は
+  シーン側の意図で、コンパウンドは純粋な値関数のまま）。
+  `for` 本体にも書けるが、文字列リテラルのみなので各反復で
+  同じ注釈が出る（--summary では重複排除される）。
+- 評価結果には影響しない。出力では文の位置に
+  `note [対象] キー "テキスト"` 行が出て（テキストは
+  バックスラッシュエスケープ付き二重引用符）、`--summary` の
+  末尾に重複排除した `summary note ...` 行が付く。注釈が無い
+  シーンの出力は従来通り。`tools/diff_scenes.py` は
+  note-added / note-removed / note-changed として注釈の変更を
+  報告する（部品が動いていなくても意図の編集は差分になる）。
+- USD等のエクスポータは現時点では注釈を運ばない（数値出力が正）。
+
+実例は `examples/materials.scene`（カフェ風シーンに窓側・
+店員通路・来客用椅子等の注釈）。
 
 ### 向き構築と接続座標系（v0.16）
 
@@ -1505,6 +1549,9 @@ output vec3 <x> <y> <z>
 output mat4 <16 floats>
 assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺> is false
 assert ok line=N  /  assert FAIL line=N   // ラベル無しの場合
+note [target] <key> "<text>"    // 意味的注釈（v0.39）。文の位置に出る。
+                                // --summary 末尾に summary note として
+                                // 重複排除して再掲される
 frame <i> t=<t>                 // フレーム列評価の各フレーム冒頭
 summary instances <n>           // 以下 --summary 指定時のみ
 summary shape <name> <count>    // 形状名（最後のセグメント）ごとの個数
@@ -1595,6 +1642,9 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - 由来パス：`invalid provenance path 'room//chair1': segments of
   letters, digits, '_', '.', '-' joined by '/' ...`（空セグメント・
   空白等）。変数を渡すと `expects a provenance path string literal`
+- 注釈：`duplicate note 'window_side': one note per (target, key) ...`、
+  `invalid note key 'window side': ...`、コンパウンド内の note は
+  `'note' is a scene statement, not a compound statement: ...`
 - シャドウイング：`collect variable 'i' shadows an existing name` 等
 - 循環：コンパウンド呼び出し循環・import循環は経路付きで報告される
 - 名前付き引数：未知ポート
@@ -1615,7 +1665,8 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 
 ## 無いもの（書けないこと）
 
-- 文字列型（形状名リテラル以外）。整数は i32 のみ
+- 文字列型（形状名・由来パス・assertラベル・note のリテラル以外）。
+  整数は i32 のみ
   （i64・符号なし・ビット演算は無い）
 - 配列の要素型は f32/i32/vec3/mat4 のみ（bool・instances・geometry・
   field・配列の配列は無い）。for-each 構文、配列の等値比較、

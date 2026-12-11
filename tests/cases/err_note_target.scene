@@ -1,0 +1,3 @@
+scene {
+  note "chairs//chair1" "role" "guest";
+}

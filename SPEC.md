@@ -1355,21 +1355,31 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
                                 l1: f32, l2: f32, m1: f32, m2: f32)
     -> (energy: f32)
 
-// lib/cloth.scene — 布シミュレーション（v0.44）。格子質点＋
-// 距離拘束（構造＋せん断）を Verlet＋Jacobi 射影で解く純粋
-// コンパウンド群。状態は (pos, prev) の vec3[] の束で fold が
-// 進める。checkpoint 60 付き（v0.45）で、時刻 t の評価は
-// 近いキャッシュ状態から再開し、フレーム列は新しいステップ
-// だけを積分する（結果は再開なしとビット一致）。
+// lib/cloth.scene — 布シミュレーション（v0.44、摩擦・曲げ
+// v0.46）。格子質点＋距離拘束（構造＋せん断＋曲げ）を
+// Verlet＋Jacobi 射影で解く純粋コンパウンド群。状態は
+// (pos, prev) の vec3[] の束で fold が進める。checkpoint 60
+// 付き（v0.45）で、時刻 t の評価は近いキャッシュ状態から
+// 再開し、フレーム列は新しいステップだけを積分する（結果は
+// 再開なしとビット一致）。
 // ピン留めは pin_mode（0=なし、1=上辺全体、2=上辺両隅）、
 // 衝突は球1個（半径<=0で無効）と床平面 y>=floor_y のみ。
-// 摩擦・自己衝突・厚みは無い（球に被せる場合は衝突半径に
-// 布の厚み分を足すと面の弦の突き抜けを防げる）。
+// 自己衝突・厚みは無い（球に被せる場合は衝突半径に布の
+// 厚み分を足すと面の弦の突き抜けを防げる）。
+// friction はクーロン摩擦係数 mu（>=0）。接触質点（球面・
+// 床から2mm以内）の接線方向のステップ変位を最大
+// mu*gravity*dt^2 だけ削る（上限以下は完全停止＝静止摩擦、
+// 以上は mu*g で減速しながら滑る。静止・動摩擦は同一係数。
+// 法線力は重力のみで近似する著者向けつまみ）。
+// bend は [0,1] の曲げ剛性（2つ離れた質点間の距離拘束の
+// 強さ。大きいほど張りがあって球に沿わず橋渡しし、
+// ピン間の垂れも小さい。二面角拘束ではない）。
+// friction=0 かつ bend=0 で v0.44 と数値一致。
 compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
                   sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                  color: vec3)
+                  friction: f32, bend: f32, color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
         min_sphere_gap: f32, min_y: f32, steps: i32)
@@ -1390,10 +1400,11 @@ compound cloth_step(pos: vec3[], prev: vec3[],
                     rest_x: f32, rest_y: f32,
                     dt: f32, gravity: f32, damping: f32,
                     iterations: i32, stiffness: f32, pin_mode: i32,
-                    sphere_c: vec3, sphere_r: f32, floor_y: f32)
+                    sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                    friction: f32, bend: f32)
     -> (pos: vec3[], prev: vec3[])
-    // 1ステップ（Verlet予測＋Jacobi射影）。ソルバ設定を
-    // 変えたい場合はこちらを直接 fold する
+    // 1ステップ（Verlet予測＋Jacobi射影＋摩擦の速度編集）。
+    // ソルバ設定を変えたい場合はこちらを直接 fold する
 
 // lib/pendulum.scene — 振り子（閉形式）。揺れ面は X-Y、pivot は吊り点。
 // angle = amplitude * cos(sqrt(9.81/length) * t + phase)

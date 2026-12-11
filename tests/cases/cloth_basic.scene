@@ -1,4 +1,5 @@
-// Cloth (v0.44): small hanging grid released tilted, plus the
+// Cloth (v0.44; friction/bend 0 = v0.44 behaviour, v0.46):
+// small hanging grid released tilted, plus the
 // geometry_grid surface it returns. Pins exact, strain bounded,
 // deterministic re-evaluation.
 import "../../lib/cloth.scene";
@@ -10,10 +11,10 @@ scene {
                               vec3(0.0, 1.0, 0.0), 0.5);
   let a = cloth_at(1.0, cols, rows, 0.4, 0.3, init.pos, 1,
                    vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                   vec3(0.5, 0.2, 0.1));
+                   0.0, 0.0, vec3(0.5, 0.2, 0.1));
   let b = cloth_at(1.0, cols, rows, 0.4, 0.3, init.pos, 1,
                    vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                   vec3(0.5, 0.2, 0.1));
+                   0.0, 0.0, vec3(0.5, 0.2, 0.1));
   assert "pin fixed" a.pos[0].x == init.pos[0].x
     && a.pos[0].y == init.pos[0].y
     && a.pos[4].z == init.pos[4].z;

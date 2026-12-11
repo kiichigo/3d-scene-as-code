@@ -1,0 +1,74 @@
+// Cloth bending stiffness comparison (v0.46): the same sheet
+// dropped on the same sphere with the same friction (mu = 0.6),
+// once with bend = 0 (left, soft: conforms to the ball, edges
+// hang low) and once with bend = 1 (right, stiff: bridges over
+// the ball, edges stay ~6 cm higher). Bending is distance
+// constraints between particles two apart, scaled by `bend`
+// (lib/cloth.scene). Both drapes stay on their sphere thanks
+// to friction; with friction = 0 both would slide off.
+//
+//   python3 tools/render.py examples/cloth_bend.scene --time 3.0
+import "../lib/cloth.scene";
+
+scene(t: f32) {
+  note "cloth_bend" "left bend 0 soft drape, right bend 1 stiff drape, both friction 0.6";
+  let cols = i32(13.0);
+  let rows = i32(10.0);
+  let width = 1.2;
+  let height = 0.9;
+
+  let ball_l = geometry_material(
+    mat4_translation(vec3(-0.85, 0.45, 0.0))
+      * geometry_sphere(0.45, 32.0, 24.0),
+    vec3(0.55, 0.55, 0.58), 1.0, 0.35);
+  geometry "ball_l" ball_l;
+  let ball_r = geometry_material(
+    mat4_translation(vec3(0.85, 0.45, 0.0))
+      * geometry_sphere(0.45, 32.0, 24.0),
+    vec3(0.55, 0.55, 0.58), 1.0, 0.35);
+  geometry "ball_r" ball_r;
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(3.6, 0.05, 2.0)),
+    vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+
+  // collision radius = ball radius + 0.015 cloth thickness,
+  // as in examples/cloth.scene
+  let init_l = cloth_initial_xz(cols, rows, width, height,
+                                vec3(-0.85, 1.25, 0.0));
+  let soft = cloth_at(t, cols, rows, width, height, init_l.pos,
+                      0, vec3(-0.85, 0.45, 0.0), 0.465, 0.0,
+                      0.6, 0.0, vec3(0.12, 0.30, 0.55));
+  geometry "soft" soft.mesh;
+
+  let init_r = cloth_initial_xz(cols, rows, width, height,
+                                vec3(0.85, 1.25, 0.0));
+  let stiff = cloth_at(t, cols, rows, width, height, init_r.pos,
+                       0, vec3(0.85, 0.45, 0.0), 0.465, 0.0,
+                       0.6, 1.0, vec3(0.55, 0.30, 0.10));
+  geometry "stiff" stiff.mesh;
+
+  // friction holds both drapes on their spheres
+  assert "soft stays on sphere" abs(soft.pos[58].x + 0.85) < 0.03;
+  assert "stiff stays on sphere" abs(stiff.pos[58].x - 0.85) < 0.03;
+  assert "no sphere penetration"
+    soft.min_sphere_gap > -0.0001
+      && stiff.min_sphere_gap > -0.0001;
+  assert "above floor" soft.min_y >= 0.0 && stiff.min_y >= 0.0;
+  assert "strain bounded"
+    soft.max_strain < 0.08 && stiff.max_strain < 0.08;
+  assert "kinetic bounded"
+    soft.kinetic < 2.5 && stiff.kinetic < 2.5;
+  // the bending difference, once settled: the stiff sheet
+  // bridges and its lowest edge sits well above the soft one
+  // (measured at t = 3: soft min_y 0.426, stiff 0.487)
+  assert "stiff edges higher"
+    t < 3.0 || stiff.min_y > soft.min_y + 0.03;
+  assert "both settled"
+    t < 3.0 || (soft.kinetic < 0.001 && stiff.kinetic < 0.001);
+
+  output soft.min_y;
+  output stiff.min_y;
+  output soft.kinetic;
+  output stiff.kinetic;
+}

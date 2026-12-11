@@ -1,0 +1,6 @@
+{"geometries": [{"name": "soft", "vertices": 136, "faces": 224},
+                {"name": "stiff", "vertices": 136, "faces": 224}],
+ "outputs": [{"kind": "f32", "v": 1.57224703},
+             {"kind": "f32", "v": 1.58712661},
+             {"kind": "f32", "v": 0.0479669571},
+             {"kind": "f32", "v": 0.0251988173}]}

@@ -316,9 +316,11 @@ scene {
   assert）、
   `examples/cloth.scene`（布シミュレーション v0.44。格子質点＋
   距離拘束を Verlet＋Jacobi 射影で解く fold。上辺ピン留め
-  カーテンの揺れと球ドレープ、ピン不動・伸び・貫入なしを
-  assert。checkpoint 60 でフレーム列も新しいステップだけ
-  積分する v0.45）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
+  カーテンの揺れと、摩擦で球上に留まるドレープ（v0.46）、
+  ピン不動・伸び・貫入なし・静定を assert。checkpoint 60 で
+  フレーム列も新しいステップだけ積分する v0.45）、
+  `examples/cloth_bend.scene`（曲げ剛性 bend=0/1 のドレープ
+  比較 v0.46。硬い布は球に沿わず橋渡しして縁が高い）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
   `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、

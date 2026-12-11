@@ -1,7 +1,8 @@
-// Library: cloth simulation (v0.44).
+// Library: cloth simulation (v0.44, friction + bending v0.46).
 //
 // A grid of particles with distance constraints (structural +
-// shear), integrated with Verlet and solved by Jacobi projection
+// shear, plus optional bending), integrated with Verlet and
+// solved by Jacobi projection
 // (PBD-style), written entirely in the scene language on top of
 // `fold`: the state is a bundle of two vec3[] ports (positions and
 // previous positions -- velocity is implicit in their difference),
@@ -41,11 +42,37 @@
 //
 // Collisions: one sphere (sphere_r <= 0 disables it) and one
 // floor plane y >= floor_y (pass a very negative floor_y to
-// disable). Projection only: no friction, no self-collision, no
-// thickness. Particles are pushed out along the sphere normal /
+// disable). Particles are pushed out along the sphere normal /
 // +Y after every constraint iteration, so the final positions
 // satisfy the collision constraints up to f32 rounding
-// (measured min_sphere_gap ~ -6e-8 on contact).
+// (measured min_sphere_gap ~ -6e-8 on contact). No
+// self-collision and no thickness (inflate sphere_r by the
+// cloth thickness if the surface chords must clear the ball).
+//
+// Friction (v0.46): `friction` is a Coulomb coefficient mu.
+// After the projection solve, a particle in contact (within
+// 2 mm of the sphere surface or the floor) has its tangential
+// step displacement reduced by up to mu * gravity * dt^2 --
+// i.e. tangential velocity removal capped at mu * g * dt per
+// step, the velocity-level form of |a_friction| <= mu * g.
+// Below the cap the tangential motion is removed entirely
+// (static friction: the sheet sticks); above it, it slides
+// with kinetic deceleration mu * g. Static and kinetic share
+// one coefficient (minimal form). The normal force is proxied
+// by gravity alone, so tension-induced normal force on steep
+// parts of the sphere is not counted -- mu is an authoring
+// knob, not a measured material constant. friction = 0
+// reproduces the v0.44 behaviour exactly (the sheet eventually
+// slides off the sphere and creeps on the floor).
+//
+// Bending (v0.46): `bend` in [0, 1] scales distance
+// constraints between particles two apart (rest 2*rest_x /
+// 2*rest_y), averaged as their own Jacobi group so bend = 0
+// reproduces v0.44 exactly. A folded sheet has chord < 2*rest,
+// so the constraints push it flat; higher bend = stiffer,
+// more plate-like drape and less sag between pins. This is
+// the cheap distance form, not a dihedral-angle constraint:
+// it also resists in-plane compression along the axes.
 //
 // Indexing: row-major, index = row * cols + col, row 0 is the
 // top edge for a hanging cloth. Rest lengths are width/(cols-1)
@@ -108,11 +135,13 @@ compound cloth_collide(p: vec3, sphere_c: vec3, sphere_r: f32,
 
 // One Jacobi projection iteration over the whole grid. anchor is
 // the position array at the start of the step: pinned particles
-// are reset to it exactly.
+// are reset to it exactly. Bending constraints (two apart) are
+// averaged as a separate group scaled by `bend`, so bend = 0
+// leaves the structural/shear average untouched.
 compound cloth_project(cur: vec3[], anchor: vec3[],
                        cols: i32, rows: i32,
                        rest_x: f32, rest_y: f32, stiffness: f32,
-                       pin_mode: i32,
+                       bend: f32, pin_mode: i32,
                        sphere_c: vec3, sphere_r: f32, floor_y: f32)
     -> (pos: vec3[]) {
   let rest_d = sqrt(rest_x * rest_x + rest_y * rest_y);
@@ -131,7 +160,18 @@ compound cloth_project(cur: vec3[], anchor: vec3[],
              + se.corr + sw.corr + ne.corr + nw.corr;
     let count = e.valid + w.valid + s.valid + n.valid
               + se.valid + sw.valid + ne.valid + nw.valid;
-    let moved = cur[i] + corr * (stiffness / max(count, 1.0));
+    let be = cloth_corr_one(cur, i, c, r, 2, 0, 2.0 * rest_x,
+                            cols, rows);
+    let bw = cloth_corr_one(cur, i, c, r, -2, 0, 2.0 * rest_x,
+                            cols, rows);
+    let bs = cloth_corr_one(cur, i, c, r, 0, 2, 2.0 * rest_y,
+                            cols, rows);
+    let bn = cloth_corr_one(cur, i, c, r, 0, -2, 2.0 * rest_y,
+                            cols, rows);
+    let bcorr = be.corr + bw.corr + bs.corr + bn.corr;
+    let bcount = be.valid + bw.valid + bs.valid + bn.valid;
+    let moved = cur[i] + corr * (stiffness / max(count, 1.0))
+              + bcorr * (bend / max(bcount, 1.0));
     let hit = cloth_collide(moved, sphere_c, sphere_r, floor_y);
     let pin = cloth_pinned(i, cols, rows, pin_mode);
     if pin.pinned { anchor[i] } else { hit.p }
@@ -139,16 +179,57 @@ compound cloth_project(cur: vec3[], anchor: vec3[],
   return next;
 }
 
+// Remove up to `cap` of tangential step displacement along the
+// contact normal n from disp (Coulomb cap, see header).
+compound cloth_friction_disp(disp: vec3, n: vec3, cap: f32)
+    -> (disp: vec3) {
+  let vt = disp - n * dot(disp, n);
+  let speed = length(vt);
+  let frac = if speed > 0.000000001 {
+    min(1.0, cap / speed)
+  } else { 0.0 };
+  return disp - vt * frac;
+}
+
+// Previous position after friction for one particle: solved is
+// the post-projection position, before is the position at the
+// start of the step, so disp = solved - before is the step
+// displacement (implicit velocity * dt). Friction edits the
+// returned prev, i.e. the velocity the next step inherits;
+// positions (and hence the collision guarantees) are untouched.
+compound cloth_friction_prev(solved: vec3, before: vec3,
+                             sphere_c: vec3, sphere_r: f32,
+                             floor_y: f32, cap: f32)
+    -> (prev: vec3) {
+  let d = solved - sphere_c;
+  let dist = length(d);
+  // cap == 0 must be an exact identity (v0.44 compatibility),
+  // which solved - (solved - before) would not be in f32
+  let disp0 = solved - before;
+  let disp1 = if sphere_r > 0.0 && dist <= sphere_r + 0.002
+      && dist > 0.000000001 {
+    cloth_friction_disp(disp0, d * (1.0 / dist), cap).disp
+  } else { disp0 };
+  let disp2 = if solved.y <= floor_y + 0.002 {
+    cloth_friction_disp(disp1, vec3(0.0, 1.0, 0.0), cap).disp
+  } else { disp1 };
+  return if cap > 0.0 { solved - disp2 } else { before };
+}
+
 // One simulation step: Verlet predict, then `iterations` Jacobi
-// projection passes. damping is the fraction of velocity removed
-// per step (0 = none). stiffness scales each projection pass
-// (1 = full Jacobi average; lower is softer / stretchier).
+// projection passes, then the friction velocity edit. damping
+// is the fraction of velocity removed per step (0 = none).
+// stiffness scales each projection pass (1 = full Jacobi
+// average; lower is softer / stretchier). friction is the
+// Coulomb coefficient mu (>= 0) and bend the bending-constraint
+// scale in [0, 1]; both 0 reproduce v0.44 exactly.
 compound cloth_step(pos: vec3[], prev: vec3[],
                     cols: i32, rows: i32,
                     rest_x: f32, rest_y: f32,
                     dt: f32, gravity: f32, damping: f32,
                     iterations: i32, stiffness: f32, pin_mode: i32,
-                    sphere_c: vec3, sphere_r: f32, floor_y: f32)
+                    sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                    friction: f32, bend: f32)
     -> (pos: vec3[], prev: vec3[]) {
   require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
   require "cloth state length matches grid"
@@ -156,6 +237,8 @@ compound cloth_step(pos: vec3[], prev: vec3[],
       && i32(array_len(prev)) == cols * rows;
   require "cloth dt positive" dt > 0.0;
   require "cloth iterations at least 1" iterations >= 1;
+  require "cloth friction non-negative" friction >= 0.0;
+  require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
   let predicted = collect i in range(cols * rows) {
     let pin = cloth_pinned(i, cols, rows, pin_mode);
     if pin.pinned {
@@ -167,9 +250,19 @@ compound cloth_step(pos: vec3[], prev: vec3[],
   };
   let solved = fold k in range(iterations) from predicted as cur {
     cloth_project(cur, pos, cols, rows, rest_x, rest_y, stiffness,
-                  pin_mode, sphere_c, sphere_r, floor_y).pos
+                  bend, pin_mode, sphere_c, sphere_r, floor_y).pos
   };
-  return (solved, pos);
+  let cap = friction * gravity * dt * dt;
+  let next_prev = collect i in range(cols * rows) {
+    let pin = cloth_pinned(i, cols, rows, pin_mode);
+    if pin.pinned {
+      pos[i]
+    } else {
+      cloth_friction_prev(solved[i], pos[i], sphere_c, sphere_r,
+                          floor_y, cap).prev
+    }
+  };
+  return (solved, next_prev);
 }
 
 // Initial grid hanging in the XY plane: row 0 along the top edge
@@ -257,7 +350,9 @@ compound cloth_diagnostics(pos: vec3[], prev: vec3[],
 // interpolation between steps, t < 0 is the initial state).
 // gravity 9.81, damping 0.01/step, 20 projection iterations at
 // stiffness 1 are fixed here so callers state only the scene;
-// use cloth_step directly for other solver settings.
+// friction (Coulomb mu) and bend ([0, 1]) are scene properties
+// and stay parameters. Use cloth_step directly for other
+// solver settings.
 // mesh is the grid surface with a matte material of the given
 // linear-RGB color. The fold checkpoints every 60 steps
 // (0.25 s); the initial array and the captured parameters are
@@ -267,7 +362,7 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
                   sphere_c: vec3, sphere_r: f32, floor_y: f32,
-                  color: vec3)
+                  friction: f32, bend: f32, color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
         min_sphere_gap: f32, min_y: f32, steps: i32) {
@@ -277,6 +372,8 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
     i32(array_len(initial)) == cols * rows;
   require "cloth pin_mode is 0, 1 or 2"
     pin_mode >= 0 && pin_mode <= 2;
+  require "cloth friction non-negative" friction >= 0.0;
+  require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
   let dt = 0.004166667;
   let rest_x = width / f32(cols - 1);
   let rest_y = height / f32(rows - 1);
@@ -285,7 +382,7 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
       from cloth_state(initial, initial) as state checkpoint 60 {
     cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
                dt, 9.81, 0.01, 20, 1.0, pin_mode,
-               sphere_c, sphere_r, floor_y)
+               sphere_c, sphere_r, floor_y, friction, bend)
   };
   let diag = cloth_diagnostics(s.pos, s.prev, cols, rows,
                                rest_x, rest_y, dt,

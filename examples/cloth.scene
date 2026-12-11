@@ -1,10 +1,13 @@
-// Cloth simulation (v0.44): two 13x10 particle grids integrated
-// with Verlet + Jacobi distance-constraint projection, written
-// in the scene language as a fold over a (pos, prev) array state
-// (lib/cloth.scene). Left: a curtain pinned along its top edge,
-// released tilted 35 degrees so it swings and settles. Right: a
-// sheet dropped onto a sphere, draping over it and stopping
-// above the floor. Array state checkpoint-caches since v0.45,
+// Cloth simulation (v0.44; friction + bending v0.46): two 13x10
+// particle grids integrated with Verlet + Jacobi
+// distance-constraint projection, written in the scene language
+// as a fold over a (pos, prev) array state (lib/cloth.scene).
+// Left: a curtain pinned along its top edge, released tilted
+// 35 degrees so it swings and settles (bend 0.2). Right: a
+// sheet dropped onto a sphere with Coulomb friction mu = 0.6,
+// draping over it and staying there -- without friction
+// (v0.44) it eventually slid off and crept on the floor.
+// Array state checkpoint-caches since v0.45,
 // so a frame sequence only integrates the new steps per frame
 // and intermediates are generation-reset per fold step and per
 // frame; the result is deterministic either way (asserted
@@ -48,7 +51,7 @@ scene(t: f32) {
                                 vec3(-0.85, 1.6, 0.0), 0.610865);
   let curtain = cloth_at(t, cols, rows, width, height, init_h.pos,
                          1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
-                         vec3(0.55, 0.16, 0.12));
+                         0.0, 0.2, vec3(0.55, 0.16, 0.12));
   geometry "curtain" curtain.mesh;
 
   let init_d = cloth_initial_xz(cols, rows, width, height,
@@ -58,7 +61,7 @@ scene(t: f32) {
   // between them (chords) do not let the ball poke through
   let sheet = cloth_at(t, cols, rows, width, height, init_d.pos,
                        0, vec3(0.85, 0.45, 0.0), 0.465, 0.0,
-                       vec3(0.12, 0.30, 0.55));
+                       0.6, 0.2, vec3(0.12, 0.30, 0.55));
   geometry "sheet" sheet.mesh;
 
   // pins never move, exactly
@@ -85,6 +88,14 @@ scene(t: f32) {
   // state the bound, the decay is in the test case values
   assert "curtain kinetic bounded" curtain.kinetic < 0.45;
   assert "sheet kinetic bounded" sheet.kinetic < 2.5;
+  // friction holds the drape: the near-center particle stays
+  // over the sphere center instead of sliding off (with
+  // friction = 0 it is on the floor by t = 6), and by t = 3
+  // the sheet has settled on the ball, edges above the floor
+  assert "sheet stays on sphere"
+    abs(sheet.pos[58].x - 0.85) < 0.03;
+  assert "sheet settled on sphere"
+    t < 3.0 || (sheet.kinetic < 0.001 && sheet.min_y > 0.3);
   assert "mesh vertex count"
     geometry_vertex_count(curtain.mesh) == 130.0
       && geometry_face_count(sheet.mesh) == 216.0;

@@ -1274,6 +1274,26 @@ python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --siz
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256 --wrap
 ```
 
+ベイク結果の確認はレンダラでGLBを直接描く（v0.88）：
+`tools/render.py <file>.glb`（.gltf も可）はノード階層と
+PBR材質を読み、baseColor / metallicRoughness（Gチャネル）/
+emissive テクスチャを TEXCOORD_0 経由でバイリニア
+サンプリングする（NEARESTとサンプラのwrapモード
+REPEAT/CLAMP/MIRROREDを尊重。base/emissiveはsRGB→線形化、
+粗さは線形のまま。ファクタはテクセルに乗算、alphaMode
+BLENDは透明合成、MASKはalphaCutoffで二値化、発光強度拡張
+対応）。面材質版のシーンレンダと見比べれば、UVの向き・
+色変換・埋め込みまで含めた出口の一致を確認できる。
+継ぎ目をまたぐ三角形は素の補間ではテクスチャ全体を掃く
+筋が出る（共有継ぎ目頂点の常で、実エンジンでも同じ）。
+ベイクで `--wrap` を使った場合はレンダでも
+`--texture-wrap-u` を付けると補間が継ぎ目をまたぐ
+（このレンダだけの手当てで、出口のUV自体は変わらない）。
+metallic・normal/occlusionテクスチャは無視（後者は注記）、
+アニメーション/スキン/モーフは静止・バインド姿勢＋注記、
+ミップマップは無し。シーンモード（.scene入力）の陰影は
+従来通りで、数値出力のUVは使わない。
+
 実例は `examples/texture_bake.scene`（木目板張り床768要素の
 geometry 化＋平面UV、花瓶の帯グラデーション＋円筒UV、
 粗さ市松＋発光ストライプのパネル）と
@@ -1286,7 +1306,10 @@ GLB 317,356バイト。焼かない素の glTF はシーン全体で
 44,868バイト）。床・花瓶は一様な粗さ・発光なしのため
 v0.72 と同じ1テクスチャのまま。地球儀は材質299個→1個
 （512x512、`--wrap` で継ぎ目が繋がる。塗布率99.6%）、
-木箱は6個→1個（256x256、塗布率98.4%）。
+木箱は6個→1個（256x256、塗布率98.4%）。ベイクGLBの
+レンダと面材質版の同一カメラ比較では平均絶対差が
+地球儀1.07/255・木箱1.90/255（v0.88実測。差は主に
+境界のバイリニア平滑と8bit量子化）。
 
 ### instances の geometry 化（v0.59）
 
@@ -2907,6 +2930,10 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 # 数値出力が正で、レンダはそのビュー
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60
+# glTF入力（v0.88）: ベイク済みGLBをテクスチャサンプリングで
+# 描き、面材質版と見比べる。継ぎ目ベイクには --texture-wrap-u
+python3 tools/render.py build/uv_projections_globe_baked.glb --texture-wrap-u
+python3 tools/render.py build/uv_projections_crate_baked.glb
 
 # アニメーションGIFプレビュー
 python3 tools/preview_gif.py examples/pendulum.scene

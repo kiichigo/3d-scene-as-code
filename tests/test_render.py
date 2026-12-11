@@ -18,10 +18,18 @@ to the default. Bloom (v0.82): --bloom brightens the surround
 of an emissive box, is deterministic, --bloom 0 and a
 threshold above every pixel are byte-identical to the default,
 and invalid bloom parameters are a clean error.
+Texture sampling (v0.88): sample_texture bilinear / NEAREST /
+wrap modes (REPEAT seam blend, CLAMP, MIRRORED) as unit
+checks, and end to end a baked GLB (base + roughness +
+emissive channels) renders close to the face-material render
+of the same scene, deterministically; --time on glTF input,
+--texture-wrap-u on scene input, and a truncated GLB are
+clean errors.
 
 Run: python3 tests/test_render.py
 """
 import hashlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -31,6 +39,10 @@ import numpy as np
 from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_spec = importlib.util.spec_from_file_location(
+    "dcc_render", os.path.join(ROOT, "tools", "render.py"))
+dcc_render = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(dcc_render)
 
 SCENE = """
 scene {
@@ -319,11 +331,143 @@ scene {
         assert r.returncode != 0 and "Traceback" not in r.stderr
         checks += 1
 
+        # texture sampling units (v0.88): 2x1 texture, red|green
+        tex_img = np.array([[[1, 0, 0, 1], [0, 1, 0, 1]]],
+                           dtype=np.float32)
+        def tex(wrap_s, nearest=False):
+            return {"image": tex_img, "wrap_s": wrap_s,
+                    "wrap_t": dcc_render.WRAP_REPEAT,
+                    "nearest": nearest}
+        # bilinear at texel centers and between them
+        s = dcc_render.sample_texture(
+            tex(dcc_render.WRAP_REPEAT),
+            np.array([[0.25, 0.5], [0.75, 0.5], [0.5, 0.5]]))
+        assert np.allclose(s[0], [1, 0, 0, 1]), s
+        assert np.allclose(s[1], [0, 1, 0, 1]), s
+        assert np.allclose(s[2], [0.5, 0.5, 0, 1]), s
+        checks += 1
+        # REPEAT seam: u=0 blends green (last texel) with red
+        s = dcc_render.sample_texture(
+            tex(dcc_render.WRAP_REPEAT), np.array([[0.0, 0.5],
+                                                   [1.0, 0.5]]))
+        assert np.allclose(s, [[0.5, 0.5, 0, 1]] * 2), s
+        checks += 1
+        # CLAMP sticks to the edge texel outside [0,1]
+        s = dcc_render.sample_texture(
+            tex(dcc_render.WRAP_CLAMP), np.array([[-0.5, 0.5],
+                                                  [1.5, 0.5]]))
+        assert np.allclose(s[0], [1, 0, 0, 1]), s
+        assert np.allclose(s[1], [0, 1, 0, 1]), s
+        checks += 1
+        # MIRRORED reflects: u=1.25 mirrors to 0.75 (green)
+        s = dcc_render.sample_texture(
+            tex(dcc_render.WRAP_MIRRORED), np.array([[1.25, 0.5]]))
+        assert np.allclose(s[0], [0, 1, 0, 1]), s
+        checks += 1
+        # NEAREST picks whole texels, no blend at the border
+        s = dcc_render.sample_texture(
+            tex(dcc_render.WRAP_REPEAT, nearest=True),
+            np.array([[0.49, 0.5], [0.51, 0.5]]))
+        assert np.allclose(s[0], [1, 0, 0, 1]), s
+        assert np.allclose(s[1], [0, 1, 0, 1]), s
+        checks += 1
+
+        # end to end (v0.88): bake a tile panel (varying color,
+        # roughness, emissive -> 3 textures) and render the GLB;
+        # it must land close to the face-material scene render
+        # at the same camera (same bbox: one geometry at origin)
+        panel_scene = os.path.join(td, "panel.scene")
+        with open(panel_scene, "w") as f:
+            f.write("""
+scene {
+  let cols = 6.0;
+  let rows = 4.0;
+  let tile = 0.4;
+  let pieces = collect k in range(cols * rows) {
+    let i = mod(k, cols);
+    let j = floor(k / cols);
+    let cx = (i + 0.5 - cols * 0.5) * tile;
+    let cz = (j + 0.5 - rows * 0.5) * tile;
+    let glossy = mod(i + j, 2.0) < 1.0;
+    let rough = if glossy { 0.15 } else { 0.85 };
+    let lit = mod(i - j + rows, 4.0) < 1.0;
+    let glow = if lit { vec3(2.4, 1.2, 0.3) }
+               else { vec3(0.0, 0.0, 0.0) };
+    let color = if glossy { vec3(0.10, 0.12, 0.35) }
+                else { vec3(0.35, 0.18, 0.08) };
+    geometry_material(
+      mat4_translation(vec3(cx, -0.025, cz))
+        * geometry_box(vec3(tile - 0.01, 0.05, tile - 0.01)),
+      color, 1.0, rough, glow)
+  };
+  let panel = geometry_uv_transform(
+    geometry_uv_planar(pieces, 1.0),
+    1.0 / (cols * tile), 1.0 / (rows * tile), 0.5, 0.5);
+  geometry "panel" panel;
+}
+""")
+        glb = os.path.join(td, "panel_baked.glb")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             panel_scene, "--geometry", "panel", "--size", "256",
+             "-o", glb],
+            capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "roughness+emissive" in r.stdout, r.stdout
+        checks += 1
+        img_face = render(panel_scene, os.path.join(td, "pf.png"),
+                          ["--elevation", "25"])
+        img_baked = render(glb, os.path.join(td, "pb.png"),
+                           ["--elevation", "25"])
+        diff = np.abs(img_face.astype(float)
+                      - img_baked.astype(float))
+        assert diff.mean() < 4.0, \
+            f"face vs baked mean abs diff {diff.mean():.2f}"
+        checks += 1
+        # the emissive stripes survive the bake: warm bright
+        # pixels exist in the GLB render
+        warm = ((img_baked[:, :, 0] > 200)
+                & (img_baked[:, :, 0]
+                   > img_baked[:, :, 2] + 40)).sum()
+        assert warm > 100, f"baked emissive warm px {warm}"
+        checks += 1
+        # GLB render is deterministic
+        render(glb, os.path.join(td, "pb2.png"),
+               ["--elevation", "25"])
+        ha = hashlib.md5(open(os.path.join(td, "pb.png"),
+                              "rb").read())
+        hb = hashlib.md5(open(os.path.join(td, "pb2.png"),
+                              "rb").read())
+        assert ha.hexdigest() == hb.hexdigest()
+        checks += 1
+        # --time on glTF input and --texture-wrap-u on scene
+        # input: clean errors, no traceback
+        for argv in ([glb, "--time", "1"],
+                     [panel_scene, "--texture-wrap-u"]):
+            r = subprocess.run(
+                [sys.executable,
+                 os.path.join(ROOT, "tools", "render.py")] + argv,
+                capture_output=True, text=True, cwd=ROOT)
+            assert r.returncode != 0 \
+                and "Traceback" not in r.stderr, argv
+            checks += 1
+        # truncated GLB: clean error, no traceback
+        bad = os.path.join(td, "bad.glb")
+        with open(bad, "wb") as f:
+            f.write(open(glb, "rb").read()[:40])
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tools", "render.py"),
+             bad], capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode != 0 and "Traceback" not in r.stderr
+        checks += 1
+
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
           "geometry materials merged/transparent, emissive, "
           "gi emissive bounce/deterministic/opt-in, "
-          "bloom spill/deterministic/opt-in/no-op")
+          "bloom spill/deterministic/opt-in/no-op, "
+          "texture sampling units + baked GLB vs face render")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

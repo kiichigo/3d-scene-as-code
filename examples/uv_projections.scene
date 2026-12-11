@@ -25,6 +25,15 @@
 //       --geometry globe --size 512 --wrap
 //   python3 tools/bake_texture.py examples/uv_projections.scene \
 //       --geometry crate --size 256
+//
+// Render the baked GLBs to check them against the
+// face-material render of this scene (v0.88); the globe bake
+// used --wrap, so its render takes the matching
+// --texture-wrap-u for seam-crossing interpolation:
+//
+//   python3 tools/render.py build/uv_projections_globe_baked.glb \
+//       --texture-wrap-u
+//   python3 tools/render.py build/uv_projections_crate_baked.glb
 
 import "../lib/procedural.scene";
 

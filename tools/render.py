@@ -31,6 +31,22 @@ return the hemisphere environment color), avoiding double
 counting. Transparent triangles neither bounce nor occlude,
 matching the shadow rule.
 
+Emissive direct sampling (v0.93): the emissive part of the
+bounce -- the high-variance part, since a small lamp is hit by
+few hemisphere samples -- is additionally estimated by
+max(1, N // 2) explicit samples on the opaque emissive
+triangles (chosen with probability proportional to
+area x peak emissive component,
+uniform point on the triangle, visibility by an any-hit ray),
+and the two estimates of that part are combined with the MIS
+balance heuristic, so the emissive energy is counted once.
+Everything else (color bleeding, occlusion, environment) stays
+hemisphere-only. Scenes without opaque emissive triangles take
+the old path unchanged, and --gi 0 is still byte-identical to
+the default. The light samples are a fixed low-discrepancy
+sequence rotated per point like the hemisphere sequence, so
+renders stay byte-identical across runs.
+
 Instances (unit boxes under affine transforms, shear included) are
 triangulated with flat normals, which is exact for planar faces;
 geometry meshes get vertex-averaged smooth normals. Splats are not
@@ -727,19 +743,118 @@ def _radical_inverse_2(i):
     return x.astype(np.float64) / 4294967296.0
 
 
-def _point_rotation(points):
+def _radical_inverse_3(i):
+    """Van der Corput sequence in base 3 for indices i (array)."""
+    x = i.astype(np.int64).copy()
+    out = np.zeros(len(x))
+    place = 1.0 / 3.0
+    while (x > 0).any():
+        out += (x % 3) * place
+        x //= 3
+        place /= 3.0
+    return out
+
+
+def _point_rotation(points, seed=0):
     """Deterministic per-point rotation in [0, 1) from an integer
     hash of the quantized position. Decorrelates the fixed
     Hammersley sequence between neighboring points (banding ->
-    fine grain) while staying byte-identical across runs."""
+    fine grain) while staying byte-identical across runs. A
+    nonzero seed decorrelates a second sequence at the same
+    points (v0.93 light sampling); seed 0 keeps the original
+    hash, so the hemisphere sequence is unchanged."""
     q = np.floor(points * 512.0).astype(np.int64)
     h = (q[:, 0] * np.int64(0x8DA6B343)
          ^ q[:, 1] * np.int64(0xD8163841)
          ^ q[:, 2] * np.int64(0xCB1AB31F))
+    if seed:
+        h = h ^ np.int64(seed * 0x9E3779B1)
     h = h ^ (h >> np.int64(13))
     h = h * np.int64(0x165667B1)
     h = h ^ (h >> np.int64(16))
     return (h & np.int64(0xFFFFFF)).astype(np.float64) / 16777216.0
+
+
+def build_emissive_lights(tris, opaque_idx, tri_emissive):
+    """Collect the opaque emissive triangles as area lights
+    (v0.93) for explicit direct sampling in indirect_light.
+
+    A triangle is chosen with probability proportional to
+    area x peak emissive component (the peak, not luminance,
+    so a saturated-color emitter is not under-sampled in its
+    strong channel), then a uniform point on it. Returns None
+    when there is nothing to sample (no opaque emissive
+    triangle with nonzero area), which keeps the hemisphere-
+    only path -- and its bytes -- for such scenes. Transparent
+    emissive triangles are excluded: they neither bounce nor
+    occlude in the indirect estimate (the shadow rule), so
+    they must not light either. For textured (glTF) triangles
+    the factor emissive is what is collected here; the texel
+    modulates the sampled value at shading time, and a zero
+    factor correctly excludes the triangle however bright its
+    emissive texture is.
+
+    The returned dict carries, per light triangle: global
+    triangle index, vertices, unit geometric normal, emissive
+    factor, and the area pdf of a sampled point (choice
+    probability / area); plus the choice CDF and a per-global-
+    triangle area-pdf array (0 for non-lights) so a hemisphere
+    hit can look up the light technique's pdf for MIS."""
+    if len(opaque_idx) == 0:
+        return None
+    peak = np.maximum(tri_emissive[opaque_idx].max(axis=1), 0.0)
+    cand = opaque_idx[peak > 0.0]
+    if len(cand) == 0:
+        return None
+    v0 = tris[cand, 0]
+    e1 = tris[cand, 1] - v0
+    e2 = tris[cand, 2] - v0
+    cross = np.cross(e1, e2)
+    twice_area = np.linalg.norm(cross, axis=1)
+    keep = twice_area > 0.0
+    if not keep.any():
+        return None
+    cand = cand[keep]
+    cross = cross[keep]
+    twice_area = twice_area[keep]
+    area = 0.5 * twice_area
+    weight = area * np.maximum(tri_emissive[cand].max(axis=1), 0.0)
+    total = weight.sum()
+    if not total > 0.0:
+        return None
+    choice_pdf = weight / total
+    pdf_area = choice_pdf / area
+    pdf_area_by_tri = np.zeros(len(tris))
+    pdf_area_by_tri[cand] = pdf_area
+    return {
+        "tri": cand,
+        "verts": tris[cand],
+        "normal": cross / twice_area[:, None],
+        "emissive": tri_emissive[cand],
+        "pdf_area": pdf_area,
+        "cdf": np.cumsum(choice_pdf),
+        "pdf_area_by_tri": pdf_area_by_tri,
+        "normal_by_tri": _scatter_normals(
+            len(tris), cand, cross / twice_area[:, None]),
+    }
+
+
+def _scatter_normals(n_tris, idx, normals):
+    out = np.zeros((n_tris, 3))
+    out[idx] = normals
+    return out
+
+
+def _light_pdf_solid_angle(pdf_area, dist, cos_light):
+    """Solid-angle pdf of the light technique for a direction
+    hitting a sampled point at distance dist whose triangle
+    makes |cos_light| with the incoming direction (double-
+    sided emission, matching the secondary shading, which
+    adds emissive from either face). Capped so the MIS
+    weights stay finite at grazing angles."""
+    return np.minimum(
+        pdf_area * dist * dist
+        / np.maximum(np.abs(cos_light), 1e-12), 1e30)
 
 
 def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
@@ -747,7 +862,8 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
                    ground_cell, use_shadow, samples,
                    texture_sets=(), tri_uvs=None, tri_tex=None,
                    tri_alpha_mode=None, tri_alpha_cutoff=None,
-                   tri_opacity=None, tri_roughness=None):
+                   tri_opacity=None, tri_roughness=None,
+                   lights=None):
     """One-bounce diffuse indirect radiance at each point (v0.71).
 
     Cosine-weighted hemisphere sampling makes the estimator a
@@ -755,7 +871,28 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
     secondary surface shaded with direct light only (directional
     + hemisphere ambient + emissive, shadowed), miss rays return
     the hemisphere environment color. The ground plane is an
-    analytic secondary surface when enabled."""
+    analytic secondary surface when enabled.
+
+    Emissive direct sampling (v0.93): when lights (from
+    build_emissive_lights) is given, the emissive component of
+    the bounce is split out of the hemisphere estimate and
+    combined by MIS balance heuristic with explicit samples
+    on the emissive triangles. With N hemisphere and
+    M = max(1, N // 2) light samples (measured: M = 2N gains
+    nothing over M = N, and M = N / 2 keeps nearly all of the
+    RMSE gain at half the added cost -- the residual variance
+    is the hemisphere-only non-emissive component), a
+    direction with hemisphere pdf p_h
+    (cosine / pi) and light pdf p_l (solid angle) contributes
+    its emissive radiance with weight N p_h / (N p_h + M p_l)
+    when found by hemisphere sampling and M p_l / (N p_h +
+    M p_l) when found by light sampling, so the emissive
+    energy is counted once and each technique dominates where
+    its pdf is larger (light sampling for small bright lamps,
+    hemisphere sampling for large dim ones). The non-emissive
+    component (reflected direct / ambient, environment,
+    ground) is untouched hemisphere mean, and lights=None
+    reproduces the v0.71 estimator exactly."""
     n_pts = len(points)
     total = np.zeros((n_pts, 3))
     if n_pts == 0 or samples <= 0:
@@ -774,6 +911,19 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
     u2 = _radical_inverse_2(idx)
     r = np.sqrt(u1)
     z = np.sqrt(1.0 - u1)
+    if lights is not None:
+        # light-sample sequence (v0.93): triangle choice by
+        # van der Corput base 2, point on the triangle by a
+        # Hammersley pair (stratified s, base-3 t); both are
+        # Cranley-Patterson rotated per point with hashes
+        # decorrelated from the hemisphere rotation
+        rot_light = _point_rotation(points, seed=1)
+        rot_bary = _point_rotation(points, seed=2)
+        light_samples = max(1, samples // 2)
+        lidx = np.arange(light_samples)
+        sel_base = _radical_inverse_2(lidx)
+        bary_s_base = (lidx + 0.5) / light_samples
+        bary_t_base = _radical_inverse_3(lidx)
     eps = 1e-4
     origins_all = points + normals * eps
     # chunk points so ray batches stay bounded
@@ -824,9 +974,35 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
                     texture_sets, tri_tex, tri_alpha_mode,
                     tri_alpha_cutoff, ti, uv2, colors2,
                     tri_opacity[ti], tri_roughness[ti], emissive2)
-            incoming[sel] = shade(
-                p2, n2, colors2, dirs[sel], bvh, use_shadow,
-                spec=False, emissive=emissive2)
+            if lights is None:
+                incoming[sel] = shade(
+                    p2, n2, colors2, dirs[sel], bvh, use_shadow,
+                    spec=False, emissive=emissive2)
+            else:
+                # split the emissive component out for MIS
+                # (v0.93): the reflected part stays a plain
+                # hemisphere mean; the emissive part is weighted
+                # by N p_h / (N p_h + M p_l). Hits
+                # on non-light triangles have pdf_area 0, hence
+                # weight 1 -- but their emissive is 0 anyway
+                # (a textured triangle whose factor is 0 emits
+                # nothing), so only true light hits are scaled.
+                incoming[sel] = shade(
+                    p2, n2, colors2, dirs[sel], bvh, use_shadow,
+                    spec=False)
+                cos_x = np.sum(
+                    dirs[sel] * normals[s:e][sel // samples],
+                    axis=1)
+                p_h = np.maximum(cos_x, 0.0) / math.pi
+                cos_light = np.sum(
+                    lights["normal_by_tri"][ti] * -dirs[sel],
+                    axis=1)
+                p_l = _light_pdf_solid_angle(
+                    lights["pdf_area_by_tri"][ti], t_hit[sel],
+                    cos_light)
+                w_h = samples * p_h / np.maximum(
+                    samples * p_h + light_samples * p_l, 1e-30)
+                incoming[sel] += w_h[:, None] * emissive2
         if hit_ground.any():
             sel = np.where(hit_ground)[0]
             p2 = origins[sel] + dirs[sel] * ground_t[sel][:, None]
@@ -837,8 +1013,101 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
             gcol = GROUND_COLOR[None, :] * (0.94 + 0.10 * chk)[:, None]
             incoming[sel] = shade(p2, n2, gcol, dirs[sel], bvh,
                                   use_shadow, spec=False)
-        total[s:e] = incoming.reshape(m, samples, 3).mean(axis=1)
+        chunk_total = incoming.reshape(m, samples, 3).mean(axis=1)
+        if lights is not None:
+            chunk_total = chunk_total + _emissive_direct(
+                origins_all[s:e], normals[s:e], bvh, lights,
+                samples, rot_light[s:e], rot_bary[s:e],
+                sel_base, bary_s_base, bary_t_base,
+                ground_y, use_ground, texture_sets, tri_uvs,
+                tri_tex, tri_alpha_mode, tri_alpha_cutoff,
+                tri_colors, tri_opacity, tri_roughness)
+        total[s:e] = chunk_total
     return total
+
+
+def _emissive_direct(origins, normals, bvh, lights, samples,
+                     rot_light, rot_bary, sel_base, bary_s_base,
+                     bary_t_base, ground_y, use_ground,
+                     texture_sets, tri_uvs, tri_tex,
+                     tri_alpha_mode, tri_alpha_cutoff,
+                     tri_colors, tri_opacity, tri_roughness):
+    """Light-technique half of the MIS emissive estimate
+    (v0.93): M = len(sel_base) explicit samples on the
+    emissive triangles per point (M = max(1, N // 2) for
+    N = samples hemisphere samples), visibility by any-hit
+    ray.
+
+    Per sample the balance-heuristic term is
+    (1/M) * w_l * L_e * cos_x / (pi * p_l) with
+    w_l = M p_l / (N p_h + M p_l), which is
+    L_e * cos_x / (pi * (N p_h + M p_l)) summed over samples
+    -- the form computed here, finite even where p_l is huge
+    (grazing light) or tiny (huge dim light). Visibility is
+    geometric occlusion by opaque triangles (plus the ground
+    plane when enabled), independent of the shadow toggle:
+    the hemisphere technique would hit the occluder first
+    either way, so the light technique must agree. The
+    target triangle itself is excluded by stopping the ray
+    just short of the sampled point."""
+    m = len(origins)
+    n_light = len(sel_base)
+    pick = (sel_base[None, :] + rot_light[:, None]) % 1.0
+    li = np.searchsorted(lights["cdf"], pick.ravel(),
+                         side="right")
+    li = np.minimum(li, len(lights["tri"]) - 1)
+    s_bary = (bary_s_base[None, :] + rot_bary[:, None]) % 1.0
+    sqrt_s = np.sqrt(s_bary.ravel())
+    t_bary = np.tile(bary_t_base, m)
+    bary = np.stack([1.0 - sqrt_s, sqrt_s * (1.0 - t_bary),
+                     sqrt_s * t_bary], axis=1)
+    verts = lights["verts"][li]              # (m*M, 3, 3)
+    y = np.einsum("ij,ijk->ik", bary, verts)
+    o = np.repeat(origins, n_light, axis=0)
+    n = np.repeat(normals, n_light, axis=0)
+    delta = y - o
+    dist = np.linalg.norm(delta, axis=1)
+    ok = dist > 1e-9
+    dirs = delta / np.maximum(dist, 1e-20)[:, None]
+    cos_x = np.sum(dirs * n, axis=1)
+    ok &= cos_x > 0.0
+    if use_ground:
+        # the ground plane occludes like a surface: a segment
+        # crossing it before the light is blocked
+        ok &= ~(((o[:, 1] - ground_y) * (y[:, 1] - ground_y)
+                  < 0.0))
+    contrib = np.zeros((len(o), 3))
+    if ok.any():
+        sel = np.where(ok)[0]
+        t_max = dist[sel] - np.maximum(1e-4, dist[sel] * 1e-4)
+        blocked = bvh.occluded(o[sel], dirs[sel], t_max)
+        sel = sel[~blocked]
+        if len(sel):
+            li_sel = li[sel]
+            emissive = lights["emissive"][li_sel]
+            if texture_sets:
+                # textured emitter (v0.88): the texel at the
+                # sampled point modulates the factor, as in
+                # the hemisphere technique's secondary shading
+                ti = lights["tri"][li_sel]
+                if (tri_tex[ti] >= 0).any():
+                    uv = np.einsum("ij,ijk->ik", bary[sel],
+                                   tri_uvs[ti])
+                    _, _, _, emissive = modulate_textured(
+                        texture_sets, tri_tex, tri_alpha_mode,
+                        tri_alpha_cutoff, ti, uv, tri_colors[ti],
+                        tri_opacity[ti], tri_roughness[ti],
+                        emissive)
+            p_h = cos_x[sel] / math.pi
+            cos_light = np.sum(lights["normal"][li_sel]
+                               * -dirs[sel], axis=1)
+            p_l = _light_pdf_solid_angle(
+                lights["pdf_area"][li_sel], dist[sel], cos_light)
+            denom = samples * p_h + n_light * p_l
+            factor = cos_x[sel] / (math.pi
+                                   * np.maximum(denom, 1e-30))
+            contrib[sel] = factor[:, None] * emissive
+    return contrib.reshape(m, n_light, 3).sum(axis=1)
 
 
 def _box_blur_axis(img, radius, axis):
@@ -1000,6 +1269,13 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
 
     ground_cell = max(radius / 6.0, 1e-6)
 
+    # emissive area lights for direct sampling (v0.93), built
+    # once per render; None (no opaque emissive triangle)
+    # keeps the hemisphere-only estimator
+    gi_lights = build_emissive_lights(tris, opaque_idx,
+                                      tri_emissive) \
+        if gi_samples > 0 else None
+
     def gi_at(p, n):
         if gi_samples <= 0:
             return None
@@ -1012,7 +1288,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
                               tri_alpha_mode=tri_alpha_mode,
                               tri_alpha_cutoff=tri_alpha_cutoff,
                               tri_opacity=tri_opacity,
-                              tri_roughness=tri_roughness)
+                              tri_roughness=tri_roughness,
+                              lights=gi_lights)
 
     def shade_hits(sel, ti_global, u, v, d, o, t_hit):
         """Shade hits; returns (linear RGB, alpha per hit). The
@@ -1500,9 +1777,11 @@ def main(argv):
                          "for a cheaper iteration render (v0.78)")
     ap.add_argument("--gi", type=int, default=0, metavar="N",
                     help="one-bounce diffuse indirect light with N "
-                    "hemisphere samples per shading point "
-                    "(default 0 = off; 16 is a reasonable start, "
-                    "64 for final quality)")
+                    "hemisphere samples per shading point, plus "
+                    "N/2 explicit emissive-triangle samples combined "
+                    "by MIS when the scene has emissive parts "
+                    "(v0.93; default 0 = off; 16 is a reasonable "
+                    "start, 64 for final quality)")
     ap.add_argument("--bloom", type=float, default=0.0, metavar="S",
                     help="bloom strength: glow added back from "
                     "pixels above the luminance threshold "

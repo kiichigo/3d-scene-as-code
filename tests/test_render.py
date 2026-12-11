@@ -14,7 +14,12 @@ Emissive (v0.57): a black-base emissive box renders bright warm
 next to an identical non-emissive black box. Indirect light
 (v0.71): --gi makes the emissive box warm the ground below it,
 --gi renders are deterministic, and --gi 0 is byte-identical
-to the default. Bloom (v0.82): --bloom brightens the surround
+to the default. Emissive direct sampling (v0.93): unit checks
+that the light list weights triangles by area x peak emissive,
+that the MIS estimator recovers a small lamp's analytic
+contribution at N=8 (where hemisphere sampling alone misses
+it), and that an occluder blocks the light samples; end to
+end, even --gi 4 warms the floor under the lamp. Bloom (v0.82): --bloom brightens the surround
 of an emissive box, is deterministic, --bloom 0 and a
 threshold above every pixel are byte-identical to the default,
 and invalid bloom parameters are a clean error.
@@ -279,6 +284,100 @@ scene {
         assert ha.hexdigest() == hb.hexdigest()
         checks += 1
 
+        # emissive direct sampling units (v0.93): light list
+        # weights triangles by area x peak emissive component
+        def quad(cx, cy, cz, hx, hz):
+            v = np.array([[cx - hx, cy, cz - hz],
+                          [cx + hx, cy, cz - hz],
+                          [cx + hx, cy, cz + hz],
+                          [cx - hx, cy, cz + hz]], float)
+            return np.stack([[v[0], v[2], v[1]],
+                             [v[0], v[3], v[2]]])
+        # two unit-area triangles, peak emissive 1 and 3:
+        # choice probabilities 1/4 and 3/4
+        tris_u = np.concatenate([quad(0, 1, 0, 0.5, 0.5),
+                                 quad(2, 1, 0, 0.5, 0.5)])
+        # quad() makes 2 triangles of area 0.5 each; use one
+        # triangle from each quad (indices 0 and 2)
+        lights_u = dcc_render.build_emissive_lights(
+            tris_u, np.array([0, 2]),
+            np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0],
+                      [3.0, 0.0, 0.0], [0.0, 0.0, 0.0]]))
+        assert lights_u is not None
+        assert np.allclose(lights_u["cdf"], [0.25, 1.0]), \
+            lights_u["cdf"]
+        # pdf_area = choice prob / area = 0.25/0.5, 0.75/0.5
+        assert np.allclose(lights_u["pdf_area"], [0.5, 1.5]), \
+            lights_u["pdf_area"]
+        checks += 1
+        # no opaque emissive triangle -> None (old path)
+        assert dcc_render.build_emissive_lights(
+            tris_u, np.array([0, 2]), np.zeros((4, 3))) is None
+        checks += 1
+
+        # MIS estimator vs analytic form factor: a 0.5x0.5
+        # emissive quad (L = (3, 1.2, 0.3), black base) 1m
+        # above a point facing up. The emissive contribution
+        # is L * F with F = integral of cos_x cos_y/(pi d^2)
+        # over the quad = 0.07346 (grid-integrated), i.e.
+        # (0.220, 0.088, 0.022). Hemisphere sampling at N=8
+        # misses the quad entirely in this configuration;
+        # the MIS estimate (new minus old at the same N, same
+        # hemisphere sequence) must land near the analytic
+        # value, not near zero and not double it.
+        tris_q = quad(0, 1, 0, 0.25, 0.25)
+        op_q = np.array([0, 1])
+        emis_q = np.array([[3.0, 1.2, 0.3]] * 2)
+        cols_q = np.zeros((2, 3))
+        norm_q = np.tile(np.array([0.0, -1.0, 0.0]), (2, 3, 1))
+        bvh_q = dcc_render.BVH(tris_q)
+        lights_q = dcc_render.build_emissive_lights(
+            tris_q, op_q, emis_q)
+        pt = np.array([[0.0, 0.0, 0.0]])
+        pn = np.array([[0.0, 1.0, 0.0]])
+        def indirect(bvh, op, norm, cols, emis, samples, lights):
+            return dcc_render.indirect_light(
+                pt, pn, bvh, op, norm, cols, emis, 0.0, False,
+                1.0, False, samples, lights=lights)[0]
+        old8 = indirect(bvh_q, op_q, norm_q, cols_q, emis_q,
+                        8, None)
+        new8 = indirect(bvh_q, op_q, norm_q, cols_q, emis_q,
+                        8, lights_q)
+        analytic = np.array([0.2204, 0.0882, 0.0220])
+        assert np.all(np.abs((new8 - old8) - analytic)
+                      < 0.15 * analytic), \
+            f"MIS emissive {new8 - old8} vs analytic {analytic}"
+        checks += 1
+        # an opaque occluder between point and lamp blocks the
+        # light samples: the estimate must stay near the
+        # high-sample hemisphere reference (environment mostly
+        # occluded, no emissive leaking through)
+        tris_o = np.concatenate([tris_q, quad(0, 0.5, 0, 1, 1)])
+        op_o = np.arange(4)
+        emis_o = np.vstack([emis_q, np.zeros((2, 3))])
+        cols_o = np.zeros((4, 3))
+        norm_o = np.tile(np.array([0.0, -1.0, 0.0]), (4, 3, 1))
+        bvh_o = dcc_render.BVH(tris_o)
+        lights_o = dcc_render.build_emissive_lights(
+            tris_o, op_o, emis_o)
+        occ_new = indirect(bvh_o, op_o, norm_o, cols_o, emis_o,
+                           16, lights_o)
+        occ_ref = indirect(bvh_o, op_o, norm_o, cols_o, emis_o,
+                           8192, None)
+        assert np.all(np.abs(occ_new - occ_ref) < 0.02), \
+            f"occluded MIS {occ_new} vs ref {occ_ref}"
+        checks += 1
+
+        # end to end: even --gi 4 warms the floor under the
+        # lamp now (explicit light samples find it every time;
+        # hemisphere-only at 4 samples mostly misses)
+        img_l4 = render(lamp_scene, os.path.join(td, "lamp4.png"),
+                        ["--elevation", "25", "--gi", "4"])
+        assert warmth(img_l4) > warmth(img_l0) + 8, \
+            f"gi4 ground warmth {warmth(img_l4):.1f} " \
+            f"vs no-gi {warmth(img_l0):.1f}"
+        checks += 1
+
         # bloom (v0.82): the emissive lamp's glow spills onto
         # the floor band around it (mean brightness up), without
         # touching the far corners much
@@ -466,6 +565,7 @@ scene {
           "material color/transparent blend/no glass shadow, "
           "geometry materials merged/transparent, emissive, "
           "gi emissive bounce/deterministic/opt-in, "
+          "emissive direct sampling MIS units + gi4 warmth, "
           "bloom spill/deterministic/opt-in/no-op, "
           "texture sampling units + baked GLB vs face render")
     print(f"\n{checks} passed, 0 failed")

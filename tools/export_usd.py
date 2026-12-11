@@ -20,6 +20,16 @@ shape kind (last segment).
   .../inst_<n>/cube          Cube, size = 1 (unit box -0.5..0.5),
                              primvars:displayColor from the shape name
 
+Materials (v0.37): an element with an explicit material (a
+"material" line after its instance line) gets displayColor from
+its linear-RGB color, primvars:displayOpacity when opacity < 1,
+and a material:binding to a UsdPreviewSurface under
+/World/Materials (diffuseColor / opacity / roughness), one
+Material prim per distinct material value. Elements without a
+material keep shape-name displayColor and no binding, exactly as
+before. With --frames the material must be identical across
+frames (it is not time-sampled).
+
 Geometry values (v0.12) become Mesh prims under /World:
   /World/<name>              Mesh with points, faceVertexCounts (all
                              3), faceVertexIndices, displayColor,
@@ -160,20 +170,29 @@ def fmt_matrix(m):
 
 
 def build_usda(frames, dt=None, source_name=None):
-    """frames: list of {"instances": [(shape_name|None, m16)],
-    "geometries": [(name|None, verts, faces)]}.
+    """frames: list of {"instances": [(shape_name|None, m16,
+    material|None)], "geometries": [(name|None, verts, faces)]}.
+    Instance tuples may also be 2-tuples (no material).
     dt is required iff len(frames) > 1. Returns USDA text."""
     animated = len(frames) > 1
     if animated:
-        first = [name for name, _ in frames[0]["instances"]]
+        first = [inst[0] for inst in frames[0]["instances"]]
         for i, frame in enumerate(frames[1:], 1):
-            names = [name for name, _ in frame["instances"]]
+            names = [inst[0] for inst in frame["instances"]]
             if names != first:
                 raise ValueError(
                     f"frame {i} has a different instance count/shape "
                     f"sequence than frame 0 ({len(names)} vs "
                     f"{len(first)} instances); timeSamples need a "
                     f"stable instance identity across frames")
+            mats = [inst[2] if len(inst) > 2 else None
+                    for inst in frame["instances"]]
+            first_mats = [inst[2] if len(inst) > 2 else None
+                          for inst in frames[0]["instances"]]
+            if mats != first_mats:
+                raise ValueError(
+                    f"frame {i} has different instance materials "
+                    f"than frame 0; materials are not time-sampled")
         first_g = [(name, len(verts), faces)
                    for name, verts, faces in frames[0]["geometries"]]
         for i, frame in enumerate(frames[1:], 1):
@@ -192,7 +211,8 @@ def build_usda(frames, dt=None, source_name=None):
     # single-segment name keeps the original flat layout.
     name_order = []
     groups = {}
-    for idx, (name, _m) in enumerate(frames[0]["instances"]):
+    for idx, inst in enumerate(frames[0]["instances"]):
+        name = inst[0]
         if name not in groups:
             groups[name] = []
             name_order.append(name)
@@ -238,8 +258,16 @@ def build_usda(frames, dt=None, source_name=None):
         lines.append(f"{indent}{{")
         if node["instances"] is not None:
             r, g, b = shape_color(full_name)
-            color = f"({fmt(r / 255)}, {fmt(g / 255)}, {fmt(b / 255)})"
+            shape_col = f"({fmt(r / 255)}, {fmt(g / 255)}, " \
+                        f"{fmt(b / 255)})"
             for n, idx in enumerate(node["instances"]):
+                inst = frames[0]["instances"][idx]
+                mat = inst[2] if len(inst) > 2 else None
+                if mat is not None:
+                    color = (f"({fmt(mat[0])}, {fmt(mat[1])}, "
+                             f"{fmt(mat[2])})")
+                else:
+                    color = shape_col
                 lines.append(f'{indent}    def Xform "inst_{n}"')
                 lines.append(f"{indent}    {{")
                 if animated:
@@ -265,6 +293,20 @@ def build_usda(frames, dt=None, source_name=None):
                 lines.append(
                     f"{indent}            uniform token "
                     'primvars:displayColor:interpolation = "constant"')
+                if mat is not None:
+                    if mat[3] < 1.0:
+                        lines.append(
+                            f"{indent}            float[] "
+                            f"primvars:displayOpacity = "
+                            f"[{fmt(mat[3])}]")
+                        lines.append(
+                            f"{indent}            uniform token "
+                            "primvars:displayOpacity:interpolation "
+                            '= "constant"')
+                    lines.append(
+                        f"{indent}            rel material:binding = "
+                        f"</World/Materials/"
+                        f"mat_{material_index[mat]}>")
                 lines.append(f"{indent}            double size = 1")
                 lines.append(f"{indent}        }}")
                 lines.append(f"{indent}    }}")
@@ -277,12 +319,55 @@ def build_usda(frames, dt=None, source_name=None):
             emit_scope(child, prims[seg], depth + 1, child_full)
         lines.append(f"{indent}}}")
 
+    # distinct explicit materials, first-appearance order
+    materials = []
+    material_index = {}
+    for inst in frames[0]["instances"]:
+        mat = inst[2] if len(inst) > 2 else None
+        if mat is not None and mat not in material_index:
+            material_index[mat] = len(materials)
+            materials.append(mat)
+    if materials:
+        lines.append('    def Scope "Materials"')
+        lines.append("    {")
+        for mi, (r, g, b, opacity, roughness) in enumerate(materials):
+            lines.append(f'        def Material "mat_{mi}"')
+            lines.append("        {")
+            lines.append("            token outputs:surface.connect "
+                         f"= </World/Materials/mat_{mi}/surface"
+                         ".outputs:surface>")
+            lines.append('            def Shader "surface"')
+            lines.append("            {")
+            lines.append('                uniform token info:id = '
+                         '"UsdPreviewSurface"')
+            lines.append(f"                color3f "
+                         f"inputs:diffuseColor = "
+                         f"({fmt(r)}, {fmt(g)}, {fmt(b)})")
+            lines.append(f"                float inputs:opacity = "
+                         f"{fmt(opacity)}")
+            lines.append(f"                float inputs:roughness = "
+                         f"{fmt(roughness)}")
+            lines.append("                token outputs:surface")
+            lines.append("            }")
+            lines.append("        }")
+        lines.append("    }")
     top_prims = group_prim_names(list(tree["children"]))
+    if materials and "Materials" in top_prims.values():
+        # a shape scope named "Materials" would collide with the
+        # materials scope above; suffix it like other collisions
+        for seg, prim in top_prims.items():
+            if prim == "Materials":
+                n = 2
+                while f"Materials_{n}" in top_prims.values():
+                    n += 1
+                top_prims[seg] = f"Materials_{n}"
     for seg, child in tree["children"].items():
         emit_scope(child, top_prims[seg], 1, seg)
     # top-level prim names taken by instance scopes (geometry Mesh
     # prims below share the /World namespace)
     used_prims = set(top_prims.values())
+    if materials:
+        used_prims.add("Materials")
     # Geometry values as Mesh prims (v0.12). Prim names share the
     # /World namespace with the shape Scopes above, so collisions
     # (a geometry named like a shape) get numeric suffixes too.
@@ -373,6 +458,11 @@ def run_scene(scene, frames, dt, t0):
             geo[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and geo is not None:
             geo[2].append(tuple(int(x) for x in parts[1:4]))
+        elif parts[0] == "material" and current is not None \
+                and current["instances"]:
+            name, m, _ = current["instances"][-1]
+            current["instances"][-1] = (
+                name, m, tuple(float(x) for x in parts[1:6]))
         elif parts[0] == "instance" and current is not None:
             rest = parts[1:]
             name = None
@@ -381,7 +471,7 @@ def run_scene(scene, frames, dt, t0):
             except ValueError:
                 name, rest = rest[0], rest[1:]
             current["instances"].append(
-                (name, [float(x) for x in rest]))
+                (name, [float(x) for x in rest[:16]], None))
     if len(per_frame) != frames:
         print(f"expected {frames} frames, got {len(per_frame)}",
               file=sys.stderr)
@@ -456,7 +546,8 @@ def main(argv):
         print(f"error: cannot write {out}: {e}", file=sys.stderr)
         return 1
     shapes = sorted({n.rsplit("/", 1)[-1]
-                     for n, _ in per_frame[0]["instances"] if n})
+                     for inst in per_frame[0]["instances"]
+                     for n in [inst[0]] if n})
     geos = per_frame[0]["geometries"]
     print(f"wrote {out} ({len(per_frame[0]['instances'])} instances, "
           f"{len(geos)} geometries"

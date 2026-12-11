@@ -4,6 +4,11 @@
  * line-oriented and machine-readable so tests (and an LLM) can verify
  * numeric results:
  *   instance [name] <16 floats, column-major>
+ *   material <r g b> <opacity> <roughness>   (v0.37; only after an
+ *     instance line whose element carries an explicit material --
+ *     see below. A separate line, not a suffix on the instance
+ *     line, so parsers that only know instance lines keep working
+ *     unchanged and simply see the old shape-name coloring.)
  *   output f32 <v> | output i32 <v> | output bool <0|1>
  *   output vec3 <x y z>
  *   output mat4 <16 floats>
@@ -84,6 +89,21 @@
  * keys decompose to translation/rotation/scale with quaternion
  * slerp internal to the runtime. Out-of-range times clamp to the
  * end values; invalid key data is a runtime error.
+ *
+ * Material attributes (v0.37): an instances element may carry an
+ * explicit material -- linear RGB color, opacity, roughness, all
+ * clamped to [0, 1] when set -- assigned at creation
+ * (instances_one_material) or to a whole set (instances_material /
+ * instances_color). Elements without one keep the old behavior:
+ * views color them by shape name (palette / hashed hue) and no
+ * material line is emitted, so existing output is byte-identical.
+ * The material rides along through merge / transform / collect /
+ * filter / without / rename / prefix like the shape name and path
+ * do. instances_color sets only the color, preserving opacity and
+ * roughness (defaults opacity 1, roughness 0.6 when previously
+ * unset); instances_material sets all three. Shape name remains
+ * the kind/identity; material is appearance only and plays no part
+ * in selection queries.
  *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
@@ -248,6 +268,11 @@ typedef struct {
     const char *shape; /* kind, e.g. "leg" (never contains '/') */
     const char *path;  /* provenance, e.g. "room/chair1"; NULL = none */
     float m[16];
+    /* explicit material (v0.37); meaningful only if has_material */
+    float color[3];    /* linear RGB, clamped [0, 1] */
+    float opacity;     /* clamped [0, 1]; 1 = opaque */
+    float roughness;   /* clamped [0, 1]; 0 = glossy, 1 = matte */
+    int has_material;
 } RtInst;
 
 typedef struct {
@@ -267,12 +292,72 @@ static RtInstances *instances_alloc(int count) {
 
 RtInstances *rt_instances_empty(void) { return instances_alloc(0); }
 
+static float clamp01(float v) {
+    if (!(v > 0.0f)) return 0.0f; /* also catches NaN */
+    if (v > 1.0f) return 1.0f;
+    return v;
+}
+
+static void inst_set_material(RtInst *it, float r, float g, float b,
+                              float opacity, float roughness) {
+    it->color[0] = clamp01(r);
+    it->color[1] = clamp01(g);
+    it->color[2] = clamp01(b);
+    it->opacity = clamp01(opacity);
+    it->roughness = clamp01(roughness);
+    it->has_material = 1;
+}
+
 RtInstances *rt_instances_one(const char *shape, const float *m) {
     RtInstances *r = instances_alloc(1);
     r->items[0].shape = shape;
     r->items[0].path = NULL;
+    r->items[0].has_material = 0;
     memcpy(r->items[0].m, m, sizeof(float) * 16);
     return r;
+}
+
+RtInstances *rt_instances_one_material(const char *shape,
+                                       const float *m,
+                                       float r, float g, float b,
+                                       float opacity,
+                                       float roughness) {
+    RtInstances *out = rt_instances_one(shape, m);
+    inst_set_material(&out->items[0], r, g, b, opacity, roughness);
+    return out;
+}
+
+/* Assign a material to every element of a set (v0.37): the bulk
+ * form, for tinting a whole compound result (a desk top, a plant's
+ * leaves) without rebuilding it part by part. Any previous
+ * material is replaced. */
+RtInstances *rt_instances_material(RtInstances *a,
+                                   float r, float g, float b,
+                                   float opacity, float roughness) {
+    RtInstances *out = instances_alloc(a->count);
+    for (int i = 0; i < a->count; i++) {
+        out->items[i] = a->items[i];
+        inst_set_material(&out->items[i], r, g, b, opacity,
+                          roughness);
+    }
+    return out;
+}
+
+/* Color-only form: opacity and roughness are preserved where a
+ * material already exists, defaulted (1 / 0.6) where it does not. */
+RtInstances *rt_instances_color(RtInstances *a,
+                                float r, float g, float b) {
+    RtInstances *out = instances_alloc(a->count);
+    for (int i = 0; i < a->count; i++) {
+        out->items[i] = a->items[i];
+        float opacity = a->items[i].has_material
+                            ? a->items[i].opacity : 1.0f;
+        float roughness = a->items[i].has_material
+                              ? a->items[i].roughness : 0.6f;
+        inst_set_material(&out->items[i], r, g, b, opacity,
+                          roughness);
+    }
+    return out;
 }
 
 RtInstances *rt_instances_merge(RtInstances *a, RtInstances *b) {
@@ -325,8 +410,7 @@ static void mat4_mul(const float *a, const float *b, float *out) {
 RtInstances *rt_instances_transform(const float *m, RtInstances *a) {
     RtInstances *r = instances_alloc(a->count);
     for (int i = 0; i < a->count; i++) {
-        r->items[i].shape = a->items[i].shape;
-        r->items[i].path = a->items[i].path;
+        r->items[i] = a->items[i]; /* shape, path, material ride along */
         mat4_mul(m, a->items[i].m, r->items[i].m);
     }
     return r;
@@ -346,6 +430,12 @@ void rt_instances_emit(RtInstances *a) {
             emit_instance(full, it->m);
             /* full is intentionally not freed: record_emitted keeps
              * a pointer into it (the kind), arena style. */
+        }
+        if (it->has_material) {
+            printf("material %.9g %.9g %.9g %.9g %.9g\n",
+                   (double)it->color[0], (double)it->color[1],
+                   (double)it->color[2], (double)it->opacity,
+                   (double)it->roughness);
         }
     }
 }

@@ -166,6 +166,11 @@ class Codegen:
             "declare void @rt_assert_cmp(i32, i32, ptr, ptr, float, float)",
             "declare ptr @rt_instances_empty()",
             "declare ptr @rt_instances_one(ptr, ptr)",
+            "declare ptr @rt_instances_one_material(ptr, ptr, float, "
+            "float, float, float, float)",
+            "declare ptr @rt_instances_material(ptr, float, float, "
+            "float, float, float)",
+            "declare ptr @rt_instances_color(ptr, float, float, float)",
             "declare ptr @rt_instances_merge(ptr, ptr)",
             "declare ptr @rt_instances_collect_append(ptr, ptr)",
             "declare ptr @rt_instances_transform(ptr, ptr)",
@@ -1053,14 +1058,25 @@ class Codegen:
             t = fb.fresh("len")
             fb.emit(f"{t} = call float @rt_array_len(ptr {arr})")
             return t
-        if expr.name == "instances_one":
+        if expr.name in ("instances_one", "instances_one_material"):
             shape = expr.args[0].value
             m = self.gen_expr(fb, expr.args[1], env)
             ptr = self.store_mat4(fb, m)
             gname = self.string_global(shape)
             t = fb.fresh("inst")
-            fb.emit(f"{t} = call ptr @rt_instances_one(ptr {gname}, "
-                    f"ptr {ptr})")
+            if expr.name == "instances_one":
+                fb.emit(f"{t} = call ptr @rt_instances_one(ptr {gname}, "
+                        f"ptr {ptr})")
+            else:
+                color = self.gen_expr(fb, expr.args[2], env)
+                comps = [self.extract_n(fb, color, i, 3)
+                         for i in range(3)]
+                opacity = self.gen_expr(fb, expr.args[3], env)
+                roughness = self.gen_expr(fb, expr.args[4], env)
+                fb.emit(f"{t} = call ptr @rt_instances_one_material"
+                        f"(ptr {gname}, ptr {ptr}, "
+                        + ", ".join(f"float {c}" for c in comps)
+                        + f", float {opacity}, float {roughness})")
             return t
         if expr.name == "instances_rename":
             parts = self.gen_expr(fb, expr.args[0], env)
@@ -1452,6 +1468,17 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_geometry_skin_weights"
                     f"(ptr {args[0]}, ptr {args[1]}, "
                     f"float {args[2]})")
+            return t
+        if name in ("instances_material", "instances_color"):
+            # (parts, color[, opacity, roughness]) -> instances (v0.37)
+            comps = [self.extract_n(fb, args[1], i, 3)
+                     for i in range(3)]
+            t = fb.fresh("material")
+            call = (f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
+                    + ", ".join(f"float {c}" for c in comps))
+            if name == "instances_material":
+                call += f", float {args[2]}, float {args[3]}"
+            fb.emit(call + ")")
             return t
         if name in ("instances_empty", "splats_empty", "geometry_empty",
                     "field_empty"):

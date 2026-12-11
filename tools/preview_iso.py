@@ -5,7 +5,10 @@ Usage: preview_iso.py <scene-file> [-o out.png|out.svg] [--width N]
 
 Each instance is drawn as a unit box transformed by its matrix, so part
 sets built from scaled boxes (chair, desk, ...) read as solid shapes.
-Faces are shaded by orientation and colored by shape name. PNG output
+Faces are shaded by orientation and colored by shape name, unless the
+element carries an explicit material (v0.37: a "material" line after
+the instance line), in which case its linear-RGB color is used and
+opacity < 1 blends over what is behind it. PNG output
 rasterizes with a per-pixel z-buffer (depth interpolated across each
 face), so a large panel cannot paint over small parts in front of it
 just because its face center is nearer; SVG output keeps the simpler
@@ -94,6 +97,26 @@ def shape_color(name):
     return (int(r * 255), int(g * 255), int(b * 255))
 
 
+def linear_to_srgb255(color):
+    """Linear RGB (0..1, the material color convention) to sRGB
+    bytes, matching how the palette colors are authored."""
+    out = []
+    for c in color:
+        c = min(max(c, 0.0), 1.0)
+        s = c * 12.92 if c <= 0.0031308 else \
+            1.055 * c ** (1.0 / 2.4) - 0.055
+        out.append(int(round(s * 255)))
+    return tuple(out)
+
+
+def inst_parts(inst):
+    """Instance tuples are (name, m) or (name, m, material) where
+    material is (r, g, b, opacity, roughness) or None (v0.37)."""
+    if len(inst) == 3:
+        return inst
+    return inst[0], inst[1], None
+
+
 def transform(m, p):
     x, y, z = p
     return (
@@ -112,10 +135,17 @@ def project(p):
 def collect_faces(instances):
     view = normalize(VIEW)
     light = normalize(LIGHT)
-    faces = []  # (center depth, [screen pts], rgb, [vertex depths])
-    for name, m in instances:
+    faces = []  # (center depth, [screen pts], rgb, [vertex depths],
+    #             alpha)
+    for inst in instances:
+        name, m, material = inst_parts(inst)
         corners = [transform(m, c) for c in CORNERS]
-        base = shape_color(name)
+        if material is not None:
+            base = linear_to_srgb255(material[:3])
+            alpha = material[3]
+        else:
+            base = shape_color(name)
+            alpha = 1.0
         for face in FACES:
             pts = [corners[i] for i in face]
             e1 = tuple(pts[1][k] - pts[0][k] for k in range(3))
@@ -132,13 +162,15 @@ def collect_faces(instances):
             center = tuple(sum(p[k] for p in pts) / 4 for k in range(3))
             depth = sum(center[k] * view[k] for k in range(3))
             vdepths = [sum(p[k] * view[k] for k in range(3)) for p in pts]
-            faces.append((depth, [project(p) for p in pts], rgb, vdepths))
+            faces.append((depth, [project(p) for p in pts], rgb,
+                          vdepths, alpha))
     faces.sort(key=lambda f: f[0])  # far first
     return faces
 
 
 def ground_grid(instances):
-    corners = [transform(m, c) for _, m in instances for c in CORNERS]
+    corners = [transform(inst_parts(inst)[1], c)
+               for inst in instances for c in CORNERS]
     xs = [c[0] for c in corners]
     zs = [c[2] for c in corners]
     lo_x, hi_x = math.floor(min(xs)), math.ceil(max(xs))
@@ -152,7 +184,7 @@ def ground_grid(instances):
 
 
 def layout(faces, grid, width):
-    pts = [p for _, poly, _, _ in faces for p in poly]
+    pts = [p for f in faces for p in f[1]]
     pts += [p for line in grid for p in line]
     minx = min(p[0] for p in pts)
     maxx = max(p[0] for p in pts)
@@ -177,10 +209,15 @@ def write_svg(path, faces, grid, width):
         (x1, y1), (x2, y2) = px(line[0]), px(line[1])
         out.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" '
                    f'y2="{y2:.1f}" stroke="#2c2f36" stroke-width="1"/>')
-    for _, poly, rgb, _ in faces:
+    for f in faces:
+        poly, rgb = f[1], f[2]
+        alpha = f[4] if len(f) > 4 else 1.0
         pts = " ".join(f"{px(p)[0]:.1f},{px(p)[1]:.1f}" for p in poly)
+        opacity = (f' fill-opacity="{alpha:.3f}"'
+                   if alpha < 1.0 else "")
         out.append(f'<polygon points="{pts}" '
-                   f'fill="rgb{rgb}" stroke="#101114" stroke-width="0.7"/>')
+                   f'fill="rgb{rgb}"{opacity} stroke="#101114" '
+                   f'stroke-width="0.7"/>')
     out.append("</svg>")
     with open(path, "w") as f:
         f.write("\n".join(out))
@@ -206,7 +243,7 @@ def render_raster(faces, grid, px, width, height, ss=1):
     color = np.asarray(img).astype(np.uint8).copy()
     zbuf = np.full((h, w), -np.inf, dtype=np.float64)
 
-    def raster_tri(pts, depths, rgb):
+    def raster_tri(pts, depths, rgb, alpha=1.0):
         (x0, y0), (x1, y1), (x2, y2) = pts
         den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
         if abs(den) < 1e-12:
@@ -227,19 +264,42 @@ def render_raster(faces, grid, px, width, height, ss=1):
             return
         depth = a * depths[0] + b * depths[1] + c * depths[2]
         region = zbuf[lo_y:hi_y + 1, lo_x:hi_x + 1]
-        win = inside & (depth > region)
-        if not win.any():
-            return
-        region[win] = depth[win]
-        color[lo_y:hi_y + 1, lo_x:hi_x + 1][win] = rgb
+        if alpha >= 1.0:
+            win = inside & (depth > region)
+            if not win.any():
+                return
+            region[win] = depth[win]
+            color[lo_y:hi_y + 1, lo_x:hi_x + 1][win] = rgb
+        else:
+            # transparent: blend over whatever is behind, in
+            # far-to-near face order (faces arrive depth-sorted),
+            # without writing depth; hidden behind opaque geometry
+            # where the z-buffer is nearer
+            win = inside & (depth > region)
+            if not win.any():
+                return
+            sub = color[lo_y:hi_y + 1, lo_x:hi_x + 1].astype(
+                np.float64)
+            blended = alpha * np.asarray(rgb, dtype=np.float64) \
+                + (1.0 - alpha) * sub
+            sub[win] = blended[win]
+            color[lo_y:hi_y + 1, lo_x:hi_x + 1] = \
+                np.clip(sub + 0.5, 0, 255).astype(np.uint8)
 
     screen = []
-    for _, poly, rgb, vdepths in faces:
+    # opaque first (z-buffer decides), then transparent far-to-near
+    ordered = sorted(
+        faces,
+        key=lambda f: (0, 0.0) if (len(f) <= 4 or f[4] >= 1.0)
+        else (1, f[0]))
+    for f in ordered:
+        poly, rgb, vdepths = f[1], f[2], f[3]
+        alpha = f[4] if len(f) > 4 else 1.0
         pts = [tuple(c * ss for c in px(p)) for p in poly]
         screen.append((pts, vdepths))
-        raster_tri(pts[0:3], vdepths[0:3], rgb)
+        raster_tri(pts[0:3], vdepths[0:3], rgb, alpha)
         raster_tri([pts[0], pts[2], pts[3]],
-                   [vdepths[0], vdepths[2], vdepths[3]], rgb)
+                   [vdepths[0], vdepths[2], vdepths[3]], rgb, alpha)
 
     edge_rgb = (16, 17, 20)
     for pts, vdepths in screen:
@@ -280,7 +340,15 @@ def run_scene(scene):
     instances = []
     for line in r.stdout.splitlines():
         parts = line.split()
-        if not parts or parts[0] != "instance":
+        if not parts:
+            continue
+        if parts[0] == "material" and instances:
+            # material line (v0.37) belongs to the previous instance
+            name, m, _ = instances[-1]
+            instances[-1] = (name, m,
+                             tuple(float(x) for x in parts[1:6]))
+            continue
+        if parts[0] != "instance":
             continue
         rest = parts[1:]
         name = None
@@ -288,7 +356,8 @@ def run_scene(scene):
             float(rest[0])
         except ValueError:
             name, rest = rest[0], rest[1:]
-        instances.append((name, [float(x) for x in rest]))
+        instances.append((name, [float(x) for x in rest[:16]], None))
+    return instances
     return instances
 
 
@@ -310,8 +379,9 @@ def main(argv):
     instances = run_scene(scene)
     if "--hide" in argv:
         hide = set(argv[argv.index("--hide") + 1].split(","))
-        instances = [(n, m) for n, m in instances
-                     if n not in hide and shape_kind(n) not in hide]
+        instances = [inst for inst in instances
+                     if inst[0] not in hide
+                     and shape_kind(inst[0]) not in hide]
     if not instances:
         print("no instances in scene output", file=sys.stderr)
         return 1
@@ -321,7 +391,8 @@ def main(argv):
         write_svg(out, faces, grid, width)
     else:
         write_png(out, faces, grid, width)
-    shapes = sorted({shape_kind(n) for n, _ in instances if n})
+    shapes = sorted({shape_kind(inst[0]) for inst in instances
+                     if inst[0]})
     print(f"wrote {out} ({len(instances)} instances, "
           f"shapes: {', '.join(shapes)})")
     return 0

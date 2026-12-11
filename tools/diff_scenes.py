@@ -14,12 +14,15 @@ on "(none)"). The report is line-oriented for LLM consumption:
   diff <before> -> <after> eps <eps>
   instances before <n> after <m>
   renamed <old-name> -> <new-name>
+  material-changed <name>   (same transform, different explicit
+                             material; v0.37)
   moved-group <parent> count <n> delta <dx> <dy> <dz> dist <d>
               [rotation <angle-rad> axis <ax> <ay> <az>]
   moved <name> delta <dx> <dy> <dz> dist <d> maxdiff <x>
   added <name> at <x> <y> <z>
   removed <name> at <x> <y> <z>
   summary unchanged <n> moved <n> renamed <n> added <n> removed <n>
+          [material-changed <n>]   (only when nonzero)
   result identical|different
 
 Matching rules (deterministic; identity is only as good as the
@@ -94,21 +97,28 @@ def run_scene(scene, time_t):
 
 
 def parse_instances(text):
-    """Returns (instances, other_counts). Instance = (name, mat16)."""
+    """Returns (instances, other_counts).
+    Instance = (name, mat16, material|None)."""
     instances = []
     other = {"geometry": 0, "splat": 0}
     for line in text.splitlines():
         parts = line.split()
         if not parts:
             continue
-        if parts[0] == "instance":
+        if parts[0] == "material" and instances:
+            name, mat, _ = instances[-1]
+            instances[-1] = (name, mat,
+                             tuple(float(x) for x in parts[1:6]))
+        elif parts[0] == "instance":
             rest = parts[1:]
             try:
                 float(rest[0])
                 name = "(none)"
             except (ValueError, IndexError):
                 name, rest = rest[0], rest[1:]
-            instances.append((name, tuple(float(x) for x in rest)))
+            instances.append((name,
+                              tuple(float(x) for x in rest[:16]),
+                              None))
         elif parts[0] in other:
             other[parts[0]] += 1
     return instances, other
@@ -217,15 +227,15 @@ def _group_candidates(rem_b, rem_a, tol):
     different transforms tie for best coverage under one prefix,
     that prefix yields no candidate (ambiguous group)."""
     prefixes = []
-    for name, _ in rem_b:
+    for name, _, _ in rem_b:
         for p in _prefixes(name):
             if p not in prefixes:
                 prefixes.append(p)
     inv_cache = {}
     out = []
     for prefix in prefixes:
-        lb = [i for i, (n, _) in enumerate(rem_b) if _under(n, prefix)]
-        la = [i for i, (n, _) in enumerate(rem_a) if _under(n, prefix)]
+        lb = [i for i, e in enumerate(rem_b) for n in [e[0]] if _under(n, prefix)]
+        la = [i for i, e in enumerate(rem_a) for n in [e[0]] if _under(n, prefix)]
         if len(lb) < 2 or not la:
             continue
         by_name_a = {}
@@ -234,7 +244,7 @@ def _group_candidates(rem_b, rem_a, tol):
         seen = set()
         cands = []
         for bi in lb:
-            name_b, mat_b = rem_b[bi]
+            name_b, mat_b = rem_b[bi][0], rem_b[bi][1]
             if name_b not in by_name_a:
                 continue
             if bi not in inv_cache:
@@ -256,7 +266,7 @@ def _group_candidates(rem_b, rem_a, tol):
                 pool = {n: list(v) for n, v in by_name_a.items()}
                 pairs = []
                 for bj in lb:
-                    name_j, mat_j = rem_b[bj]
+                    name_j, mat_j = rem_b[bj][0], rem_b[bj][1]
                     moved = mat_mult(g, mat_j)
                     hit = None
                     for k, aj in enumerate(pool.get(name_j, [])):
@@ -282,39 +292,62 @@ def _group_candidates(rem_b, rem_a, tol):
 def diff_instances(before, after, eps):
     """Classify elements. Returns dict of lists:
     unchanged [(name, mat)], renamed [(old, new, mat)],
+    material_changed [(name, mat, before_material, after_material)]
+    (same name and transform, different explicit material),
     groups [{parent, pairs [(name, before_mat, after_mat)],
              transform, delta, angle, axis}],
     moved [(name, before_mat, after_mat, ambiguous)],
     added [(name, mat)], removed [(name, mat)].
     Grouped elements are not in moved; summary counts include
     them in the moved total (see report())."""
+    def norm(items):
+        return [(e[0], e[1], e[2] if len(e) > 2 else None)
+                for e in items]
+
     def group(items):
         g = {}
-        for name, mat in items:
-            g.setdefault(name, []).append(mat)
+        for name, mat, material in items:
+            g.setdefault(name, []).append((mat, material))
         return g
 
-    gb, ga = group(before), group(after)
+    def material_equal(a, b):
+        if a is None or b is None:
+            return a is None and b is None
+        return maxdiff(a, b) <= eps
+
+    gb, ga = group(norm(before)), group(norm(after))
     names = list(gb) + [n for n in ga if n not in gb]
     unchanged = []
-    rem_b, rem_a = [], []  # (name, mat) not exact-matched
+    material_changed = []
+    rem_b, rem_a = [], []  # (name, mat, material) not exact-matched
     for name in names:
         lb = list(gb.get(name, []))
         la = list(ga.get(name, []))
-        # 1. exact (within eps) matching first
+        # 1. exact (within eps) matching first; a transform match
+        # with a different material is material-changed, not
+        # unchanged (a pure recolor must not diff as identical)
         rest_b = []
-        for mb in lb:
+        for mb, matb in lb:
             hit = None
-            for i, ma in enumerate(la):
+            for i, (ma, mata) in enumerate(la):
+                if maxdiff(mb, ma) <= eps and \
+                        material_equal(matb, mata):
+                    hit = i
+                    break
+            if hit is not None:
+                unchanged.append((name, la.pop(hit)[0]))
+                continue
+            for i, (ma, mata) in enumerate(la):
                 if maxdiff(mb, ma) <= eps:
                     hit = i
                     break
             if hit is None:
-                rest_b.append(mb)
+                rest_b.append((mb, matb))
             else:
-                unchanged.append((name, la.pop(hit)))
-        rem_b += [(name, m) for m in rest_b]
-        rem_a += [(name, m) for m in la]
+                ma, mata = la.pop(hit)
+                material_changed.append((name, ma, matb, mata))
+        rem_b += [(name, m, material) for m, material in rest_b]
+        rem_a += [(name, m, material) for m, material in la]
 
     # 2. rigid-group matching: repeatedly take the candidate
     # covering the most elements (ties: deeper path first, then
@@ -350,23 +383,26 @@ def diff_instances(before, after, eps):
         la = list(ga.get(name, []))
         while rest_b and la:
             best = None  # (cost, bi, ai)
-            for bi, mb in enumerate(rest_b):
-                for ai, ma in enumerate(la):
+            for bi, (mb, _) in enumerate(rest_b):
+                for ai, (ma, _) in enumerate(la):
                     cost = maxdiff(mb, ma)
                     if best is None or cost < best[0]:
                         best = (cost, bi, ai)
             cost, bi, ai = best
             # ambiguity: another candidate equally near either side
             ambiguous = False
-            for aj, ma in enumerate(la):
-                if aj != ai and abs(maxdiff(rest_b[bi], ma) - cost) <= eps:
+            for aj, (ma, _) in enumerate(la):
+                if aj != ai and abs(maxdiff(rest_b[bi][0], ma)
+                                    - cost) <= eps:
                     ambiguous = True
-            for bj, mb in enumerate(rest_b):
-                if bj != bi and abs(maxdiff(mb, la[ai]) - cost) <= eps:
+            for bj, (mb, _) in enumerate(rest_b):
+                if bj != bi and abs(maxdiff(mb, la[ai][0])
+                                    - cost) <= eps:
                     ambiguous = True
-            moved.append((name, rest_b.pop(bi), la.pop(ai), ambiguous))
-        removed += [(name, m) for m in rest_b]
-        added += [(name, m) for m in la]
+            moved.append((name, rest_b.pop(bi)[0], la.pop(ai)[0],
+                          ambiguous))
+        removed += [(name, m) for m, _ in rest_b]
+        added += [(name, m) for m, _ in la]
 
     # 4. rename detection: same parent path, equal transform
     def parent(name):
@@ -387,6 +423,7 @@ def diff_instances(before, after, eps):
         else:
             renamed.append((removed_pool.pop(hit)[0], name_a, mat_a))
     return {"unchanged": unchanged, "renamed": renamed,
+            "material_changed": material_changed,
             "groups": groups, "moved": moved,
             "added": rest_added, "removed": removed_pool}
 
@@ -412,6 +449,8 @@ def report(before_name, after_name, before, after, other_b, other_a,
                          f"{fmt(mat[13])} {fmt(mat[14])}")
     for old, new, _ in sorted(d["renamed"]):
         lines.append(f"renamed {old} -> {new}")
+    for name, _mat, _mb, _ma in sorted(d["material_changed"]):
+        lines.append(f"material-changed {name}")
     n_grouped = 0
     for grp in sorted(d["groups"], key=lambda g: g["parent"]):
         n_grouped += len(grp["pairs"])
@@ -469,12 +508,15 @@ def report(before_name, after_name, before, after, other_b, other_a,
                 for name, mat in d[kind])
             lines += [entry[4] for entry in entries]
     n_moved = len(d["moved"]) + n_grouped
+    n_mat = len(d["material_changed"])
     n_diff = n_moved + len(d["renamed"]) + len(d["added"]) \
-        + len(d["removed"])
-    lines.append(
-        f"summary unchanged {len(d['unchanged'])} "
-        f"moved {n_moved} renamed {len(d['renamed'])} "
-        f"added {len(d['added'])} removed {len(d['removed'])}")
+        + len(d["removed"]) + n_mat
+    summary = (f"summary unchanged {len(d['unchanged'])} "
+               f"moved {n_moved} renamed {len(d['renamed'])} "
+               f"added {len(d['added'])} removed {len(d['removed'])}")
+    if n_mat:
+        summary += f" material-changed {n_mat}"
+    lines.append(summary)
     lines.append("result " + ("identical" if n_diff == 0 else "different"))
     return lines, n_diff
 

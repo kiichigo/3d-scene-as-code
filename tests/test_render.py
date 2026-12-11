@@ -4,7 +4,10 @@
 Synthetic scene: one floating box over a ground plane. Checks the
 center pixel is the box color, shadows darken the ground, --no-ground
 removes the ground, --no-shadow removes the shadow, and rendering is
-deterministic (identical bytes across runs).
+deterministic (identical bytes across runs). Material checks
+(v0.37): an explicit material color overrides shape-name coloring,
+a transparent pane blends over the box behind it, and transparent
+geometry casts no shadow.
 
 Run: python3 tests/test_render.py
 """
@@ -77,6 +80,60 @@ def main():
         assert ha.hexdigest() == hb.hexdigest()
         checks += 1
 
+        # material color overrides shape-name coloring: a "seat"
+        # box (brown by name) colored pure green renders green
+        mat_scene = os.path.join(td, "mat.scene")
+        with open(mat_scene, "w") as f:
+            f.write("""
+scene {
+  instance instances_one_material("seat",
+    mat4_translation(vec3(0.0, 1.0, 0.0)),
+    vec3(0.0, 0.6, 0.0), 1.0, 0.6);
+}
+""")
+        img_m = render(mat_scene, os.path.join(td, "m.png"))
+        c = img_m[75, 100]
+        assert c[1] > c[0] + 40 and c[1] > c[2] + 40, f"green {c}"
+        checks += 1
+
+        # transparency: a blue glass pane in front of a red box
+        # blends (center is neither pure red nor pure blue), and
+        # the glass alone casts no shadow
+        glass_scene = os.path.join(td, "glass.scene")
+        with open(glass_scene, "w") as f:
+            f.write("""
+scene {
+  instance instances_one_material("back",
+      mat4_translation(vec3(0.0, 1.0, -0.6))
+        * mat4_scale(vec3(1.4, 1.4, 0.2)),
+      vec3(0.7, 0.05, 0.05), 1.0, 0.9)
+    + instances_one_material("glass",
+      mat4_translation(vec3(0.0, 1.0, 0.6))
+        * mat4_scale(vec3(1.4, 1.4, 0.05)),
+      vec3(0.1, 0.2, 0.9), 0.4, 0.05);
+}
+""")
+        img_g = render(glass_scene, os.path.join(td, "g.png"))
+        c = img_g[75, 100]
+        assert c[0] > 60 and c[2] > 60, f"blend {c}"
+        checks += 1
+        only_glass = os.path.join(td, "only_glass.scene")
+        with open(only_glass, "w") as f:
+            f.write("""
+scene {
+  instance instances_one_material("glass",
+    mat4_translation(vec3(0.0, 1.0, 0.0))
+      * mat4_scale(vec3(1.4, 1.4, 0.05)),
+    vec3(0.1, 0.2, 0.9), 0.4, 0.05);
+}
+""")
+        img_og = render(only_glass, os.path.join(td, "og.png"))
+        img_og_ns = render(only_glass, os.path.join(td, "ogns.png"),
+                           ["--no-shadow"])
+        diff = np.abs(img_og.astype(int) - img_og_ns.astype(int))
+        assert diff.max() <= 2, f"glass shadow diff {diff.max()}"
+        checks += 1
+
         # missing file: clean error, no traceback
         r = subprocess.run(
             [sys.executable, os.path.join(ROOT, "tools", "render.py"),
@@ -85,7 +142,8 @@ def main():
         assert r.returncode != 0 and "Traceback" not in r.stderr
         checks += 1
 
-    print(f"  render: center {c}, shadow {shadow_px}px, deterministic")
+    print(f"  render: shadow {shadow_px}px, deterministic, "
+          "material color/transparent blend/no glass shadow")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

@@ -18,6 +18,14 @@ Instances (unit boxes under affine transforms, shear included) are
 triangulated with flat normals, which is exact for planar faces;
 geometry meshes get vertex-averaged smooth normals. Splats are not
 rendered here (see preview_splats.py).
+
+Materials (v0.37): an element with an explicit material (a "material"
+line after its instance line) is shaded with its linear-RGB color;
+roughness drives the Blinn-Phong specular (power/strength), and
+opacity < 1 is composited back-to-front over the opaque image
+(depth-peeled, up to 8 layers) and casts no shadow. Elements
+without a material keep shape-name coloring at the default
+roughness, so existing scenes render byte-identically.
 """
 import argparse
 import math
@@ -42,6 +50,11 @@ BG_BOTTOM = np.array([0.42, 0.45, 0.49])
 GROUND_COLOR = np.array([0.52, 0.52, 0.50])
 SPEC_STRENGTH = 0.22
 SPEC_POWER = 42.0
+# roughness -> specular mapping, anchored so the default roughness
+# (0.6, also the language default) reproduces SPEC_POWER/STRENGTH:
+# power = 2 + (1-r)^2 * 250  (r=0.6 -> 42), strength scaled by
+# (1-r) / 0.4  (r=0.6 -> 1, r=0 -> 2.5, r=1 -> 0)
+DEFAULT_ROUGHNESS = 0.6
 
 
 def srgb_to_linear(rgb255):
@@ -66,7 +79,8 @@ def run_scene(scene, time_t):
 def parse_output(text):
     """Return (instances, geometries).
 
-    instances: list of (name, 16 floats column-major)
+    instances: list of (name, 16 floats column-major,
+    material (r, g, b, opacity, roughness) or None)
     geometries: list of (name, verts (n,3), faces (m,3) int)
     """
     instances, geometries = [], []
@@ -77,14 +91,19 @@ def parse_output(text):
         i += 1
         if not parts:
             continue
-        if parts[0] == "instance":
+        if parts[0] == "material" and instances:
+            name, m, _ = instances[-1]
+            instances[-1] = (name, m,
+                             tuple(float(x) for x in parts[1:6]))
+        elif parts[0] == "instance":
             rest = parts[1:]
             name = None
             try:
                 float(rest[0])
             except ValueError:
                 name, rest = rest[0], rest[1:]
-            instances.append((name, [float(x) for x in rest[:16]]))
+            instances.append((name, [float(x) for x in rest[:16]],
+                              None))
         elif parts[0] == "geometry":
             name = None if parts[1] == "(none)" else parts[1]
             nv, nf = int(parts[2]), int(parts[3])
@@ -101,10 +120,12 @@ def parse_output(text):
 
 
 def build_triangles(instances, geometries):
-    """Flatten everything to triangles with per-vertex normals/colors."""
-    tris, normals, colors = [], [], []
+    """Flatten everything to triangles with per-vertex normals,
+    per-triangle linear colors, opacities and roughnesses."""
+    tris, normals, colors, opacities, roughnesses = [], [], [], [], []
 
-    def add_mesh(verts, faces, color, smooth):
+    def add_mesh(verts, faces, color, smooth,
+                 opacity=1.0, roughness=DEFAULT_ROUGHNESS):
         v0 = verts[faces[:, 0]]; v1 = verts[faces[:, 1]]; v2 = verts[faces[:, 2]]
         fn = np.cross(v1 - v0, v2 - v0)
         ln = np.linalg.norm(fn, axis=1, keepdims=True)
@@ -121,6 +142,8 @@ def build_triangles(instances, geometries):
         tris.append(np.stack([v0, v1, v2], axis=1))
         normals.append(n)
         colors.append(np.repeat(color[None, :], len(faces), axis=0))
+        opacities.append(np.full(len(faces), opacity))
+        roughnesses.append(np.full(len(faces), roughness))
 
     corners = np.array(CORNERS, dtype=np.float64)
     box_faces = []
@@ -128,22 +151,33 @@ def build_triangles(instances, geometries):
         box_faces.append([f[0], f[1], f[2]])
         box_faces.append([f[0], f[2], f[3]])
     box_faces = np.array(box_faces)
-    for name, m in instances:
+    for inst in instances:
+        name, m = inst[0], inst[1]
+        material = inst[2] if len(inst) > 2 else None
         mat = np.array(m, dtype=np.float64).reshape(4, 4, order="F")
         verts = corners @ mat[:3, :3].T + mat[:3, 3]
         if np.linalg.det(mat[:3, :3]) < 0:
             faces = box_faces[:, ::-1]  # mirror: keep outward winding
         else:
             faces = box_faces
-        add_mesh(verts, faces, srgb_to_linear(shape_color(name)), smooth=False)
+        if material is not None:
+            # material color is already linear RGB
+            add_mesh(verts, faces, np.asarray(material[:3]),
+                     smooth=False, opacity=material[3],
+                     roughness=material[4])
+        else:
+            add_mesh(verts, faces,
+                     srgb_to_linear(shape_color(name)), smooth=False)
     for name, verts, faces in geometries:
         if len(faces):
             add_mesh(verts, faces, srgb_to_linear(shape_color(name)),
                      smooth=True)
     if not tris:
-        return (np.empty((0, 3, 3)), np.empty((0, 3, 3)), np.empty((0, 3)))
+        return (np.empty((0, 3, 3)), np.empty((0, 3, 3)),
+                np.empty((0, 3)), np.empty(0), np.empty(0))
     return (np.concatenate(tris), np.concatenate(normals),
-            np.concatenate(colors))
+            np.concatenate(colors), np.concatenate(opacities),
+            np.concatenate(roughnesses))
 
 
 class BVH:
@@ -162,7 +196,10 @@ class BVH:
         self.start = []       # leaf: range into self.order
         self.count = []
         self.order = np.arange(len(tris))
-        self._build(0, len(tris), centroids)
+        if len(tris):
+            self._build(0, len(tris), centroids)
+        # empty BVH (e.g. a scene of only transparent parts, v0.37):
+        # intersect/occluded short-circuit on len(self.tris) == 0
         self.bounds_lo = np.array(self.bounds_lo)
         self.bounds_hi = np.array(self.bounds_hi)
         self.left = np.array(self.left)
@@ -205,8 +242,9 @@ class BVH:
             tmax = np.minimum(tmax, np.maximum(a, b))
         return tmin <= tmax
 
-    def intersect(self, origins, dirs):
-        """Nearest hit: returns (t, tri_index, u, v); t=inf on miss."""
+    def intersect(self, origins, dirs, t_min=None):
+        """Nearest hit with t > t_min (per-ray array, default 0):
+        returns (t, tri_index, u, v); t=inf on miss."""
         n = len(origins)
         best_t = np.full(n, np.inf)
         best_i = np.full(n, -1, dtype=np.int64)
@@ -253,8 +291,9 @@ class BVH:
                 v = (d[:, 0] * qvec[:, 0] + d[:, 1] * qvec[:, 1]
                      + d[:, 2] * qvec[:, 2]) * inv_det
                 t = (qvec @ e2) * inv_det
+                lo = 1e-9 if t_min is None else t_min[rays]
                 m = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) \
-                    & (t > 1e-9) & (t < best_t[rays])
+                    & (t > lo) & (t < best_t[rays])
                 if m.any():
                     sel = rays[m]
                     best_t[sel] = t[m]
@@ -316,7 +355,8 @@ class BVH:
         return blocked
 
 
-def shade(points, normals, colors, view_dirs, bvh, use_shadow, spec=True):
+def shade(points, normals, colors, view_dirs, bvh, use_shadow,
+          spec=True, roughness=None):
     """Lambert + hemisphere ambient + Blinn-Phong, optional shadows."""
     ndl = normals @ LIGHT_DIR
     ambient = (0.5 + 0.5 * normals[:, 1])[:, None] * SKY_COLOR \
@@ -336,7 +376,13 @@ def shade(points, normals, colors, view_dirs, bvh, use_shadow, spec=True):
         half = LIGHT_DIR[None, :] - view_dirs
         half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-20)
         ndh = np.maximum(np.sum(normals * half, axis=1), 0.0)
-        s = SPEC_STRENGTH * ndh ** SPEC_POWER * np.maximum(ndl, 0.0)
+        if roughness is None:
+            power = SPEC_POWER
+            strength = SPEC_STRENGTH
+        else:
+            power = 2.0 + (1.0 - roughness) ** 2 * 250.0
+            strength = SPEC_STRENGTH * (1.0 - roughness) / 0.4
+        s = strength * ndh ** power * np.maximum(ndl, 0.0)
         s = s * (~blocked)
         out = out + s[:, None] * LIGHT_COLOR
     return out
@@ -344,7 +390,8 @@ def shade(points, normals, colors, view_dirs, bvh, use_shadow, spec=True):
 
 def render(instances, geometries, width, height, ss, azimuth, elevation,
            distance, fov_deg, use_ground, use_shadow):
-    tris, tri_normals, tri_colors = build_triangles(instances, geometries)
+    (tris, tri_normals, tri_colors, tri_opacity,
+     tri_roughness) = build_triangles(instances, geometries)
     if len(tris) == 0:
         raise ValueError("no instances or geometry in scene output")
     pts = tris.reshape(-1, 3)
@@ -378,7 +425,24 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         distance = max(float(need_x.max()), float(need_y.max()),
                        radius * 0.6)
     eye = center + distance * view_dir
-    bvh = BVH(tris)
+    # opaque and transparent triangles get separate BVHs: shadows
+    # are cast by opaque geometry only, and transparent surfaces
+    # are depth-peeled and composited over the opaque image
+    opaque_idx = np.where(tri_opacity >= 1.0)[0]
+    trans_idx = np.where(tri_opacity < 1.0)[0]
+    bvh = BVH(tris[opaque_idx])
+    trans_bvh = BVH(tris[trans_idx]) if len(trans_idx) else None
+
+    def shade_hits(sel, ti_global, u, v, d, o, t_hit):
+        wgt = np.stack([1 - u[sel] - v[sel], u[sel], v[sel]], axis=1)
+        n = np.einsum("ij,ijk->ik", wgt, tri_normals[ti_global])
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True),
+                        1e-20)
+        flip = np.sum(n * d[sel], axis=1) > 0
+        n[flip] *= -1
+        p = o[sel] + d[sel] * t_hit[sel][:, None]
+        return shade(p, n, tri_colors[ti_global], d[sel], bvh,
+                     use_shadow, roughness=tri_roughness[ti_global])
 
     def trace(fx, fy):
         """Trace rays through fractional pixel coords; return
@@ -409,17 +473,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
             hit_ground = np.isfinite(ground_t) & (ground_t < t_hit)
             if hit_mesh.any():
                 sel = np.where(hit_mesh)[0]
-                ti = tri_i[sel]
-                wgt = np.stack([1 - u[sel] - v[sel], u[sel], v[sel]],
-                               axis=1)
-                n = np.einsum("ij,ijk->ik", wgt, tri_normals[ti])
-                n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True),
-                                1e-20)
-                flip = np.sum(n * d[sel], axis=1) > 0
-                n[flip] *= -1
-                p = o[sel] + d[sel] * t_hit[sel][:, None]
-                img[s + sel] = shade(p, n, tri_colors[ti], d[sel], bvh,
-                                     use_shadow)
+                ti = opaque_idx[tri_i[sel]]
+                img[s + sel] = shade_hits(sel, ti, u, v, d, o, t_hit)
                 hit_id[s + sel] = ti
             if hit_ground.any():
                 sel = np.where(hit_ground)[0]
@@ -432,6 +487,28 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
                 img[s + sel] = shade(p, n, gcol, d[sel], bvh, use_shadow,
                                      spec=False)
                 hit_id[s + sel] = -2
+            if trans_bvh is not None:
+                # depth-peel transparent layers near-to-far, then
+                # composite far-to-near over the opaque image
+                base_t = np.minimum(t_hit, ground_t)
+                layers = []
+                t_min = np.zeros(len(d))
+                for _ in range(8):
+                    tt, ttri, tu, tv = trans_bvh.intersect(
+                        o, d, t_min=t_min)
+                    hit = np.isfinite(tt) & (tt < base_t)
+                    if not hit.any():
+                        break
+                    sel = np.where(hit)[0]
+                    ti = trans_idx[ttri[sel]]
+                    col = shade_hits(sel, ti, tu, tv, d, o, tt)
+                    layers.append((sel, col, tri_opacity[ti]))
+                    if len(layers) == 1:
+                        hit_id[s + sel] = 1000000 + ti
+                    t_min = np.where(hit, tt + 1e-5, t_min)
+                for sel, col, alpha in reversed(layers):
+                    a = alpha[:, None]
+                    img[s + sel] = a * col + (1.0 - a) * img[s + sel]
         return img, hit_id
 
     if ss <= 1:

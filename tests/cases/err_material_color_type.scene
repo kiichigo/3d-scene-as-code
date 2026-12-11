@@ -1,0 +1,4 @@
+scene {
+  instance instances_color(
+    instances_one("leaf", mat4_identity()), 1.0);
+}

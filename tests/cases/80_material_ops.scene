@@ -1,0 +1,18 @@
+// Material rides through transform / prefix / filter / without /
+// rename / collect; instances_color preserves opacity/roughness.
+scene {
+  let base = collect i in range(3) {
+    instances_one_material("part",
+      mat4_translation(vec3(f32(i), 0.0, 0.0)),
+      vec3(0.2, 0.4, 0.6), 0.5, 0.25)
+  };
+  let moved = instances_prefix(
+    mat4_translation(vec3(0.0, 2.0, 0.0)) * base, "room/group");
+  let recolored = instances_color(
+    instances_filter(moved, "part"), vec3(0.9, 0.1, 0.1));
+  let renamed = instances_rename(recolored, "part", "panel");
+  let none_left = instances_without(renamed, "panel");
+  assert "without removes all" instances_count(none_left) == 0.0;
+  assert "filter keeps all" instances_count(recolored) == 3.0;
+  instance renamed;
+}

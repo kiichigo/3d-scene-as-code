@@ -38,7 +38,15 @@ def main(argv):
     instances = []
     for line in r.stdout.splitlines():
         parts = line.split()
-        if not parts or parts[0] != "instance":
+        if not parts:
+            continue
+        if parts[0] == "material" and instances:
+            # material line (v0.37) belongs to the previous instance
+            name, m, _ = instances[-1]
+            instances[-1] = (name, m,
+                             tuple(float(x) for x in parts[1:6]))
+            continue
+        if parts[0] != "instance":
             continue
         rest = parts[1:]
         name = None
@@ -46,14 +54,14 @@ def main(argv):
             float(rest[0])
         except ValueError:
             name, rest = rest[0], rest[1:]
-        m = [float(x) for x in rest]
-        instances.append((name, m))
+        m = [float(x) for x in rest[:16]]
+        instances.append((name, m, None))
     if not instances:
         print("no instances in scene output", file=sys.stderr)
         return 1
 
-    xs = [m[12] for _, m in instances]
-    zs = [m[14] for _, m in instances]
+    xs = [m[12] for _, m, _ in instances]
+    zs = [m[14] for _, m, _ in instances]
     pad = 1.0
     minx, maxx = min(xs) - pad, max(xs) + pad
     minz, maxz = min(zs) - pad, max(zs) + pad
@@ -71,13 +79,22 @@ def main(argv):
            f'<rect width="{W}" height="{H}" fill="#111"/>',
            f'<line x1="{px(0)}" y1="0" x2="{px(0)}" y2="{H}" stroke="#333"/>',
            f'<line x1="0" y1="{py(0)}" x2="{W}" y2="{py(0)}" stroke="#333"/>']
-    for name, m in instances:
+    for name, m, material in instances:
         x, z = m[12], m[14]
         # local +X axis in world (column 0), normalized-ish tick
         ax, az = m[0], m[2]
         ln = (ax * ax + az * az) ** 0.5 or 1.0
         tx, tz = x + ax / ln * 0.5, z + az / ln * 0.5
-        if name:
+        if material is not None:
+            # linear RGB -> sRGB bytes for the dot color
+            rgb = []
+            for c in material[:3]:
+                c = min(max(c, 0.0), 1.0)
+                sr = c * 12.92 if c <= 0.0031308 else \
+                    1.055 * c ** (1.0 / 2.4) - 0.055
+                rgb.append(int(round(sr * 255)))
+            color = f"rgb({rgb[0]},{rgb[1]},{rgb[2]})"
+        elif name:
             h = int(hashlib.md5(name.encode()).hexdigest()[:6], 16) / 0xFFFFFF
             r, g, b = colorsys.hls_to_rgb(h, 0.62, 0.55)
             color = f"rgb({int(r*255)},{int(g*255)},{int(b*255)})"

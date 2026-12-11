@@ -323,6 +323,47 @@ let seat_h = keyframe_f32_smooth([0.0, 3.0, 6.0], [0.45, 0.8, 0.45], t);
 - `m * a` / `instances_transform(m, a)`：全体変換。
 - `instances_count(a)`：要素数（f32）。
 
+### instances の色・材質（v0.37）
+
+要素は明示的な材質（線形RGBの色、不透明度、粗さ）を持てる。
+持たない要素は従来通り形状名で色が決まる（パレット／ハッシュ色）。
+値はすべて [0, 1] にクランプされる。材質は見た目だけの属性で、
+形状名による選択・由来パス・干渉等の意味論には影響しない。
+マージ・全体変換・collect・filter・without・rename・prefix を
+通して保持される。
+
+- `instances_one_material("glass", m, color, opacity, roughness)`：
+  材質付きの単一要素。`color` は vec3（線形RGB）、`opacity` は
+  f32（1=不透明）、`roughness` は f32（0=光沢、1=マット）。
+- `instances_material(a, color, opacity, roughness)`：集合の全要素
+  に材質を一括設定（既存の材質は置き換え）。コンパウンド結果の
+  一部だけ変える場合は形状名で選んでから付ける定型：
+  `instances_without(parts, "desk_top") +
+   instances_material(instances_filter(parts, "desk_top"),
+                      vec3(0.23, 0.13, 0.07), 1.0, 0.35)`。
+- `instances_color(a, color)`：色だけを設定。不透明度・粗さは
+  既存の材質があれば保持、無ければ既定（1 / 0.6）になる。
+
+出力では材質を持つ要素の instance 行の直後に
+`material <r> <g> <b> <opacity> <roughness>` 行が出る（下記
+出力形式）。ビュー側の扱い：レンダラは色・粗さ（鏡面反射）・
+透明（背面から合成、影は落とさない）を使う。等角投影
+プレビューは色と透明ブレンド。USDエクスポートは displayColor /
+displayOpacity と UsdPreviewSurface バインディング
+（diffuseColor / opacity / roughness）。構造的差分は
+material-changed として報告する。
+
+```text
+let glass = instances_one_material("glass",
+  mat4_translation(vec3(0.0, 1.65, 0.0))
+    * mat4_scale(vec3(2.06, 1.11, 0.02)),
+  vec3(0.55, 0.75, 0.85), 0.32, 0.05);
+let leaves = instances_color(plant_parts, vec3(0.07, 0.35, 0.10));
+```
+
+実例は `examples/materials.scene`（カフェ風：ウォールナット天板、
+緑の椅子と葉、光沢のある赤いカウンター、壁の窓ガラス）。
+
 ### instances への問い合わせ
 
 部品集合を調べるための組み込み。形状名は `instances_one` と同じく
@@ -337,8 +378,10 @@ let seat_h = keyframe_f32_smooth([0.0, 3.0, 6.0], [0.45, 0.8, 0.45], t);
   置換専用の組み込みは無い（除去とマージで書けるため）。
 - `instances_rename(a, "desk_top", "desk_top_walnut")`：形状名が
   一致する要素の名前だけを変える（トランスフォーム・順序・個数は
-  不変）。形状名はビュー側で色・材質を決めるので、材質の
-  上書きに相当する。存在しない名前なら無変更。
+  不変）。材質を持たない要素では形状名がビュー側の色を決める
+  ので、色の上書きにも使える（明示材質は v0.37 の
+  `instances_material` / `instances_color` が正規の手段で、
+  rename しても材質は保持される）。存在しない名前なら無変更。
 - `instances_count_shape(a, "tread")`：形状名が一致する要素数（f32）。
   存在しない名前なら 0。
 - `instances_bounds_min(a)` / `instances_bounds_max(a)`：軸並行
@@ -893,6 +936,14 @@ abs(x) min(a, b) max(a, b) mod(a, b) clamp(x, lo, hi) : i32版もある
 
 instances_empty() -> instances
 instances_one("name", m: mat4) -> instances   // 形状名はリテラルのみ
+instances_one_material("name", m: mat4, color: vec3,
+                       opacity: f32, roughness: f32) -> instances
+    // 材質付き単一要素（v0.37）。色は線形RGB、値は[0,1]クランプ
+instances_material(a, color: vec3, opacity: f32,
+                   roughness: f32) -> instances
+    // 全要素に材質を一括設定（置き換え）
+instances_color(a, color: vec3) -> instances
+    // 色だけ設定（不透明度・粗さは保持、無ければ 1 / 0.6）
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32
@@ -1388,6 +1439,9 @@ python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 ```text
 instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>。
                                 // 由来パス付きでは <path>/<shape>（v0.20）
+material <r> <g> <b> <opacity> <roughness>
+                                // 材質を持つ要素のみ、直前の instance 行に
+                                // 対して出る（v0.37）。色は線形RGB
 geometry <name|(none)> <vertex_count> <face_count>
 vertex <x> <y> <z>              // 頂点数だけ続く
 face <a> <b> <c>                // 面数だけ続く（0始まりインデックス）

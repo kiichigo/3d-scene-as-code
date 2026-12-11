@@ -1,0 +1,16 @@
+// Material attributes (v0.37): explicit color/opacity/roughness on
+// elements; unspecified elements emit no material line.
+scene {
+  let glass = instances_one_material("glass",
+    mat4_translation(vec3(0.0, 1.0, 0.0))
+      * mat4_scale(vec3(2.0, 1.0, 0.05)),
+    vec3(0.6, 0.8, 0.9), 0.35, 0.05);
+  let leaf = instances_color(
+    instances_one("leaf", mat4_translation(vec3(1.0, 0.5, 0.0))),
+    vec3(0.1, 0.5, 0.15));
+  // clamping: out-of-range values clamp to [0, 1]
+  let clamped = instances_material(leaf, vec3(2.0, -1.0, 0.5),
+                                   1.5, -0.5);
+  let plain = instances_one("plain", mat4_identity());
+  instance glass + leaf + clamped + plain;
+}

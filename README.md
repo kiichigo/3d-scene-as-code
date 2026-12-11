@@ -104,6 +104,14 @@ python3 dcc.py run experiments/exp_d_cafe.scene \
   --overlap-by-path 3 --overlap-ignore floor,wall
 python3 tools/render.py examples/wall.scene
 
+# 色・材質（v0.37）: instances_one_material / instances_material /
+# instances_color で要素に色（線形RGB）・不透明度・粗さを付ける。
+# 材質なしは従来通り形状名色。レンダラは透明合成＋粗さ鏡面、
+# USDは displayColor/Opacity＋UsdPreviewSurface バインディング
+python3 tools/render.py examples/materials.scene
+python3 tools/preview_iso.py examples/materials.scene
+python3 tools/export_usd.py examples/materials.scene
+
 # レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30
@@ -212,6 +220,10 @@ scene {
   `field`（符号付き距離場の不変な式木。CSG・滑らかなブレンド・
   繰り返しで形を書き、field_to_geometry でメッシュ抽出する）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
+  色・材質は `instances_one_material("glass", m, color, opacity,
+  roughness)` / `instances_material(parts, ...)` /
+  `instances_color(parts, color)`（v0.37。色は線形RGB、材質なしは
+  形状名色のまま）、
   `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
   繰り返し配置をマージ、`instances_count(x)` で個数。
   状態遷移は `fold i in range(steps) from 初期状態 as state
@@ -228,6 +240,7 @@ scene {
   sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
   mod/floor/ceil/round、定数 pi/tau、
   instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max/
+  one_material/material/color（色・不透明度・粗さ、v0.37）、
   overlap/penetration/overlap_depth（部品ペアAABB干渉、接触は除く）、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
   （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、

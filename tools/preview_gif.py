@@ -45,6 +45,11 @@ def run_frames(scene, frames, dt, t0):
         if parts[0] == "frame":
             current = []
             per_frame.append(current)
+        elif parts[0] == "material" and current:
+            # material line (v0.37) belongs to the previous instance
+            name, m, _ = current[-1]
+            current[-1] = (name, m,
+                           tuple(float(x) for x in parts[1:6]))
         elif parts[0] == "instance" and current is not None:
             rest = parts[1:]
             name = None
@@ -52,7 +57,8 @@ def run_frames(scene, frames, dt, t0):
                 float(rest[0])
             except ValueError:
                 name, rest = rest[0], rest[1:]
-            current.append((name, [float(x) for x in rest]))
+            current.append((name, [float(x) for x in rest[:16]],
+                            None))
     if len(per_frame) != frames:
         print(f"expected {frames} frames, got {len(per_frame)}",
               file=sys.stderr)

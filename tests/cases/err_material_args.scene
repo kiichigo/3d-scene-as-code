@@ -1,0 +1,4 @@
+scene {
+  instance instances_one_material("glass", mat4_identity(),
+                                  vec3(1.0, 0.0, 0.0), 0.5);
+}

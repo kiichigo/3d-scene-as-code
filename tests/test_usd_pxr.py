@@ -76,7 +76,7 @@ def numeric_frames(scene, frames=1, dt=None, t0=0.0):
             except ValueError:
                 name, rest = rest[0], rest[1:]
             current["instances"].append(
-                (name, [float(x) for x in rest]))
+                (name, [float(x) for x in rest[:16]]))
     assert len(per_frame) == frames
     return per_frame
 
@@ -285,9 +285,50 @@ def test_world_bbox():
           f"max={tuple(round(v,3) for v in hi)}")
 
 
+def test_materials():
+    """Explicit materials (v0.37) through real pxr: the glass cube
+    carries displayColor/displayOpacity and a material binding to a
+    UsdPreviewSurface whose diffuseColor/opacity/roughness match
+    the authored material; unmaterialed parts have no binding."""
+    from pxr import UsdShade
+    path = os.path.join(ROOT, "examples", "materials.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    glass = stage.GetPrimAtPath(
+        "/World/walls/back/window/glass/inst_0/cube")
+    assert glass.IsValid(), "glass cube prim missing"
+    gprim = UsdGeom.Gprim(glass)
+    colors = gprim.GetDisplayColorAttr().Get()
+    assert colors and all(close(a, b) for a, b in
+                          zip(colors[0], (0.55, 0.75, 0.85))), colors
+    opacities = gprim.GetDisplayOpacityAttr().Get()
+    assert opacities and close(opacities[0], 0.32), opacities
+    binding = UsdShade.MaterialBindingAPI(glass) \
+        .GetDirectBindingRel().GetTargets()
+    assert len(binding) == 1, binding
+    material = UsdShade.Material(stage.GetPrimAtPath(binding[0]))
+    surface = material.GetSurfaceOutput().GetConnectedSource()[0]
+    shader = UsdShade.Shader(surface.GetPrim())
+    assert shader.GetShaderId() == "UsdPreviewSurface"
+    diffuse = shader.GetInput("diffuseColor").Get()
+    assert all(close(a, b) for a, b in
+               zip(diffuse, (0.55, 0.75, 0.85))), diffuse
+    assert close(shader.GetInput("opacity").Get(), 0.32)
+    assert close(shader.GetInput("roughness").Get(), 0.05)
+    # an unmaterialed part (chair2 seat) has no binding
+    seat = stage.GetPrimAtPath(
+        "/World/chairs/chair2/seat/inst_0/cube")
+    assert seat.IsValid()
+    assert not UsdShade.MaterialBindingAPI(seat) \
+        .GetDirectBindingRel().GetTargets()
+    print("  materials: pxr displayColor/opacity + PreviewSurface "
+          "binding match authored material")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
+             test_materials,
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox]
     passed = failed = 0

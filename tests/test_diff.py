@@ -53,6 +53,23 @@ def unit_checks():
     assert [n for n, _ in r["removed"]] == ["room/rug"], r
     checks += 1
 
+    # material-only change (v0.37): same transform, different
+    # explicit material -> material_changed, not unchanged; gaining
+    # a material where there was none counts too
+    green = (0.1, 0.5, 0.15, 1.0, 0.6)
+    red = (0.5, 0.05, 0.05, 1.0, 0.6)
+    r = d([("plant/leaf", mat(), green), ("room/floor", mat())],
+          [("plant/leaf", mat(), red), ("room/floor", mat(), green)],
+          1e-6)
+    assert len(r["material_changed"]) == 2, r
+    assert not r["unchanged"] and not r["moved"], r
+    checks += 1
+    r = d([("plant/leaf", mat(), green)],
+          [("plant/leaf", mat(), green)], 1e-6)
+    assert len(r["unchanged"]) == 1 \
+        and not r["material_changed"], r
+    checks += 1
+
     # rename + move is not a rename: removed + added
     r = d([("a/top", mat())], [("a/top_walnut", mat(x=1))], 1e-6)
     assert not r["renamed"] and len(r["added"]) == 1 \

@@ -105,6 +105,17 @@ BUILTINS = {
     "instances_merge": [(["instances", "instances"], "instances")],
     "instances_transform": [(["mat4", "instances"], "instances")],
     "instances_count": [(["instances"], "f32")],
+    # Material attributes (v0.37): explicit linear-RGB color /
+    # opacity / roughness per element, replacing shape-name
+    # coloring in the views. instances_material sets all three on
+    # every element; instances_color sets the color only
+    # (opacity/roughness preserved, defaulted 1 / 0.6 when unset).
+    # Values are clamped to [0, 1] by the runtime. The single-part
+    # form instances_one_material is a SPECIAL_BUILTIN below
+    # (shape name literal).
+    "instances_material": [(["instances", "vec3", "f32", "f32"],
+                            "instances")],
+    "instances_color": [(["instances", "vec3"], "instances")],
     # Queries over a part set (v0.7): axis-aligned bounds of the
     # transformed unit boxes. Empty set: min = +inf, max = -inf.
     "instances_bounds_min": [(["instances"], "vec3")],
@@ -285,6 +296,8 @@ BUILTINS = {
 # These take a shape name or provenance path, which must be a string
 # literal (a compile-time symbol), so they are not in BUILTINS above:
 #   instances_one("shape", mat4)          -> instances
+#   instances_one_material("shape", mat4, color, opacity, roughness)
+#                                         -> instances (v0.37)
 #   instances_filter(parts, "shape")      -> instances (subset)
 #   instances_without(parts, "shape")     -> instances (complement)
 #   instances_rename(parts, "from", "to") -> instances (renamed)
@@ -295,7 +308,8 @@ BUILTINS = {
 #   instances_filter_path(parts, "room/chair1")   -> instances
 #   instances_without_path(parts, "room/chair1")  -> instances
 #   instances_count_path(parts, "room/chair1")    -> f32
-SPECIAL_BUILTINS = {"array_len", "instances_one", "instances_filter",
+SPECIAL_BUILTINS = {"array_len", "instances_one",
+                    "instances_one_material", "instances_filter",
                     "instances_without", "instances_rename",
                     "instances_count_shape", "instances_prefix",
                     "instances_filter_path", "instances_without_path",
@@ -1140,20 +1154,36 @@ class Checker:
                     f"i32[], vec3[] or mat4[]), got {type_name(arg_ty)}",
                     expr.args[0].line, expr.args[0].col)
             return "f32"
-        if expr.name == "instances_one":
-            if len(expr.args) != 2:
+        if expr.name in ("instances_one", "instances_one_material"):
+            want = 2 if expr.name == "instances_one" else 5
+            sig = ('"shape_name", transform' if want == 2 else
+                   '"shape_name", transform, color, opacity, '
+                   'roughness')
+            if len(expr.args) != want:
                 raise CompileError(
-                    "instances_one takes 2 arguments "
-                    "(\"shape_name\", transform), "
-                    f"got {len(expr.args)}", expr.line, expr.col)
-            shape_arg, mat_arg = expr.args
-            self._check_shape_literal("instances_one", shape_arg)
+                    f"{expr.name} takes {want} arguments "
+                    f"({sig}), got {len(expr.args)}",
+                    expr.line, expr.col)
+            shape_arg, mat_arg = expr.args[0], expr.args[1]
+            self._check_shape_literal(expr.name, shape_arg)
             mat_ty = self._check_expr(mat_arg, env)
             if mat_ty != "mat4":
                 raise CompileError(
-                    f"instances_one expects a mat4 transform as its "
+                    f"{expr.name} expects a mat4 transform as its "
                     f"second argument, got {type_name(mat_ty)}",
                     mat_arg.line, mat_arg.col)
+            if want == 5:
+                for arg, ty, what in (
+                        (expr.args[2], "vec3",
+                         "a vec3 linear-RGB color"),
+                        (expr.args[3], "f32", "an f32 opacity"),
+                        (expr.args[4], "f32", "an f32 roughness")):
+                    got = self._check_expr(arg, env)
+                    if got != ty:
+                        raise CompileError(
+                            f"{expr.name} expects {what}, "
+                            f"got {type_name(got)}",
+                            arg.line, arg.col)
             return "instances"
         if expr.name == "instances_rename":
             if len(expr.args) != 3:

@@ -451,8 +451,49 @@ def test_provenance_paths():
           "sibling collisions ok")
 
 
+def test_materials():
+    """Explicit materials (v0.37): displayColor/displayOpacity from
+    the material, UsdPreviewSurface binding, dedupe of identical
+    materials, and no Materials scope when nothing is materialed."""
+    ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    glass = (0.55, 0.75, 0.85, 0.32, 0.05)
+    red = (0.45, 0.05, 0.04, 1.0, 0.12)
+    frames = [{"instances": [("glass", ident, glass),
+                             ("glass", ident, glass),
+                             ("panel", ident, red),
+                             ("plain", ident, None)],
+               "geometries": []}]
+    text = export_usd.build_usda(frames, source_name="synthetic")
+    assert text.count('def Material "mat_') == 2, text
+    assert '"UsdPreviewSurface"' in text
+    assert "inputs:diffuseColor = (0.55, 0.75, 0.85)" in text
+    assert "inputs:opacity = 0.32" in text
+    assert "inputs:roughness = 0.05" in text
+    assert "primvars:displayColor = [(0.55, 0.75, 0.85)]" in text
+    assert "primvars:displayOpacity = [0.32]" in text
+    assert text.count("rel material:binding") == 3, text
+    # opaque material: no displayOpacity
+    assert text.count("primvars:displayOpacity =") == 2, text
+    # no materials at all: no Materials scope, as before
+    plain = [{"instances": [("plain", ident, None)],
+              "geometries": []}]
+    text = export_usd.build_usda(plain, source_name="synthetic")
+    assert "Materials" not in text and "material:binding" not in text
+    # material change across frames is an error, not a guess
+    f2 = [{"instances": [("glass", ident, glass)], "geometries": []},
+          {"instances": [("glass", ident, red)], "geometries": []}]
+    try:
+        export_usd.build_usda(f2, dt=0.04, source_name="synthetic")
+        raise AssertionError("material change across frames accepted")
+    except ValueError as e:
+        assert "materials are not time-sampled" in str(e), e
+    print("  materials: displayColor/opacity, PreviewSurface "
+          "binding, dedupe, frame stability ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
+             test_materials,
              test_provenance_paths,
              test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,

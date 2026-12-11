@@ -2,7 +2,9 @@
 """Test harness: compile each case scene, run it, compare numeric output.
 
 Case format: tests/cases/<name>.scene plus <name>.json:
-  {"instances": [{"name": "root" (optional), "m": [16 floats column-major]}],
+  {"instances": [{"name": "root" (optional), "m": [16 floats column-major],
+                  "material": [r, g, b, opacity, roughness] or null
+                  (optional; checked only when present, v0.37)}],
    "outputs":   [{"kind": "f32", "v": 1.5},
                  {"kind": "vec3", "v": [x, y, z]},
                  {"kind": "bool", "v": 1},
@@ -114,6 +116,10 @@ def parse_output(text):
             assert all(0 <= i < geo["vertices"] for i in idx), \
                 f"face index out of range: {line!r}"
             geo["face_lines"] += 1
+        elif parts[0] == "material":
+            assert instances, "material line before any instance"
+            assert len(parts) == 6, f"bad material line: {line!r}"
+            instances[-1]["material"] = [float(x) for x in parts[1:]]
         elif parts[0] == "instance":
             rest = parts[1:]
             name = None
@@ -121,7 +127,9 @@ def parse_output(text):
                 float(rest[0])
             except ValueError:
                 name, rest = rest[0], rest[1:]
-            instances.append({"name": name, "m": [float(x) for x in rest]})
+            instances.append({"name": name,
+                              "m": [float(x) for x in rest[:16]],
+                              "material": None})
             if frames:
                 frames[-1]["instances"] += 1
         elif parts[0] == "output":
@@ -236,6 +244,17 @@ def check_case(name, src, expected, workdir):
             assert len(got["m"]) == 16
             for i, (g, e) in enumerate(zip(got["m"], exp["m"])):
                 assert close(g, e), f"instance matrix[{i}] {g} != {e}"
+            if "material" in exp:
+                if exp["material"] is None:
+                    assert got["material"] is None, \
+                        f"instance material {got['material']} != None"
+                else:
+                    assert got["material"] is not None, \
+                        "instance material missing"
+                    for i, (g, e) in enumerate(
+                            zip(got["material"], exp["material"])):
+                        assert close(g, e), \
+                            f"instance material[{i}] {g} != {e}"
 
     exp_splats = expected.get("splats", [])
     assert len(splats) == len(exp_splats), \

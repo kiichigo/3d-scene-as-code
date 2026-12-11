@@ -1,0 +1,105 @@
+// Catmull-Rom keyframes (v0.40): a cart tours five markers
+// without stopping at them, while a ghost ball follows the same
+// keys with _smooth interpolation and pauses at every marker.
+//
+//   * cart: keyframe_vec3_catmull -- passes through each key
+//     with continuous velocity; heading comes from a finite
+//     difference of the curve itself (camera-work style)
+//   * ghost: keyframe_vec3_smooth -- zero velocity at keys, so
+//     it settles on each marker before moving on
+//
+// Key times are non-uniform (1.5 / 1.0 / 2.0 / 1.5 s legs); the
+// Catmull-Rom tangents are time-scaled finite differences, so
+// velocity stays continuous across the uneven legs. The path
+// overshoots slightly past the corner markers (x > 2 between
+// the two right-side keys) -- that is the flowing-through
+// behavior, asserted below so it is a stated property, not a
+// surprise. Out-of-range t clamps to the end keys as usual.
+//
+// Run frames:      python3 dcc.py run examples/catmull_path.scene --frames 144 --dt 0.0416667
+// Animated preview: python3 tools/preview_gif.py examples/catmull_path.scene --frames 144
+
+compound cart_path(t: f32) -> (pos: vec3) {
+  let times = [0.0, 1.5, 2.5, 4.5, 6.0];
+  let keys = [vec3(-2.0, 0.0, 1.2), vec3(0.0, 0.0, 1.2),
+              vec3(2.0, 0.0, 1.2), vec3(2.0, 0.0, -1.2),
+              vec3(-2.0, 0.0, -1.2)];
+  return keyframe_vec3_catmull(times, keys, t);
+}
+
+scene(t: f32) {
+  instance instances_one("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(5.4, 0.05, 3.6)));
+  let markers = [vec3(-2.0, 0.0, 1.2), vec3(0.0, 0.0, 1.2),
+                 vec3(2.0, 0.0, 1.2), vec3(2.0, 0.0, -1.2),
+                 vec3(-2.0, 0.0, -1.2)];
+  instance collect i in range(5.0) {
+    instances_one("marker",
+      mat4_translation(markers[i] + vec3(0.0, 0.01, 0.0))
+        * mat4_scale(vec3(0.18, 0.02, 0.18)))
+  };
+
+  // cart: catmull position, heading from curve velocity
+  let pos = cart_path(t).pos;
+  let ahead = cart_path(t + 0.01).pos;
+  let behind = cart_path(t - 0.01).pos;
+  let vel = ahead - behind;
+  let heading = atan2(vel.x, vel.z);
+  let cart_pose = mat4_translation(pos + vec3(0.0, 0.16, 0.0))
+    * mat4_rotation_y(heading);
+  instance cart_pose * instances_one("cart_body",
+    mat4_scale(vec3(0.34, 0.2, 0.52)));
+  instance cart_pose * instances_one("cart_nose",
+    mat4_translation(vec3(0.0, 0.02, 0.34))
+      * mat4_scale(vec3(0.16, 0.12, 0.18)));
+
+  // ghost: same keys, smooth interpolation (pauses at markers)
+  let ghost_pos = keyframe_vec3_smooth(
+    [0.0, 1.5, 2.5, 4.5, 6.0], markers, t);
+  instance instances_one("ghost",
+    mat4_translation(ghost_pos + vec3(0.0, 0.42, 0.0))
+      * mat4_scale(vec3(0.22, 0.22, 0.22)));
+
+  // the curve passes through every key exactly (fixed-time
+  // evaluations, checked at every frame)
+  assert "key 0 exact"
+    length(cart_path(0.0).pos - markers[0]) < 0.0001;
+  assert "key 1 exact"
+    length(cart_path(1.5).pos - markers[1]) < 0.0001;
+  assert "key 2 exact"
+    length(cart_path(2.5).pos - markers[2]) < 0.0001;
+  assert "key 3 exact"
+    length(cart_path(4.5).pos - markers[3]) < 0.0001;
+  assert "key 4 exact"
+    length(cart_path(6.0).pos - markers[4]) < 0.0001;
+
+  // it does not stop at the corner key: speed there is well
+  // above zero, where the smooth ghost's speed is ~0
+  let h = 0.001;
+  let speed_key = length(cart_path(2.5 + h).pos
+                         - cart_path(2.5 - h).pos) / (2.0 * h);
+  assert "cart flows through key" speed_key > 0.5;
+  let ghost_speed_key = length(
+    keyframe_vec3_smooth([0.0, 1.5, 2.5, 4.5, 6.0], markers,
+                         2.5 + h)
+    - keyframe_vec3_smooth([0.0, 1.5, 2.5, 4.5, 6.0], markers,
+                           2.5 - h)) / (2.0 * h);
+  assert "ghost pauses at key" ghost_speed_key < 0.05;
+
+  // velocity is continuous across the key (left and right
+  // finite differences agree), unlike linear interpolation
+  let v_left = (cart_path(2.5).pos - cart_path(2.5 - h).pos) / h;
+  let v_right = (cart_path(2.5 + h).pos - cart_path(2.5).pos) / h;
+  assert "velocity continuous at key"
+    length(v_right - v_left) < 0.05;
+
+  // overshoot is a stated property: between the right-side keys
+  // the path swings past x = 2
+  assert "path overshoots corner" cart_path(3.5).pos.x > 2.0;
+
+  // current frame stays near the marker bounds (overshoot is
+  // bounded, not a wild excursion)
+  assert "cart within overshoot bounds"
+    abs(pos.x) <= 2.5 && abs(pos.z) <= 1.4;
+}

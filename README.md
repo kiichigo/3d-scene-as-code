@@ -172,6 +172,11 @@ python3 tools/render.py examples/arrays.scene
 python3 dcc.py run examples/keyframes.scene --frames 144 --dt 0.0416667
 python3 tools/preview_gif.py examples/keyframes.scene --frames 144
 
+# Catmull-Rom補間（v0.40）: キーで止まらず速度連続でマーカーを巡る
+# カート vs _smooth でキーごとに止まるゴースト
+python3 dcc.py run examples/catmull_path.scene --frames 144 --dt 0.0416667
+python3 tools/preview_gif.py examples/catmull_path.scene --frames 144
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply

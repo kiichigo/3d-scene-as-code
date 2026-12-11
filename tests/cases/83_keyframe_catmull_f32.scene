@@ -1,0 +1,39 @@
+// Keyframe Catmull-Rom f32 (v0.40): passes through keys with
+// continuous velocity, overshoots between equal keys, non-uniform
+// key times use time-scaled tangents, two keys reduce to linear,
+// duplicate times stay a step without overshoot contamination.
+scene {
+  let times = [0.0, 1.0, 2.0, 3.0];
+  let vals = [0.0, 1.0, 1.0, 0.0];
+  output keyframe_f32_catmull(times, vals, 0.0);
+  output keyframe_f32_catmull(times, vals, 0.5);
+  output keyframe_f32_catmull(times, vals, 1.0);
+  output keyframe_f32_catmull(times, vals, 1.5);
+  output keyframe_f32_catmull(times, vals, 3.0);
+  output keyframe_f32_catmull(times, vals, -5.0);
+  output keyframe_f32_catmull(times, vals, 99.0);
+  // non-uniform times: tangent at t=1 is (40-0)/(3-0)
+  let nt = [0.0, 1.0, 3.0];
+  let nv = [0.0, 10.0, 40.0];
+  output keyframe_f32_catmull(nt, nv, 0.5);
+  output keyframe_f32_catmull(nt, nv, 2.0);
+  // velocity continuity at the middle key (finite difference,
+  // both sides approach the tangent 40/3; output as bools)
+  let h = 0.001;
+  let v_left = (keyframe_f32_catmull(nt, nv, 1.0)
+                - keyframe_f32_catmull(nt, nv, 1.0 - h)) / h;
+  let v_right = (keyframe_f32_catmull(nt, nv, 1.0 + h)
+                 - keyframe_f32_catmull(nt, nv, 1.0)) / h;
+  output abs(v_left - 40.0 / 3.0) < 0.01;
+  output abs(v_right - 40.0 / 3.0) < 0.01;
+  // two keys: exactly linear; single key: constant
+  output keyframe_f32_catmull([0.0, 4.0], [0.0, 16.0], 1.0);
+  output keyframe_f32_catmull([0.0, 4.0], [0.0, 16.0], 3.0);
+  output keyframe_f32_catmull([2.0], [7.0], 100.0);
+  // duplicate times: step, later key wins, no overshoot either side
+  let st = [0.0, 1.0, 1.0, 2.0];
+  let sv = [0.0, 1.0, 5.0, 6.0];
+  output keyframe_f32_catmull(st, sv, 0.5);
+  output keyframe_f32_catmull(st, sv, 1.0);
+  output keyframe_f32_catmull(st, sv, 1.5);
+}

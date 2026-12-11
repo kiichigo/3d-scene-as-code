@@ -271,7 +271,7 @@ compound chair_grid(cols: i32, rows: i32, pitch: f32)
 }
 ```
 
-### キーフレーム／カーブ補間（v0.28）
+### キーフレーム／カーブ補間（v0.28、Catmull-Rom v0.40）
 
 時刻列と値列から、時刻 t の値を補間する組み込み。時刻は
 `scene(t: f32)` の t でも、任意の f32 でもよい（パラメータ
@@ -291,16 +291,30 @@ compound chair_grid(cols: i32, rows: i32, pitch: f32)
   smoothstep（`u*u*(3-2u)`）でイージングする。キー位置で速度が
   0 になる（キーで静止してから動き出す）。無印は区間内等速で、
   キーで速度が不連続に変わる。
+- `_catmull` 版（`keyframe_f32_catmull` 等、v0.40）：
+  Catmull-Rom 接線補間。各キーに接線（時刻に対する速度）
+  `m_i = (v_{i+1} - v_{i-1}) / (t_{i+1} - t_{i-1})` を付け、
+  区間は両端キーと接線を通る3次 Hermite 曲線になる。全キーを
+  通り、キーで止まらず速度が連続する（時刻列が非一様でも
+  速度連続。時刻一様なら古典的 Catmull-Rom と一致）。端キーの
+  接線は片側割線で、キー2個ではちょうど線形になる。端の接線を
+  調整したい場合は評価範囲外に余分なキー（ファントムキー）を
+  置く。**オーバーシュートする**：隣り合うキーの値の範囲を
+  超えることがある（mat4 のスケール成分も同様）。
+  `keyframe_mat4_catmull` は平行移動／スケールがこの曲線、
+  回転は角速度接線（キーでの log 写像の中心差分）から作る
+  球面 Bézier で、角速度もキーで連続する。キー2個では通常の
+  slerp に一致する。
 - **範囲外の t は端の値にクランプ**（保持）。ループや外挿は
   呼び出し側で明示する：`keyframe_f32(times, values, mod(t, 6.0))`
   のように t を包んでから渡す。
 - 同じ時刻のキーが複数ある場合はステップになる（その時刻では
-  後のキーが勝つ）。キー1個は定数。
+  後のキーが勝つ）。キー1個は定数。`_catmull` の接線は
+  長さ0の区間（ステップ）を跨いで見ないため、ステップの前後で
+  オーバーシュートが汚染しない。
 - 不正なデータ（空配列、時刻列と値列の長さ不一致、時刻列が
   減少、t が NaN）は実行時エラー（stderr にメッセージ、非ゼロ
   終了）。黙って近い値で代用しない。
-- Catmull-Rom 等の接線を持つ補間は無い。キーで止まらない
-  滑らかな軌跡が要る場面が出たら再検討する。
 
 ```text
 let pose = keyframe_mat4_smooth(
@@ -312,7 +326,10 @@ let seat_h = keyframe_f32_smooth([0.0, 3.0, 6.0], [0.45, 0.8, 0.45], t);
 ```
 
 実例は `examples/keyframes.scene`（椅子の姿勢キー、ボールの
-位置キー、座面高パラメータキー）。
+位置キー、座面高パラメータキー）と
+`examples/catmull_path.scene`（マーカーを止まらずに巡るカート
+vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連続・
+オーバーシュートを assert で明記）。
 
 ### instances の作り方
 
@@ -1105,14 +1122,20 @@ array_len(a) -> f32                            // a: f32[]/vec3[]/mat4[]
 
 keyframe_f32(times: f32[], values: f32[], t) -> f32
 keyframe_f32_smooth(times: f32[], values: f32[], t) -> f32
+keyframe_f32_catmull(times: f32[], values: f32[], t) -> f32
 keyframe_vec3(times: f32[], values: vec3[], t) -> vec3
 keyframe_vec3_smooth(times: f32[], values: vec3[], t) -> vec3
+keyframe_vec3_catmull(times: f32[], values: vec3[], t) -> vec3
 keyframe_mat4(times: f32[], values: mat4[], t) -> mat4
 keyframe_mat4_smooth(times: f32[], values: mat4[], t) -> mat4
+keyframe_mat4_catmull(times: f32[], values: mat4[], t) -> mat4
     // keyframe curves (v0.28): linear per segment, _smooth eases
-    // the segment parameter with smoothstep; mat4 keys decompose
-    // to translation/rotation/scale, rotation slerps. t outside
-    // the key range clamps to the end values
+    // the segment parameter with smoothstep, _catmull (v0.40) is
+    // Catmull-Rom tangent interpolation (continuous velocity
+    // through keys, may overshoot); mat4 keys decompose to
+    // translation/rotation/scale, rotation slerps (spherical
+    // Bezier with angular-velocity tangents for _catmull).
+    // t outside the key range clamps to the end values
 
 field_empty() -> field                         // +inf everywhere
 field_merge(a, b) -> field                     // = field_union
@@ -1681,6 +1704,7 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   疎な影響リスト、ボーン階層そのものの型（ボーン行列列は
   著者が合成する。geometry_skin は最小形、v0.31）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）
-- クォータニオン型（回転補間は keyframe_mat4 の内部 slerp で
-  賄う。著者が回転ブレンドを自作する場面が出たら再検討）、
-  Catmull-Rom 等の接線付きカーブ補間
+- クォータニオン型（回転補間は keyframe_mat4 の内部 slerp／
+  球面 Bézier で賄う。著者が回転ブレンドを自作する場面が
+  出たら再検討）、キーごとの接線・補間モード指定
+  （モードは関数名の3択：線形／smoothstep／Catmull-Rom）

@@ -1,0 +1,66 @@
+// Keyframe Catmull-Rom vec3/mat4 (v0.40): vec3 is componentwise
+// (overshoot per component); mat4 translation/scale follow the
+// Catmull-Rom curve and rotation follows a spherical Bezier with
+// angular-velocity tangents. Constant-rate rotation keys stay
+// constant-rate; two pose keys reduce to plain slerp.
+scene {
+  let times = [0.0, 1.0, 2.0, 3.0];
+  output keyframe_vec3_catmull(times,
+    [vec3(0.0, 0.0, 0.0), vec3(1.0, 2.0, 0.0),
+     vec3(1.0, 2.0, 3.0), vec3(0.0, 0.0, 3.0)], 1.5);
+  output keyframe_vec3_catmull(times,
+    [vec3(0.0, 0.0, 0.0), vec3(1.0, 2.0, 0.0),
+     vec3(1.0, 2.0, 3.0), vec3(0.0, 0.0, 3.0)], 2.0);
+  // translation overshoot, same shape as the f32 case
+  let tposes = [mat4_translation(vec3(0.0, 0.0, 0.0)),
+                mat4_translation(vec3(1.0, 0.0, 0.0)),
+                mat4_translation(vec3(1.0, 0.0, 0.0)),
+                mat4_translation(vec3(0.0, 0.0, 0.0))];
+  output translation_of(keyframe_mat4_catmull(times, tposes, 1.5));
+  // scale overshoot: x scale 1 -> 2 -> 2 -> 1 peaks at 2.125
+  let sposes = [mat4_scale(vec3(1.0, 1.0, 1.0)),
+                mat4_scale(vec3(2.0, 1.0, 1.0)),
+                mat4_scale(vec3(2.0, 1.0, 1.0)),
+                mat4_scale(vec3(1.0, 1.0, 1.0))];
+  output transform_point(
+    keyframe_mat4_catmull(times, sposes, 1.5), vec3(1.0, 0.0, 0.0));
+  // rotation keys at constant rate: midpoints are exact 45/135 deg
+  let rtimes = [0.0, 1.0, 2.0];
+  let rposes = [mat4_rotation_y(0.0), mat4_rotation_y(pi / 2.0),
+                mat4_rotation_y(pi)];
+  output transform_dir(
+    keyframe_mat4_catmull(rtimes, rposes, 0.5), vec3(0.0, 0.0, 1.0));
+  output transform_dir(
+    keyframe_mat4_catmull(rtimes, rposes, 1.5), vec3(0.0, 0.0, 1.0));
+  output transform_dir(
+    keyframe_mat4_catmull(rtimes, rposes, 1.0), vec3(0.0, 0.0, 1.0));
+  // angular velocity continuity at t=1 for keys rotY 0, pi/2, pi/2
+  // at t 0,1,3: tangent angular velocity is pi/4 on both sides
+  let atimes = [0.0, 1.0, 3.0];
+  let aposes = [mat4_rotation_y(0.0), mat4_rotation_y(pi / 2.0),
+                mat4_rotation_y(pi / 2.0)];
+  let h = 0.001;
+  let d_before = transform_dir(
+    keyframe_mat4_catmull(atimes, aposes, 1.0 - h),
+    vec3(0.0, 0.0, 1.0));
+  let d_at = transform_dir(
+    keyframe_mat4_catmull(atimes, aposes, 1.0), vec3(0.0, 0.0, 1.0));
+  let d_after = transform_dir(
+    keyframe_mat4_catmull(atimes, aposes, 1.0 + h),
+    vec3(0.0, 0.0, 1.0));
+  let w_left = (atan2(d_at.x, d_at.z)
+                - atan2(d_before.x, d_before.z)) / h;
+  let w_right = (atan2(d_after.x, d_after.z)
+                 - atan2(d_at.x, d_at.z)) / h;
+  output abs(w_left - pi / 4.0) < 0.01;
+  output abs(w_right - pi / 4.0) < 0.01;
+  // two pose keys reduce to plain slerp (quarter of pi at t=0.5
+  // of a 2-second segment; the sign matches case 67's plain
+  // slerp through the same keys)
+  let two = [mat4_translation(vec3(0.0, 0.0, 0.0)),
+             mat4_translation(vec3(2.0, 0.0, 0.0))
+               * mat4_rotation_y(pi)];
+  let quarter = keyframe_mat4_catmull([0.0, 2.0], two, 0.5);
+  output translation_of(quarter);
+  output transform_dir(quarter, vec3(0.0, 0.0, 1.0));
+}

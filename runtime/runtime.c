@@ -89,10 +89,11 @@
  *
  * Keyframe curves (v0.28): keyframe_f32/vec3/mat4 interpolate a
  * values array over a non-decreasing times array at time t
- * (linear, or smoothstep-eased for the _smooth variants); mat4
- * keys decompose to translation/rotation/scale with quaternion
- * slerp internal to the runtime. Out-of-range times clamp to the
- * end values; invalid key data is a runtime error.
+ * (linear, smoothstep-eased for the _smooth variants, or
+ * Catmull-Rom tangent interpolation for the _catmull variants,
+ * v0.40); mat4 keys decompose to translation/rotation/scale with
+ * quaternion slerp internal to the runtime. Out-of-range times
+ * clamp to the end values; invalid key data is a runtime error.
  *
  * Material attributes (v0.37): an instances element may carry an
  * explicit material -- linear RGB color, opacity, roughness, all
@@ -1047,27 +1048,57 @@ void rt_array_get(RtArray *a, float index, float *out) {
            sizeof(float) * (size_t)a->elem_floats);
 }
 
-/* ---- keyframe curves (v0.28): time -> value interpolation ----
+/* ---- keyframe curves (v0.28, Catmull-Rom v0.40) ----
  *
  * keyframe_f32 / keyframe_vec3 / keyframe_mat4 take a times array
  * (f32[], non-decreasing) and a values array of the same length,
  * plus the evaluation time t (the scene's explicit time input, or
- * any f32). The _smooth variants ease the segment parameter with
- * smoothstep (u*u*(3-2u)), so velocity is zero at every key;
- * the plain variants are linear (constant velocity per segment).
- * mat4 keys are decomposed into translation / rotation / scale,
- * translation and scale are lerped and rotation is slerped via
- * quaternions internal to the runtime -- there is no quaternion
- * type in the language. Shear in a key matrix is not represented
- * by the decomposition and is dropped, even exactly at a key.
+ * any f32). The mode argument selects the interpolation:
+ *   0 plain:   linear per segment (constant velocity per segment,
+ *              velocity jumps at keys)
+ *   1 _smooth: segment parameter eased with smoothstep
+ *              (u*u*(3-2u)), so velocity is zero at every key
+ *   2 _catmull: Catmull-Rom tangent interpolation. Each key gets
+ *              a tangent (velocity w.r.t. t) from the finite
+ *              difference of its neighbors,
+ *              m_i = (v_{i+1} - v_{i-1}) / (t_{i+1} - t_{i-1}),
+ *              and the segment is the cubic Hermite curve through
+ *              the end keys with those tangents. The curve passes
+ *              through every key with continuous velocity (C1 in
+ *              t, also for non-uniform key times; uniform times
+ *              reduce to the classic Catmull-Rom spline). The
+ *              parameter is time itself, so chordal/centripetal
+ *              reparameterization (which warps the timing the
+ *              author specified) is not used. End keys get the
+ *              one-sided secant tangent, so with two keys the
+ *              curve is exactly linear. Catmull-Rom overshoots:
+ *              values can pass beyond the neighboring key values
+ *              (that is what flowing through a key means); scale
+ *              components of mat4 keys can likewise overshoot.
+ *              Phantom keys outside the evaluated range (extra
+ *              keys before/after) shape the end tangents when the
+ *              one-sided secant is not wanted.
+ * mat4 keys are decomposed into translation / rotation / scale;
+ * translation and scale follow the mode's curve and rotation is
+ * slerped via quaternions internal to the runtime -- there is no
+ * quaternion type in the language. For _catmull the rotation is
+ * a spherical Bezier whose control points come from angular
+ * velocity tangents estimated like the scalar ones (central
+ * difference of log maps at each key; see quat_angular_velocity),
+ * so angular velocity is continuous across keys too. Shear in a
+ * key matrix is not represented by the decomposition and is
+ * dropped, even exactly at a key.
  *
  * Out-of-range times clamp to the end values (hold). Looping or
  * extrapolation is the author's explicit choice: wrap t with mod
  * (or scale/shift it) before the call. Duplicate key times are a
- * step: at the duplicated time the later key wins. Invalid data
- * (empty arrays, length mismatch, decreasing times, NaN t) is a
- * runtime error, never a silent fallback -- same policy as array
- * indexing.
+ * step: at the duplicated time the later key wins. For _catmull
+ * a tangent never looks across a zero-length gap (the side with
+ * the duplicate is ignored, falling back to the other side's
+ * secant), so a step does not contaminate neighboring segments
+ * with overshoot. Invalid data (empty arrays, length mismatch,
+ * decreasing times, NaN t) is a runtime error, never a silent
+ * fallback -- same policy as array indexing.
  */
 
 static void keyframe_error(const char *what, const char *msg) {
@@ -1104,8 +1135,8 @@ static void keyframe_validate(RtArray *times, RtArray *values,
 
 /* Find the segment containing t. Sets *i0/*i1 to the bracketing key
  * indices (equal when clamped or single-key) and *u to the segment
- * parameter in [0, 1), eased when smooth. */
-static void keyframe_segment(RtArray *times, float t, int smooth,
+ * parameter in [0, 1), eased when mode is smooth. */
+static void keyframe_segment(RtArray *times, float t, int mode,
                              int *i0, int *i1, float *u) {
     int n = times->count;
     if (n == 1 || t < times->data[0]) {
@@ -1127,31 +1158,94 @@ static void keyframe_segment(RtArray *times, float t, int smooth,
     *i1 = i + 1;
     /* times[i] <= t < times[i+1], so the denominator is > 0 */
     float s = (t - times->data[i]) / (times->data[i + 1] - times->data[i]);
-    if (smooth)
+    if (mode == 1)
         s = s * s * (3.0f - 2.0f * s);
     *u = s;
 }
 
+/* Catmull-Rom tangent (velocity w.r.t. t) at key i, from the
+ * neighbor values vm1 = v[i-1] and vp1 = v[i+1] (read only when
+ * the neighbor exists). Central difference when both time gaps
+ * are positive; a zero gap (duplicate time / step) or a missing
+ * neighbor falls back to the other side's secant; no usable side
+ * gives zero. End keys therefore get the one-sided secant. */
+static float keyframe_tangent(RtArray *times, int i, float v,
+                              float vm1, float vp1) {
+    int n = times->count;
+    float tl = times->data[i];
+    int has_l = i > 0 && tl > times->data[i - 1];
+    int has_r = i + 1 < n && times->data[i + 1] > tl;
+    if (has_l && has_r)
+        return (vp1 - vm1) / (times->data[i + 1] - times->data[i - 1]);
+    if (has_r)
+        return (vp1 - v) / (times->data[i + 1] - tl);
+    if (has_l)
+        return (v - vm1) / (tl - times->data[i - 1]);
+    return 0.0f;
+}
+
+/* Cubic Hermite segment: values p0/p1, tangents m0/m1 (per unit
+ * t), segment duration dt, parameter u in [0, 1]. */
+static float keyframe_hermite(float p0, float p1, float m0, float m1,
+                              float dt, float u) {
+    float u2 = u * u, u3 = u2 * u;
+    return (2.0f * u3 - 3.0f * u2 + 1.0f) * p0
+        + (u3 - 2.0f * u2 + u) * dt * m0
+        + (-2.0f * u3 + 3.0f * u2) * p1
+        + (u3 - u2) * dt * m1;
+}
+
+/* One component of a values array at key i (clamped index, so
+ * neighbor reads at the ends are safe; keyframe_tangent ignores
+ * them when the neighbor does not exist). */
+static float keyframe_comp(RtArray *values, int stride, int i, int c) {
+    if (i < 0)
+        i = 0;
+    if (i >= values->count)
+        i = values->count - 1;
+    return values->data[(size_t)i * (size_t)stride + (size_t)c];
+}
+
 float rt_keyframe_f32(RtArray *times, RtArray *values, float t,
-                      int smooth) {
+                      int mode) {
     keyframe_validate(times, values, t, "keyframe_f32");
     int i0, i1;
     float u;
-    keyframe_segment(times, t, smooth, &i0, &i1, &u);
+    keyframe_segment(times, t, mode, &i0, &i1, &u);
     float a = values->data[i0], b = values->data[i1];
-    return a + (b - a) * u;
+    if (mode != 2 || i0 == i1)
+        return a + (b - a) * u;
+    float m0 = keyframe_tangent(times, i0, a,
+                                keyframe_comp(values, 1, i0 - 1, 0),
+                                keyframe_comp(values, 1, i0 + 1, 0));
+    float m1 = keyframe_tangent(times, i1, b,
+                                keyframe_comp(values, 1, i1 - 1, 0),
+                                keyframe_comp(values, 1, i1 + 1, 0));
+    return keyframe_hermite(a, b, m0, m1,
+                            times->data[i1] - times->data[i0], u);
 }
 
 void rt_keyframe_vec3(RtArray *times, RtArray *values, float t,
-                      int smooth, float *out) {
+                      int mode, float *out) {
     keyframe_validate(times, values, t, "keyframe_vec3");
     int i0, i1;
     float u;
-    keyframe_segment(times, t, smooth, &i0, &i1, &u);
+    keyframe_segment(times, t, mode, &i0, &i1, &u);
     for (int c = 0; c < 3; c++) {
         float a = values->data[i0 * 3 + c];
         float b = values->data[i1 * 3 + c];
-        out[c] = a + (b - a) * u;
+        if (mode != 2 || i0 == i1) {
+            out[c] = a + (b - a) * u;
+        } else {
+            float m0 = keyframe_tangent(
+                times, i0, a, keyframe_comp(values, 3, i0 - 1, c),
+                keyframe_comp(values, 3, i0 + 1, c));
+            float m1 = keyframe_tangent(
+                times, i1, b, keyframe_comp(values, 3, i1 - 1, c),
+                keyframe_comp(values, 3, i1 + 1, c));
+            out[c] = keyframe_hermite(
+                a, b, m0, m1, times->data[i1] - times->data[i0], u);
+        }
     }
 }
 
@@ -1295,20 +1389,171 @@ static void trs_compose(const Trs *trs, float *m) {
     m[15] = 1.0f;
 }
 
+/* Quaternion helpers for Catmull-Rom rotation (v0.40). Quaternions
+ * are (x, y, z, w), Hamilton product: quat_mul(a, b) applies b
+ * first, then a. Rotation vectors are axis * angle. */
+static void quat_mul(const float *a, const float *b, float *out) {
+    float ax = a[0], ay = a[1], az = a[2], aw = a[3];
+    float bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    out[0] = aw * bx + ax * bw + ay * bz - az * by;
+    out[1] = aw * by - ax * bz + ay * bw + az * bx;
+    out[2] = aw * bz + ax * by - ay * bx + az * bw;
+    out[3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
+/* Log map: rotation vector of the shortest-arc rotation taking
+ * orientation `from` to orientation `to`, expressed in `from`'s
+ * body frame: log(from^-1 * to) with the double cover resolved
+ * to w >= 0 (same shortest-arc choice as quat_slerp). */
+static void quat_log_rel(const float *from, const float *to,
+                         float *out) {
+    float inv[4] = {-from[0], -from[1], -from[2], from[3]};
+    float rel[4];
+    quat_mul(inv, to, rel);
+    if (rel[3] < 0.0f)
+        for (int i = 0; i < 4; i++)
+            rel[i] = -rel[i];
+    float s = sqrtf(rel[0] * rel[0] + rel[1] * rel[1]
+                    + rel[2] * rel[2]);
+    if (s < 1e-6f) { /* angle ~ 2s, axis ~ xyz/s: vector ~ 2xyz */
+        out[0] = 2.0f * rel[0];
+        out[1] = 2.0f * rel[1];
+        out[2] = 2.0f * rel[2];
+        return;
+    }
+    float scale = 2.0f * atan2f(s, rel[3]) / s;
+    out[0] = rel[0] * scale;
+    out[1] = rel[1] * scale;
+    out[2] = rel[2] * scale;
+}
+
+/* Exp map: unit quaternion for a rotation vector. */
+static void quat_exp(const float *v, float *out) {
+    float angle = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (angle < 1e-6f) {
+        out[0] = 0.5f * v[0];
+        out[1] = 0.5f * v[1];
+        out[2] = 0.5f * v[2];
+        out[3] = 1.0f;
+    } else {
+        float s = sinf(0.5f * angle) / angle;
+        out[0] = v[0] * s;
+        out[1] = v[1] * s;
+        out[2] = v[2] * s;
+        out[3] = cosf(0.5f * angle);
+    }
+    float len = sqrtf(out[0] * out[0] + out[1] * out[1]
+                      + out[2] * out[2] + out[3] * out[3]);
+    for (int i = 0; i < 4; i++)
+        out[i] /= len;
+}
+
+/* Angular velocity tangent at key i (rotation vector per unit t,
+ * in key i's body frame), the rotational analog of
+ * keyframe_tangent: central difference of log maps at q_i,
+ *   w_i = ( log(q_i^-1 q_{i+1}) / dt_r
+ *           - log(q_i^-1 q_{i-1}) / dt_l ) / 2
+ * (the second term is the backward velocity transported into
+ * q_i's frame). Zero-gap / missing sides fall back like the
+ * scalar case. qm1/qp1 are read only when the neighbor exists. */
+static void quat_angular_velocity(RtArray *times, int i,
+                                  const float *q, const float *qm1,
+                                  const float *qp1, float *out) {
+    int n = times->count;
+    float tl = times->data[i];
+    int has_l = i > 0 && tl > times->data[i - 1];
+    int has_r = i + 1 < n && times->data[i + 1] > tl;
+    float fwd[3] = {0.0f, 0.0f, 0.0f};
+    float back[3] = {0.0f, 0.0f, 0.0f};
+    if (has_r) {
+        quat_log_rel(q, qp1, fwd);
+        float dt = times->data[i + 1] - tl;
+        for (int c = 0; c < 3; c++)
+            fwd[c] /= dt;
+    }
+    if (has_l) {
+        quat_log_rel(q, qm1, back);
+        float dt = tl - times->data[i - 1];
+        for (int c = 0; c < 3; c++)
+            back[c] = -back[c] / dt;
+    }
+    float w = (has_l && has_r) ? 0.5f : 1.0f;
+    for (int c = 0; c < 3; c++)
+        out[c] = (fwd[c] + back[c]) * w;
+}
+
+/* Spherical cubic Bezier (De Casteljau over slerp) through q0/q1
+ * with angular velocity tangents w0/w1 (body frames of q0/q1):
+ * control points sit dt/3 along each tangent, so the endpoint
+ * angular velocities are exactly w0/w1. With two keys both
+ * tangents are the secant and the control points lie on the
+ * geodesic at 1/3 and 2/3, reducing to plain slerp -- the
+ * rotational analog of Catmull-Rom reducing to linear. */
+static void quat_catmull(const float *q0, const float *q1,
+                         const float *w0, const float *w1,
+                         float dt, float u, float *out) {
+    float e[3], dq[4], b1[4], b2[4];
+    for (int c = 0; c < 3; c++)
+        e[c] = w0[c] * dt / 3.0f;
+    quat_exp(e, dq);
+    quat_mul(q0, dq, b1);
+    for (int c = 0; c < 3; c++)
+        e[c] = -w1[c] * dt / 3.0f;
+    quat_exp(e, dq);
+    quat_mul(q1, dq, b2);
+    float p01[4], p12[4], p23[4], p012[4], p123[4];
+    quat_slerp(q0, b1, u, p01);
+    quat_slerp(b1, b2, u, p12);
+    quat_slerp(b2, q1, u, p23);
+    quat_slerp(p01, p12, u, p012);
+    quat_slerp(p12, p23, u, p123);
+    quat_slerp(p012, p123, u, out);
+}
+
 void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
-                      int smooth, float *out) {
+                      int mode, float *out) {
     keyframe_validate(times, values, t, "keyframe_mat4");
     int i0, i1;
     float u;
-    keyframe_segment(times, t, smooth, &i0, &i1, &u);
+    keyframe_segment(times, t, mode, &i0, &i1, &u);
     Trs a, b, r;
     trs_decompose(values->data + (size_t)i0 * 16, &a);
     trs_decompose(values->data + (size_t)i1 * 16, &b);
-    for (int c = 0; c < 3; c++) {
-        r.t[c] = a.t[c] + (b.t[c] - a.t[c]) * u;
-        r.s[c] = a.s[c] + (b.s[c] - a.s[c]) * u;
+    if (mode != 2 || i0 == i1) {
+        for (int c = 0; c < 3; c++) {
+            r.t[c] = a.t[c] + (b.t[c] - a.t[c]) * u;
+            r.s[c] = a.s[c] + (b.s[c] - a.s[c]) * u;
+        }
+        quat_slerp(a.q, b.q, u, r.q);
+        trs_compose(&r, out);
+        return;
     }
-    quat_slerp(a.q, b.q, u, r.q);
+    /* neighbor keys for the tangents (clamped reads; the tangent
+     * helpers ignore a side that does not exist) */
+    int n = times->count;
+    Trs am, bp;
+    trs_decompose(values->data
+                      + (size_t)(i0 > 0 ? i0 - 1 : 0) * 16, &am);
+    trs_decompose(values->data
+                      + (size_t)(i1 + 1 < n ? i1 + 1 : n - 1) * 16,
+                  &bp);
+    float dt = times->data[i1] - times->data[i0];
+    for (int c = 0; c < 3; c++) {
+        float mt0 = keyframe_tangent(times, i0, a.t[c], am.t[c],
+                                     b.t[c]);
+        float mt1 = keyframe_tangent(times, i1, b.t[c], a.t[c],
+                                     bp.t[c]);
+        r.t[c] = keyframe_hermite(a.t[c], b.t[c], mt0, mt1, dt, u);
+        float ms0 = keyframe_tangent(times, i0, a.s[c], am.s[c],
+                                     b.s[c]);
+        float ms1 = keyframe_tangent(times, i1, b.s[c], a.s[c],
+                                     bp.s[c]);
+        r.s[c] = keyframe_hermite(a.s[c], b.s[c], ms0, ms1, dt, u);
+    }
+    float w0[3], w1[3];
+    quat_angular_velocity(times, i0, a.q, am.q, b.q, w0);
+    quat_angular_velocity(times, i1, b.q, a.q, bp.q, w1);
+    quat_catmull(a.q, b.q, w0, w1, dt, u, r.q);
     trs_compose(&r, out);
 }
 

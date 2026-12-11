@@ -3571,8 +3571,10 @@ python3 tools/render.py examples/geometry.scene --azimuth 60
 python3 tools/render.py build/uv_projections_globe_baked.glb
 python3 tools/render.py build/uv_projections_crate_baked.glb
 
-# アニメーションGIFプレビュー
+# アニメーションGIFプレビュー（instances・instanced展開・
+# geometry出力のすべてを描く。v1.15でgeometry主体シーンも対象）
 python3 tools/preview_gif.py examples/pendulum.scene
+python3 tools/preview_gif.py experiments/exp_m_karakuri.scene --frames 49 --dt 0.25
 
 # シミュレーション（二重振り子）: 任意時刻評価とキャッシュ統計
 python3 dcc.py run examples/double_pendulum.scene --time 10 --sim-stats

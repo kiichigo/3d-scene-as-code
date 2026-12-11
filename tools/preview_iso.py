@@ -406,12 +406,22 @@ def write_png(path, faces, grid, width):
     img.save(path)
 
 
+IDENTITY = [1.0, 0, 0, 0, 0, 1.0, 0, 0,
+            0, 0, 1.0, 0, 0, 0, 0, 1.0]
+
+
 def parse_instances_text(text):
     """Instance tuples from scene stdout, expanding instanced
     blocks (v1.14): a bound element carries its prototype
     geometry as the fourth tuple entry, scoped to its block
     (a same-kind element outside the block stays a box, as in
-    the playground v1.13). Shared with preview_gif."""
+    the playground v1.13). Plain geometry output blocks become
+    identity-matrix tuples carrying the mesh as the fourth
+    entry, so geometry-subject scenes draw in the preview and
+    the GIF instead of silently vanishing (experiment 12:
+    preview_gif drew only the tatami instances of a
+    geometry-subject doll and still exited normally). Shared
+    with preview_gif."""
     instances = []
     lines = text.splitlines()
     i = 0
@@ -419,6 +429,30 @@ def parse_instances_text(text):
         parts = lines[i].split()
         i += 1
         if not parts:
+            continue
+        if parts[0] == "geometry" and len(parts) >= 4:
+            name = None if parts[1] == "(none)" else parts[1]
+            nv, nf = int(parts[2]), int(parts[3])
+            geo = (name, [], [], [], [], [], [], [], None)
+            while i < len(lines) and \
+                    lines[i].split()[:1] == ["geometry_material"]:
+                p = lines[i].split(); i += 1
+                geo[3].append(tuple(float(x) for x in p[1:9])
+                              + (0.0,) * (9 - len(p)))
+            while i < len(lines) and \
+                    lines[i].split()[:1] == ["geometry_path"]:
+                geo[6].append(lines[i].split()[1]); i += 1
+            for _ in range(nv):
+                p = lines[i].split(); i += 1
+                geo[1].append(tuple(float(x) for x in p[1:4]))
+                if len(p) >= 6:
+                    geo[5].append((float(p[4]), float(p[5])))
+            for _ in range(nf):
+                p = lines[i].split(); i += 1
+                geo[2].append(tuple(int(x) for x in p[1:4]))
+                geo[4].append(int(p[4]) if len(p) > 4 else -1)
+                geo[7].append(int(p[5]) if len(p) > 5 else -1)
+            instances.append((name, IDENTITY, None, geo))
             continue
         if parts[0] == "instanced":
             group, i = parse_instanced_block(lines, i - 1)

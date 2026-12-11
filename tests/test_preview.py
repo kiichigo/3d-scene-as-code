@@ -102,3 +102,23 @@ instance shelf/book 1 0 0 0 0 1 0 0 0 0 1 0 4 0 0 1
 insts = iso.parse_instances_text(text)
 assert [i[3] is not None for i in insts] == [True, False, False], insts
 print("preview instanced block scoping ok")
+
+# parser: plain geometry output draws as mesh, not dropped
+# (experiment 12: preview_gif silently drew only the instances
+# of a geometry-subject scene and exited normally)
+text = """geometry world 3 1
+geometry_material 0.5 0.05 0.05 1 0.6
+vertex -0.5 -0.5 0.5
+vertex 0.5 -0.5 0.5
+vertex 0 0.5 0.5
+face 0 1 2 0
+instance tatami 1 0 0 0 0 1 0 0 0 0 1 0 0 -1 0 1
+"""
+insts = iso.parse_instances_text(text)
+assert len(insts) == 2, insts
+assert insts[0][0] == "world" and insts[0][3] is not None
+assert insts[1][3] is None
+faces = iso.collect_faces(insts)
+assert any(len(f[1]) == 3 for f in faces), faces
+assert any(len(f[1]) == 4 for f in faces), faces
+print("preview geometry output ok")

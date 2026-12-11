@@ -6889,7 +6889,14 @@ void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
  * the matrix: exact for rigid + uniform scale, a conservative
  * underestimate otherwise (sign stays exact, which is what mesh
  * extraction mostly needs; interpolation accuracy degrades under
- * strong non-uniform scale).
+ * strong non-uniform scale). Domain warps (v1.06: twist / bend /
+ * mirror) evaluate the child at the warped point with no distance
+ * rescaling: the sign is exact, the magnitude is distorted by the
+ * warp Jacobian (mirror is an exact SDF; twist shears by up to
+ * sqrt(1 + (rate * r)^2) at radius r; bend stretches tangentially
+ * by rho / R at distance rho from the center of curvature). The
+ * gradient is the exact derivative of the value as defined, so
+ * its length exposes the distortion.
  *
  * Extraction bounds are explicit (field_to_geometry takes min/max
  * corners): a field may be infinite (plane, repeat), so there is
@@ -6903,7 +6910,7 @@ enum {
     FIELD_CYLINDER, FIELD_PLANE, FIELD_UNION, FIELD_INTERSECT,
     FIELD_SUBTRACT, FIELD_SMOOTH_UNION, FIELD_SMOOTH_SUBTRACT,
     FIELD_SMOOTH_INTERSECT, FIELD_OFFSET, FIELD_REPEAT,
-    FIELD_TRANSFORM
+    FIELD_TRANSFORM, FIELD_TWIST, FIELD_BEND, FIELD_MIRROR
 };
 
 typedef struct RtField {
@@ -6979,6 +6986,74 @@ static float field_smin(float a, float b, float k) {
 static float field_smax(float a, float b, float k) {
     if (k <= 0.0f) return a > b ? a : b;
     return -field_smin(-a, -b, k);
+}
+
+/* Domain warps (v1.06): twist / bend / mirror evaluate the child
+ * at q = phi(p), where phi is the inverse of the shape-space
+ * deformation, so the solid is the deformed child solid and the
+ * sign is exact. No distance rescaling (see the header comment
+ * for the distortion each warp introduces).
+ *
+ * twist(rate): rotation about Y whose angle grows with height.
+ * The cross-section at height y is the child cross-section
+ * rotated by mat4_rotation_y(rate * y), so phi rotates p back
+ * by that angle. Radius and height are preserved.
+ * bend(rate): the X axis bends toward +Y for rate > 0 (toward
+ * -Y for rate < 0), arc-length preserving on the axis itself:
+ * the child point (x, 0, z) lands at angle rate * x on the
+ * circle of radius 1 / |rate| tangent to the X axis at the
+ * origin. phi recovers (angle / rate, signed radial offset).
+ * The center of curvature (0, 1 / rate, z) is singular: phi
+ * maps it to (0, 1 / rate, z) by convention and the gradient
+ * there is zero. rate == 0 is the identity.
+ * mirror(normal): fold across the plane through the origin
+ * with the given normal (stored normalized). The effective
+ * solid is the child solid's kept half (dot(p, n) >= 0) plus
+ * its reflection; child material in the folded half is never
+ * sampled. Authors build a half shape in the kept half. */
+static void field_warp_point(const RtField *f, float x, float y,
+                             float z, float q[3]) {
+    switch (f->kind) {
+    case FIELD_TWIST: {
+        float theta = f->p[0] * y;
+        float c = rt_cosf(theta), s = rt_sinf(theta);
+        q[0] = c * x - s * z;
+        q[1] = y;
+        q[2] = s * x + c * z;
+        return;
+    }
+    case FIELD_BEND: {
+        float k = f->p[0];
+        if (k == 0.0f) {
+            q[0] = x; q[1] = y; q[2] = z;
+            return;
+        }
+        float u = k * x, v = 1.0f - k * y;
+        float rt = sqrtf(u * u + v * v);
+        if (!(rt > 0.0f)) {
+            q[0] = 0.0f; q[1] = 1.0f / k; q[2] = z;
+            return;
+        }
+        q[0] = rt_atan2f(u, v) / k;
+        q[1] = (1.0f - rt) / k;
+        q[2] = z;
+        return;
+    }
+    case FIELD_MIRROR: {
+        float d = f->p[0] * x + f->p[1] * y + f->p[2] * z;
+        if (d < 0.0f) {
+            q[0] = x - 2.0f * d * f->p[0];
+            q[1] = y - 2.0f * d * f->p[1];
+            q[2] = z - 2.0f * d * f->p[2];
+        } else {
+            q[0] = x; q[1] = y; q[2] = z;
+        }
+        return;
+    }
+    default:
+        q[0] = x; q[1] = y; q[2] = z;
+        return;
+    }
 }
 
 static float field_eval_exact(const RtField *f, float x, float y,
@@ -7070,6 +7145,13 @@ static float field_eval_exact(const RtField *f, float x, float y,
         float qz = m[2] * x + m[6] * y + m[10] * z + m[14];
         return field_eval_exact(f->a, qx, qy, qz) * f->p[0];
     }
+    case FIELD_TWIST:
+    case FIELD_BEND:
+    case FIELD_MIRROR: {
+        float q[3];
+        field_warp_point(f, x, y, z, q);
+        return field_eval_exact(f->a, q[0], q[1], q[2]);
+    }
     }
     return INFINITY;
 }
@@ -7104,6 +7186,19 @@ static float field_eval_exact(const RtField *f, float x, float y,
  *                   children's solids)
  *   offset r > 0    the child's, box expanded by r / factor
  *   repeat / plane  infinite box (the solid is unbounded)
+ *   twist           child factor: phi preserves radius and
+ *                   height, the solid box is the cylinder hull
+ *                   of the child box, and dist(phi(p), child
+ *                   box) >= dist(p, hull) outside it
+ *   mirror          child factor: phi is a fold isometry and
+ *                   the solid box covers the child box and its
+ *                   reflection, so the same distance argument
+ *                   as twist applies
+ *   bend            child factor * kappa, kappa < 1 from the
+ *                   forward bend's Lipschitz constant (see the
+ *                   FIELD_BEND case): the tangential stretch
+ *                   |1 - rate * y| is unbounded on the inside
+ *                   of the bend, so no factor-1 bound exists
  *   transform       child factor * scale / ||M||_F: the distance
  *                   scale already stored in p[0] is the smallest
  *                   column length, and the Frobenius norm bounds
@@ -7173,6 +7268,37 @@ static void field_bbox_copy(RtField *f, const RtField *src) {
         f->bmx[axis] = src->bmx[axis];
     }
     f->lb_factor = src->lb_factor;
+}
+
+/* Range of sin and cos over [lo, hi] (radians, lo <= hi), for
+ * the bend solid box. Double arithmetic; the caller pads. */
+static void field_sin_cos_range(double lo, double hi,
+                                double *slo, double *shi,
+                                double *clo, double *chi) {
+    const double pi = 3.14159265358979323846;
+    if (!(hi - lo < 2.0 * pi)) {
+        *slo = *clo = -1.0;
+        *shi = *chi = 1.0;
+        return;
+    }
+    *slo = *shi = rt_dsin(lo);
+    *clo = *chi = rt_dcos(lo);
+    double s = rt_dsin(hi), c = rt_dcos(hi);
+    if (s < *slo) *slo = s;
+    if (s > *shi) *shi = s;
+    if (c < *clo) *clo = c;
+    if (c > *chi) *chi = c;
+    /* Interior extrema at pi/2 + n*pi (sin) and n*pi (cos). */
+    double bases[4] = {0.5 * pi, 1.5 * pi, 0.0, pi};
+    for (int i = 0; i < 4; i++) {
+        double n = ceil((lo - bases[i]) / (2.0 * pi));
+        if (bases[i] + 2.0 * pi * n <= hi) {
+            if (i == 0) *shi = 1.0;
+            else if (i == 1) *slo = -1.0;
+            else if (i == 2) *chi = 1.0;
+            else *clo = -1.0;
+        }
+    }
 }
 
 /* m is the forward matrix for FIELD_TRANSFORM, else NULL. */
@@ -7392,6 +7518,151 @@ static void field_finish(RtField *f, const float *m) {
             if (!(f->p[axis] <= 0.0f)) goto infinite;
         field_bbox_copy(f, a);
         return;
+    case FIELD_TWIST: {
+        if (field_bbox_nan(a) || !isfinite(f->p[0])) break;
+        if (field_bbox_empty(a)) { field_bbox_set_empty(f); return; }
+        if (!field_bbox_finite(a)) break;
+        /* phi preserves radius and height, so the solid lies in
+         * the cylinder hull of the child box. The factor is the
+         * child's: outside the hull, dist(phi(p), child box)
+         * >= dist(p, hull), because phi(p) has the same radius
+         * and height as p and every child-box point has radius
+         * at most R (the xz excess of p over the hull is at most
+         * the radial excess r - R). */
+        float ex = fabsf(a->bmn[0]) > fabsf(a->bmx[0])
+            ? fabsf(a->bmn[0]) : fabsf(a->bmx[0]);
+        float ez = fabsf(a->bmn[2]) > fabsf(a->bmx[2])
+            ? fabsf(a->bmn[2]) : fabsf(a->bmx[2]);
+        float r = sqrtf(ex * ex + ez * ez);
+        mn[0] = -r; mx[0] = r;
+        mn[1] = a->bmn[1]; mx[1] = a->bmx[1];
+        mn[2] = -r; mx[2] = r;
+        float bx[3] = {mx[0], mx[1], mx[2]};
+        field_bbox_set(f, mn, bx, a->lb_factor);
+        return;
+    }
+    case FIELD_MIRROR: {
+        if (field_bbox_nan(a)) break;
+        if (field_bbox_empty(a)) { field_bbox_set_empty(f); return; }
+        if (!field_bbox_finite(a)) break;
+        /* Solid box covers the child box and its reflection.
+         * The factor is the child's: phi(p) is p or its
+         * reflection, so dist(phi(p), child box) is one of
+         * dist(p, child box) / dist(p, reflected box), both at
+         * least dist(p, solid box). */
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = INFINITY;
+            mx[axis] = -INFINITY;
+        }
+        for (int corner = 0; corner < 8; corner++) {
+            float q[3];
+            for (int axis = 0; axis < 3; axis++)
+                q[axis] = (corner & (1 << axis))
+                    ? a->bmx[axis] : a->bmn[axis];
+            float d = f->p[0] * q[0] + f->p[1] * q[1]
+                + f->p[2] * q[2];
+            for (int axis = 0; axis < 3; axis++) {
+                float refl = q[axis] - 2.0f * d * f->p[axis];
+                float lo = q[axis] < refl ? q[axis] : refl;
+                float hi = q[axis] > refl ? q[axis] : refl;
+                if (lo < mn[axis]) mn[axis] = lo;
+                if (hi > mx[axis]) mx[axis] = hi;
+            }
+        }
+        field_bbox_set(f, mn, mx, a->lb_factor);
+        return;
+    }
+    case FIELD_BEND: {
+        float k = f->p[0];
+        if (field_bbox_nan(a) || !isfinite(k)) break;
+        if (field_bbox_empty(a)) { field_bbox_set_empty(f); return; }
+        if (k == 0.0f) { field_bbox_copy(f, a); return; }
+        if (!field_bbox_finite(a)) break;
+        /* Solid box: the forward bend maps (x, y) to
+         * ((1 - k y) sin(k x) / k, (1 - (1 - k y) cos(k x)) / k),
+         * so with a = 1 - k y ranging over an interval and
+         * sin / cos over the angle interval, interval products
+         * give a conservative box (z is unchanged).
+         *
+         * Lower-bound factor kappa < 1: writing q = phi(p) and
+         * b for the nearest child-box point to q, dist(p, box)
+         * <= |p - F(b)| <= Lip(F on segment q-b) * dist(q,
+         * child box), where F is the forward bend with singular
+         * values |1 - k y| (tangential), 1, 1. In the flipped
+         * coordinates y~ = sign(k) y (bend toward +y~), with
+         * kk = |k|: if q.y~ >= y0~ the segment stays at
+         * y~ >= y0~ and q.y~ <= 1/kk, so Lip <= max(1,
+         * |1 - kk y0~|, |1 - kk y1~|). If q.y~ < y0~ then p is
+         * at distance rho > 1/kk - y0~ from the center of
+         * curvature, Lip <= max(1, |1 - kk y1~|, kk rho), and
+         * dist(q, child box) >= rho - (1/kk - y0~) while
+         * dist(p, box) <= rho + dist(center, box); kappa is
+         * the better of the two ratio bounds at their crossing.
+         * A 0.9 shrink absorbs float rounding in the box and
+         * factor arithmetic (field_bbox_set shrinks further). */
+        double kd = k;
+        double th_lo = kd * a->bmn[0], th_hi = kd * a->bmx[0];
+        if (th_lo > th_hi) { double t = th_lo; th_lo = th_hi; th_hi = t; }
+        double slo, shi, clo, chi;
+        field_sin_cos_range(th_lo, th_hi, &slo, &shi, &clo, &chi);
+        double a_lo = 1.0 - kd * a->bmx[1];
+        double a_hi = 1.0 - kd * a->bmn[1];
+        if (a_lo > a_hi) { double t = a_lo; a_lo = a_hi; a_hi = t; }
+        double prod[4] = {a_lo * slo, a_lo * shi,
+                          a_hi * slo, a_hi * shi};
+        double p_lo = prod[0], p_hi = prod[0];
+        for (int i = 1; i < 4; i++) {
+            if (prod[i] < p_lo) p_lo = prod[i];
+            if (prod[i] > p_hi) p_hi = prod[i];
+        }
+        double x_lo = p_lo / kd, x_hi = p_hi / kd;
+        if (x_lo > x_hi) { double t = x_lo; x_lo = x_hi; x_hi = t; }
+        prod[0] = a_lo * clo; prod[1] = a_lo * chi;
+        prod[2] = a_hi * clo; prod[3] = a_hi * chi;
+        p_lo = p_hi = prod[0];
+        for (int i = 1; i < 4; i++) {
+            if (prod[i] < p_lo) p_lo = prod[i];
+            if (prod[i] > p_hi) p_hi = prod[i];
+        }
+        double y_lo = (1.0 - p_hi) / kd, y_hi = (1.0 - p_lo) / kd;
+        if (y_lo > y_hi) { double t = y_lo; y_lo = y_hi; y_hi = t; }
+        mn[0] = (float)x_lo; mx[0] = (float)x_hi;
+        mn[1] = (float)y_lo; mx[1] = (float)y_hi;
+        mn[2] = a->bmn[2];   mx[2] = a->bmx[2];
+        double kk = fabs(kd);
+        double sgn = kd > 0.0 ? 1.0 : -1.0;
+        double y0t = sgn > 0.0 ? a->bmn[1] : -a->bmx[1];
+        double y1t = sgn > 0.0 ? a->bmx[1] : -a->bmn[1];
+        double wy0t = sgn > 0.0 ? y_lo : -y_hi;
+        double wy1t = sgn > 0.0 ? y_hi : -y_lo;
+        /* dist(center (0, 1/kk, 0), solid box) in flipped space */
+        double cdx = x_lo > 0.0 ? x_lo : (x_hi < 0.0 ? -x_hi : 0.0);
+        double cdy = wy0t > 1.0 / kk ? wy0t - 1.0 / kk
+            : (wy1t < 1.0 / kk ? 1.0 / kk - wy1t : 0.0);
+        double cdz = mn[2] > 0.0f ? mn[2]
+            : (mx[2] < 0.0f ? -mx[2] : 0.0);
+        double c2 = sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
+        double lip1 = fabs(1.0 - kk * y1t);
+        if (lip1 < 1.0) lip1 = 1.0;
+        double kappa = 1.0;
+        if (y0t <= 1.0 / kk) {
+            double lip0 = fabs(1.0 - kk * y0t);
+            if (lip0 < lip1) lip0 = lip1;
+            kappa = 1.0 / lip0;
+        }
+        double big_a = 1.0 / kk - y0t;
+        double rho = ((kk * big_a + 1.0)
+            + sqrt((kk * big_a + 1.0) * (kk * big_a + 1.0)
+                   + 4.0 * kk * c2)) / (2.0 * kk);
+        double f_bound = 1.0 / (lip1 > kk * rho ? lip1 : kk * rho);
+        double g_bound = (rho - big_a) / (rho + c2);
+        double kappa_b = f_bound < g_bound ? f_bound : g_bound;
+        if (kappa_b < kappa) kappa = kappa_b;
+        if (!(kappa > 0.0) || !isfinite(kappa)) kappa = 0.0;
+        field_bbox_set(f, mn, mx,
+                       (float)(a->lb_factor * kappa * 0.9));
+        return;
+    }
     case FIELD_TRANSFORM: {
         float scale = f->p[0];
         if (field_bbox_nan(a)) break;
@@ -7584,6 +7855,40 @@ RtField *rt_field_offset(RtField *a, float r) {
 RtField *rt_field_repeat(RtField *a, float px, float py, float pz) {
     RtField *f = field_node(FIELD_REPEAT, a, NULL);
     f->p[0] = px; f->p[1] = py; f->p[2] = pz;
+    field_finish(f, NULL);
+    return f;
+}
+
+/* Twist about Y: cross-section at height y rotated by
+ * mat4_rotation_y(rate * y) relative to the child. */
+RtField *rt_field_twist(RtField *a, float rate) {
+    RtField *f = field_node(FIELD_TWIST, a, NULL);
+    f->p[0] = rate;
+    field_finish(f, NULL);
+    return f;
+}
+
+/* Bend the X axis toward +Y (rate > 0) or -Y (rate < 0),
+ * arc-length preserving on the axis; rate == 0 is identity. */
+RtField *rt_field_bend(RtField *a, float rate) {
+    RtField *f = field_node(FIELD_BEND, a, NULL);
+    f->p[0] = rate;
+    field_finish(f, NULL);
+    return f;
+}
+
+/* Mirror fold across the plane through the origin with the
+ * given normal (normalized here; a zero normal falls back to
+ * +X, the common symmetry plane). The kept half is
+ * dot(p, n) >= 0. */
+RtField *rt_field_mirror(RtField *a, float nx, float ny, float nz) {
+    float len = sqrtf(nx * nx + ny * ny + nz * nz);
+    RtField *f = field_node(FIELD_MIRROR, a, NULL);
+    if (len > 0.0f) {
+        f->p[0] = nx / len; f->p[1] = ny / len; f->p[2] = nz / len;
+    } else {
+        f->p[0] = 1.0f;
+    }
     field_finish(f, NULL);
     return f;
 }
@@ -8080,6 +8385,17 @@ static FieldClip field_eval_clip(const RtField *f, float x, float y,
         }
         return field_eval_clip(f->a, q[0], q[1], q[2], lo, hi);
     }
+    case FIELD_TWIST:
+    case FIELD_BEND:
+    case FIELD_MIRROR: {
+        /* Value is the child value at the warped point,
+         * unscaled, so the window passes through unchanged
+         * (like repeat). Pruning at this node uses the solid
+         * box / lower-bound factor from field_finish. */
+        float q[3];
+        field_warp_point(f, x, y, z, q);
+        return field_eval_clip(f->a, q[0], q[1], q[2], lo, hi);
+    }
     case FIELD_TRANSFORM: {
         float scale = f->p[0];
         if (!(scale > 0.0f) || !isfinite(scale))
@@ -8380,6 +8696,62 @@ static FieldGrad field_eval_grad(const RtField *f, float x, float y,
         }
         return field_eval_grad(f->a, q[0], q[1], q[2]);
     }
+    case FIELD_TWIST: {
+        /* Chain rule through phi: with theta = rate * y and
+         * q = phi(p), dq/dx and dq/dz are the rotation columns
+         * and dq/dy = (-rate * q.z, 1, rate * q.x) (the shear
+         * term; it is what makes the gradient length exceed 1
+         * away from the axis). */
+        float q[3];
+        field_warp_point(f, x, y, z, q);
+        FieldGrad rc = field_eval_grad(f->a, q[0], q[1], q[2]);
+        float theta = f->p[0] * y;
+        float c = rt_cosf(theta), s = rt_sinf(theta);
+        return field_grad_make(rc.v,
+            c * rc.g[0] + s * rc.g[2],
+            rc.g[1] + f->p[0] * (q[0] * rc.g[2] - q[2] * rc.g[0]),
+            -s * rc.g[0] + c * rc.g[2]);
+    }
+    case FIELD_BEND: {
+        /* Chain rule through phi: with u = k x, v = 1 - k y,
+         * rt = |(u, v)|, the Jacobian rows are
+         * dq.x/dp = (v, u) / rt^2 and dq.y/dp = (-u, v) / rt
+         * (singular values 1 / rt tangentially, 1 radially:
+         * inside the bend rt < 1 and the gradient stretches).
+         * At the center of curvature rt == 0 and the gradient
+         * is zero by convention, like the sphere center. */
+        float k = f->p[0];
+        if (k == 0.0f) return field_eval_grad(f->a, x, y, z);
+        float q[3];
+        field_warp_point(f, x, y, z, q);
+        FieldGrad rc = field_eval_grad(f->a, q[0], q[1], q[2]);
+        float u = k * x, v = 1.0f - k * y;
+        float rt = sqrtf(u * u + v * v);
+        if (!(rt > 0.0f))
+            return field_grad_make(rc.v, 0.0f, 0.0f, 0.0f);
+        float d = rt * rt;
+        return field_grad_make(rc.v,
+            (v / d) * rc.g[0] - (u / rt) * rc.g[1],
+            (u / d) * rc.g[0] + (v / rt) * rc.g[1],
+            rc.g[2]);
+    }
+    case FIELD_MIRROR: {
+        /* Fold isometry: on the folded side the gradient is
+         * the child gradient reflected across the plane. On
+         * the plane itself (d == 0) the kept side's gradient
+         * is returned (deterministic subgradient). */
+        float q[3];
+        field_warp_point(f, x, y, z, q);
+        FieldGrad rc = field_eval_grad(f->a, q[0], q[1], q[2]);
+        float d = f->p[0] * x + f->p[1] * y + f->p[2] * z;
+        if (d >= 0.0f) return rc;
+        float gn = f->p[0] * rc.g[0] + f->p[1] * rc.g[1]
+            + f->p[2] * rc.g[2];
+        return field_grad_make(rc.v,
+            rc.g[0] - 2.0f * gn * f->p[0],
+            rc.g[1] - 2.0f * gn * f->p[1],
+            rc.g[2] - 2.0f * gn * f->p[2]);
+    }
     case FIELD_TRANSFORM: {
         const float *m = f->inv;
         float qx = m[0] * x + m[4] * y + m[8] * z + m[12];
@@ -8452,7 +8824,8 @@ static void edge_cache_grow(EdgeCache *c) {
     for (int i = 0; i < c->cap; i++) c->keys[i] = -1;
     for (int i = 0; i < old_cap; i++) {
         if (old_keys[i] < 0) continue;
-        unsigned h = (unsigned)(old_keys[i] * 2654435761LL)
+        unsigned h = (unsigned)((unsigned long long)old_keys[i]
+                                * 2654435761ULL)
                    & (unsigned)(c->cap - 1);
         while (c->keys[h] >= 0) h = (h + 1) & (unsigned)(c->cap - 1);
         c->keys[h] = old_keys[i];
@@ -8472,7 +8845,8 @@ static int edge_vertex(EdgeCache *c, GeomBuilder *b,
     long long hi = ga < gb ? gb : ga;
     long long key = (lo << 32) | (unsigned int)hi;
     if ((c->count + 1) * 2 > c->cap) edge_cache_grow(c);
-    unsigned h = (unsigned)(key * 2654435761LL) & (unsigned)(c->cap - 1);
+    unsigned h = (unsigned)((unsigned long long)key
+                            * 2654435761ULL) & (unsigned)(c->cap - 1);
     while (c->keys[h] >= 0 && c->keys[h] != key)
         h = (h + 1) & (unsigned)(c->cap - 1);
     if (c->keys[h] == key) return c->verts[h];

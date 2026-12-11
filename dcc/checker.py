@@ -612,6 +612,16 @@ BUILTINS = {
     #   grow (r > 0) / shrink by r; rounds convex edges
     "field_repeat": [(["field", "vec3"], "field")],
     #   domain repetition; period component <= 0 = no repeat there
+    "field_twist": [(["field", "f32"], "field")],
+    #   domain warp (v1.06): twist about Y, cross-section at
+    #   height y rotated by rate * y radians
+    "field_bend": [(["field", "f32"], "field")],
+    #   bend the X axis toward +Y (rate > 0) / -Y (rate < 0),
+    #   arc-length preserving on the axis; rate 0 = identity
+    "field_mirror": [(["field", "vec3"], "field")],
+    #   mirror fold across the plane through the origin with
+    #   the given normal; kept half is dot(p, n) >= 0, build
+    #   the half shape there
     "field_eval": [(["field", "vec3"], "f32")],
     #   signed distance at a point (negative inside); for asserts
     "field_gradient": [(["field", "vec3"], "vec3")],

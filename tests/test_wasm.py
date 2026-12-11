@@ -80,7 +80,10 @@ def main():
                  ["--frames", "24", "--dt", "0.3333333"]),
                 # field gradient + smooth intersect (v1.05):
                 # analytic tree differentiation and smax blend
-                ("examples/field_gradient.scene", [])]:
+                ("examples/field_gradient.scene", []),
+                # domain warps (v1.06): twist/bend/mirror point
+                # mapping (atan2 in bend) and warp gradients
+                ("examples/field_warp.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

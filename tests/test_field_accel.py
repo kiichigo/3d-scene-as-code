@@ -44,7 +44,11 @@ scene {
 # smooth-intersect clip (v1.05, dual window propagation) and the
 # analytic gradient (lower-bound pruning of losing subtrees) are
 # exercised on the same large tree: both must stay byte-identical
-# to the unpruned walk.
+# to the unpruned walk. Domain warps (v1.06: twist / bend /
+# mirror) get their own large unions below, so their solid-box
+# lower bounds (child factor for twist/mirror, Lipschitz kappa
+# for bend) prune BVH leaves and gradient subtrees on the same
+# byte-identical terms.
 COMPLEX = """
 scene {
   let balls = collect i in range(200) {
@@ -77,6 +81,25 @@ scene {
   let cmesh = field_to_geometry(clipped,
     vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 32.0);
   output geometry_volume(cmesh);
+  let twisted = collect i in range(40) {
+    let x = -1.05 + 2.1 * mod(f32(i), 8.0) / 7.0;
+    let y = -0.75 + 1.5 * f32(i / 8) / 4.0;
+    mat4_translation(vec3(x, y, 0.55))
+      * field_twist(field_box(vec3(0.16, 0.34, 0.16)), 2.0)
+  };
+  let bent = collect i in range(30) {
+    let y = -0.9 + 1.8 * f32(i) / 29.0;
+    mat4_translation(vec3(0.0, y, -0.55))
+      * field_bend(field_box(vec3(1.8, 0.09, 0.12)), 0.55)
+  };
+  let mirrored = field_mirror(
+    mat4_translation(vec3(0.45, -0.4, 0.0)) * field_sphere(0.3),
+    vec3(1.0, 0.35, 0.0));
+  let warp_shape = field_union(twisted,
+                               field_union(bent, mirrored));
+  let wmesh = field_to_geometry(warp_shape,
+    vec3(-1.5, -1.3, -1.0), vec3(1.5, 1.3, 1.0), 40.0);
+  output geometry_volume(wmesh);
   for i in range(500) {
     let x = -1.2 + 2.4 * mod(f32(i), 10.0) / 9.0;
     let y = -1.2 + 2.4 * mod(f32(i / 10), 10.0) / 9.0;
@@ -85,6 +108,8 @@ scene {
     output field_eval(clipped, vec3(x, y, z));
     output field_gradient(shape, vec3(x, y, z));
     output field_gradient(clipped, vec3(x, y, z));
+    output field_eval(warp_shape, vec3(x, y, z));
+    output field_gradient(warp_shape, vec3(x, y, z));
   }
 }
 """

@@ -361,6 +361,9 @@ class Codegen:
             "declare ptr @rt_field_smooth_intersect(ptr, ptr, float)",
             "declare ptr @rt_field_offset(ptr, float)",
             "declare ptr @rt_field_repeat(ptr, float, float, float)",
+            "declare ptr @rt_field_twist(ptr, float)",
+            "declare ptr @rt_field_bend(ptr, float)",
+            "declare ptr @rt_field_mirror(ptr, float, float, float)",
             "declare float @rt_field_eval(ptr, float, float, float)",
             "declare void @rt_field_gradient(ptr, float, float, "
             "float, ptr)",
@@ -2405,7 +2408,8 @@ class Codegen:
                     + ", ".join(f"float {a}" for a in args) + ")")
             return t
         if name in ("field_smooth_union", "field_smooth_subtract",
-                    "field_smooth_intersect", "field_offset"):
+                    "field_smooth_intersect", "field_offset",
+                    "field_twist", "field_bend"):
             t = fb.fresh("field")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     + (f"ptr {args[1]}, " if len(args) == 3 else "")
@@ -2430,7 +2434,7 @@ class Codegen:
                 vals.append(v)
             return self.build_vec3(fb, vals)
         if name in ("field_box", "field_repeat", "field_plane",
-                    "field_capsule", "field_eval",
+                    "field_capsule", "field_eval", "field_mirror",
                     "field_to_geometry", "field_to_splats"):
             # vec3 arguments are passed component-wise, like
             # geometry_box / splats_one

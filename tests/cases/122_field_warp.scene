@@ -1,0 +1,147 @@
+// Domain warps (v1.06): field_twist / field_bend / field_mirror.
+// Each evaluates the child at a warped point q = phi(p) with no
+// distance rescaling: the sign is exact, the magnitude is
+// distorted by the warp Jacobian (mirror is an exact SDF; twist
+// shears with radius; bend stretches tangentially inside the
+// bend). field_gradient is the exact derivative of the value as
+// defined, shear/stretch terms included, so its length exposes
+// the distortion. Solid box / lower-bound metadata for the
+// accelerated evaluator: twist and mirror keep the child factor,
+// bend gets a Lipschitz-derived kappa < 1 (byte-identical
+// accelerated output is pinned in tests/test_field_accel.py).
+
+// Central-difference gradient from field_eval, for cross-checks.
+compound fd(f: field, p: vec3) -> (g: vec3) {
+  let e = 0.001;
+  return vec3(
+    (field_eval(f, p + vec3(e, 0.0, 0.0))
+     - field_eval(f, p - vec3(e, 0.0, 0.0))) / (2.0 * e),
+    (field_eval(f, p + vec3(0.0, e, 0.0))
+     - field_eval(f, p - vec3(0.0, e, 0.0))) / (2.0 * e),
+    (field_eval(f, p + vec3(0.0, 0.0, e))
+     - field_eval(f, p - vec3(0.0, 0.0, e))) / (2.0 * e));
+}
+
+scene {
+  // --- twist: cross-section at height y rotated by rate * y ---
+  let col = field_box(vec3(0.6, 2.4, 0.6));
+  let twisted = field_twist(col, pi / 2.0);
+  // At y = 1 the section has turned a quarter turn, so the
+  // face that faced +X now faces -Z... in evaluation terms
+  // phi(0.3, 1, 0) = (0, 1, 0.3), on the child face.
+  output field_eval(twisted, vec3(0.3, 1.0, 0.0));
+  output field_eval(twisted, vec3(0.4, 1.0, 0.0));
+  output field_eval(twisted, vec3(0.0, 1.0, 0.3));
+  // At y = 0 there is no rotation; rate 0 is the identity.
+  assert "twist is identity at y = 0"
+    abs(field_eval(twisted, vec3(0.4, 0.0, 0.0))
+        - field_eval(col, vec3(0.4, 0.0, 0.0))) < 0.0001;
+  assert "twist rate 0 is identity"
+    abs(field_eval(field_twist(col, 0.0), vec3(0.4, 0.7, 0.1))
+        - field_eval(col, vec3(0.4, 0.7, 0.1))) < 0.0001;
+  // A sphere on the axis is twist-invariant, gradient included
+  // (the shear term cancels against the radial gradient).
+  let tsphere = field_twist(field_sphere(1.0), 1.0);
+  output field_gradient(tsphere, vec3(0.6, 0.8, 0.0));
+  // Off-axis child: gradient matches finite differences, and
+  // its length exceeds 1 (shear distortion made visible).
+  let toff = field_twist(
+    mat4_translation(vec3(0.5, 0.0, 0.0)) * field_sphere(0.45),
+    1.3);
+  assert "twist gradient matches finite differences"
+    length(field_gradient(toff, vec3(0.2, 0.9, 0.35))
+           - fd(toff, vec3(0.2, 0.9, 0.35)).g) < 0.01;
+  // Twist preserves volume (det of phi is 1).
+  let tmesh = field_to_geometry(twisted,
+    vec3(-0.8, -1.4, -0.8), vec3(0.8, 1.4, 0.8), 64.0);
+  assert "twisted column is closed" geometry_closed(tmesh);
+  assert "twist preserves volume"
+    abs(geometry_volume(tmesh) - 0.864) < 0.03;
+
+  // --- bend: X axis bends toward +Y, arc-length on the axis ---
+  let beam = field_box(vec3(3.0, 0.4, 0.4));
+  let bent = field_bend(beam, 0.5);
+  // Child centerline point x = 1 lands at angle 0.5 on the
+  // radius-2 circle: p = (sin(0.5) / 0.5, (1 - cos(0.5)) / 0.5).
+  let arc_p = vec3(sin(0.5) / 0.5, (1.0 - cos(0.5)) / 0.5, 0.0);
+  assert "bend centerline keeps half-thickness depth"
+    abs(field_eval(bent, arc_p) + 0.2) < 0.0001;
+  // Near the beam end the centerline has risen: child
+  // x = 1.4 lands at angle 0.7 on the arc, 0.1 from the
+  // end face.
+  output field_eval(bent,
+    vec3(sin(0.7) / 0.5, (1.0 - cos(0.7)) / 0.5, 0.0));
+  // Negative rate bends toward -Y (mirror image in y).
+  assert "bend sign flips the arc"
+    abs(field_eval(field_bend(beam, -0.5),
+                   vec3(arc_p.x, -arc_p.y, 0.0)) + 0.2) < 0.0001;
+  assert "bend rate 0 is identity"
+    abs(field_eval(field_bend(beam, 0.0), vec3(0.4, 0.3, 0.1))
+        - field_eval(beam, vec3(0.4, 0.3, 0.1))) < 0.0001;
+  // Gradient: exact derivative, finite-difference checked; on
+  // the inside of the bend the tangential stretch makes the
+  // length exceed 1 for a tangentially-facing surface.
+  assert "bend gradient matches finite differences"
+    length(field_gradient(bent, vec3(0.8, 0.35, 0.1))
+           - fd(bent, vec3(0.8, 0.35, 0.1)).g) < 0.01;
+  output field_gradient(bent, vec3(0.0, 0.2, 0.0));
+  // Symmetric beam: volume is preserved (the Jacobian factor
+  // 1 - rate * y integrates to the thickness over [-0.2, 0.2]).
+  let bmesh = field_to_geometry(bent,
+    vec3(-1.8, -0.5, -0.5), vec3(1.8, 1.1, 0.5), 72.0);
+  assert "bent beam is closed" geometry_closed(bmesh);
+  assert "bend preserves symmetric beam volume"
+    abs(geometry_volume(bmesh) - 0.48) < 0.02;
+  assert "bent beam ends rise"
+    geometry_bounds_max(bmesh).y > 0.6;
+
+  // --- mirror: fold across a plane through the origin ---
+  let half = mat4_translation(vec3(0.55, 0.0, 0.0))
+    * field_sphere(0.4);
+  let mirrored = field_mirror(half, vec3(1.0, 0.0, 0.0));
+  output field_eval(mirrored, vec3(-0.55, 0.0, 0.0));
+  output field_eval(mirrored, vec3(0.0, 0.0, 0.0));
+  // Gradient on the folded side is the reflected gradient.
+  output field_gradient(mirrored, vec3(-0.95, 0.0, 0.0));
+  assert "mirror is symmetric"
+    abs(field_eval(mirrored, vec3(-0.8, 0.2, 0.1))
+        - field_eval(mirrored, vec3(0.8, 0.2, 0.1))) < 0.0001;
+  assert "mirror gradient matches finite differences"
+    length(field_gradient(mirrored, vec3(-0.8, 0.2, 0.1))
+           - fd(mirrored, vec3(-0.8, 0.2, 0.1)).g) < 0.01;
+  // Diagonal plane: the copy of a sphere at +X across the
+  // x = y plane (normal (1, -1, 0)) sits at +Y. The normal
+  // need not be unit.
+  let diag = field_mirror(
+    mat4_translation(vec3(0.6, 0.0, 0.0)) * field_sphere(0.35),
+    vec3(2.0, -2.0, 0.0));
+  output field_eval(diag, vec3(0.0, 0.6, 0.0));
+  // Zero normal falls back to +X.
+  assert "mirror zero normal falls back to +X"
+    abs(field_eval(field_mirror(half, vec3(0.0, 0.0, 0.0)),
+                   vec3(-0.55, 0.0, 0.0)) + 0.4) < 0.0001;
+  // Child material in the folded half is never sampled: the
+  // effective solid is the kept half plus its reflection.
+  let crossing = field_mirror(
+    mat4_translation(vec3(0.1, 0.0, 0.0)) * field_sphere(0.4),
+    vec3(1.0, 0.0, 0.0));
+  output field_eval(crossing, vec3(-0.5, 0.0, 0.0));
+  // Two disjoint copies: volume doubles.
+  let mmesh = field_to_geometry(mirrored,
+    vec3(-1.2, -0.7, -0.7), vec3(1.2, 0.7, 0.7), 64.0);
+  assert "mirrored pair is closed" geometry_closed(mmesh);
+  assert "mirror doubles disjoint volume"
+    abs(geometry_volume(mmesh)
+        - 2.0 * 4.0 / 3.0 * pi * 0.064) < 0.02;
+
+  // Warps compose with CSG and each other.
+  let combo = field_mirror(
+    field_twist(field_box(vec3(0.5, 1.6, 0.5)), 0.9),
+    vec3(0.0, 0.0, 1.0));
+  assert "warp composition gradient matches finite differences"
+    length(field_gradient(combo, vec3(0.3, 0.6, -0.2))
+           - fd(combo, vec3(0.3, 0.6, -0.2)).g) < 0.01;
+  let empty_warp = field_bend(field_empty(), 0.5);
+  assert "warp of empty is empty"
+    field_eval(empty_warp, vec3(0.0, 0.0, 0.0)) > 1000.0;
+}

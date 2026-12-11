@@ -1,0 +1,91 @@
+// Domain warps (v1.06): field_twist / field_bend / field_mirror.
+//
+// Each warp evaluates the child field at a warped point
+// q = phi(p), so the solid is the deformed child solid and the
+// sign of the distance is exact. The magnitude is distorted by
+// the warp Jacobian (no rescaling): mirror is an exact SDF,
+// twist shears increasingly with radius, bend stretches
+// tangentially on the inside of the bend. field_gradient is
+// the exact derivative of the value as defined, so its length
+// shows the distortion; normalize() it for a surface normal.
+//
+// Left: a rounded square column twisted about Y (the section
+// at height y is rotated by rate * y). Center: a straight beam
+// bent into an arc (arc-length preserving on its axis, so the
+// ends rise by (1 - cos(rate * half_length)) / rate). Right:
+// a half figure built in x >= 0 and mirrored across x = 0 --
+// build the half shape in the kept half; child material in
+// the folded half is never sampled.
+
+scene {
+  note "field_twist"
+    "cross-section at height y rotated by rate*y about Y";
+  note "field_bend"
+    "X axis bends toward +Y, arc-length preserving on the axis";
+  note "field_mirror"
+    "fold across plane through origin; build half in kept half";
+
+  // --- twisted column ---
+  let column = field_twist(
+    field_offset(field_box(vec3(0.5, 2.2, 0.5)), 0.07), 1.15);
+  let column_mesh = field_to_geometry(column,
+    vec3(-0.75, -1.3, -0.75), vec3(0.75, 1.3, 0.75), 72.0);
+  assert "twisted column is closed" geometry_closed(column_mesh);
+  // Twist preserves volume (det of phi is 1): box 0.55 plus
+  // the 0.07 offset shell (Steiner terms) lands near 0.92;
+  // assert a bracket rather than a point value.
+  assert "twisted column volume in bracket"
+    geometry_volume(column_mesh) > 0.85
+      && geometry_volume(column_mesh) < 0.99;
+  // Radius and height are preserved by the twist.
+  assert "twist preserves height"
+    abs(geometry_bounds_max(column_mesh).y - 1.17) < 0.03;
+
+  // --- bent beam ---
+  let beam = field_bend(
+    field_offset(field_box(vec3(3.2, 0.32, 0.5)), 0.05), 0.5);
+  let beam_mesh = field_to_geometry(beam,
+    vec3(-1.9, -0.5, -0.6), vec3(1.9, 1.2, 0.6), 88.0);
+  assert "bent beam is closed" geometry_closed(beam_mesh);
+  // Centerline end (child x = 1.6) rises to
+  // (1 - cos(0.8)) / 0.5 = 0.607, plus half thickness.
+  assert "bent beam ends rise"
+    geometry_bounds_max(beam_mesh).y > 0.65;
+  assert "bent beam center stays low"
+    field_eval(beam, vec3(0.0, -0.3, 0.0)) > 0.0
+      && field_eval(beam, vec3(0.0, 0.0, 0.0)) < 0.0;
+
+  // --- mirrored half figure ---
+  let half = field_smooth_union(
+    mat4_translation(vec3(0.48, 0.55, 0.0)) * field_sphere(0.34),
+    field_capsule(vec3(0.12, -0.75, 0.0),
+                  vec3(0.48, 0.45, 0.0), 0.13),
+    0.18);
+  let figure = field_mirror(half, vec3(1.0, 0.0, 0.0));
+  let figure_mesh = field_to_geometry(figure,
+    vec3(-1.1, -1.1, -0.7), vec3(1.1, 1.2, 0.7), 72.0);
+  assert "mirrored figure is closed" geometry_closed(figure_mesh);
+  assert "mirror symmetry of the field"
+    abs(field_eval(figure, vec3(-0.7, 0.3, 0.15))
+        - field_eval(figure, vec3(0.7, 0.3, 0.15))) < 0.0001;
+  assert "mirrored figure spans both sides"
+    geometry_bounds_min(figure_mesh).x < -0.75
+      && geometry_bounds_max(figure_mesh).x > 0.75;
+
+  geometry "twisted_column"
+    mat4_translation(vec3(-2.1, 1.17, 0.0))
+      * geometry_material(column_mesh,
+                          vec3(0.62, 0.30, 0.14), 1.0, 0.55);
+  geometry "bent_beam"
+    mat4_translation(vec3(0.35, 0.28, -0.55))
+      * geometry_material(beam_mesh,
+                          vec3(0.16, 0.34, 0.55), 1.0, 0.5);
+  geometry "mirrored_figure"
+    mat4_translation(vec3(2.35, 0.95, 0.35))
+      * geometry_material(figure_mesh,
+                          vec3(0.20, 0.48, 0.30), 1.0, 0.45);
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.06, 0.0))
+      * mat4_scale(vec3(8.4, 0.12, 3.6)),
+    vec3(0.32, 0.30, 0.28), 1.0, 0.9);
+}

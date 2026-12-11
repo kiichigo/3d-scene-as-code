@@ -8,11 +8,19 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.05、2026-12-12）
+## 現在地（v1.06、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン105件（v0.1〜v1.05、タグ99件）を積んだ時点。
-直近の積み上げはfieldの勾配とsmooth intersect
+マイルストーン106件（v0.1〜v1.06、タグ100件）を積んだ時点。
+直近の積み上げはfieldのドメイン変形
+（v1.06：`field_twist`（Y軸ねじり）・`field_bend`（X軸を
+円弧に曲げる、軸上で弧長保存）・`field_mirror`（平面での
+折り畳み、距離は厳密）。子を変形した点で評価し符号は
+厳密、距離の歪みは勾配の長さに出る。加速の下界は
+twist/mirror が子の係数のまま、bend はリプシッツ由来の
+κ < 1 を導出してバイト一致を維持。実例 field_warp は
+ねじれた柱・曲がった梁・ミラー対称図形）、
+fieldの勾配とsmooth intersect
 （v1.05：`field_gradient(f, p)` は式木を解析的に微分した
 勾配で、有限差分の eps が無くスケールによらない。正規化は
 せず、ブレンド内部・非一様スケール下の長さ圧縮も返す
@@ -134,7 +142,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/
   `prototypes`（形状名→geometry束縛表、v0.94）/
-  配列（`f32[]` 等）。組み込み200本（全一覧は SPEC.md）。
+  配列（`f32[]` 等）。組み込み203本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -199,7 +207,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   並行制作2＝玄関＋ダイニング、プロトタイプ束縛を使った
   新規制作＝子供部屋、大量反復シーン＝図書館の書架列）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト297ケース全合格＋ツール検証群18本
+- 規模：言語テスト299ケース全合格＋ツール検証群18本
   （USD 15＋実USD pxr 14 / glTF 11 / OBJ 4 / PLY 6 /
   テクスチャベイク 134 /
   レンダラ 39 / 差分 23 / 干渉CLI 11 / collect 7 /
@@ -207,7 +215,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約6,100行、
   ツール約10,200行（プレイグラウンドのテンプレートと
   Wasmシム含む）、ランタイムC約9,000行、
-  シーンプログラム（lib 29ファイル・examples 66・
+  シーンプログラム（lib 29ファイル・examples 67・
   experiments 13）約17,300行、テスト（ケース含む）約13,400行。
   残候補の優先度は DESIGN.md「v1.00時点の残候補」参照。
 
@@ -619,7 +627,8 @@ scene {
   回転体はプロファイル式を collect で帯に積み、weld で溶接）、
   field_empty/merge/transform/sphere/box/torus/capsule/cylinder/
   plane/union/intersect/subtract/smooth_union/smooth_subtract/
-  offset/repeat/eval/to_geometry/to_splats（`+` と collect マージは union。
+  smooth_intersect/offset/repeat/twist/bend/mirror/eval/gradient/
+  to_geometry/to_splats（`+` と collect マージは union。
   抽出範囲と解像度 cells は明示引数）、
   keyframe_f32/vec3/mat4（+ `_smooth` / `_catmull`、v0.28/v0.40）、
   geometry_skin/skin_weights（v0.31）、geometry_grid（v0.44）、

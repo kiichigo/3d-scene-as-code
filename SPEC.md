@@ -1739,6 +1739,25 @@ assert "still closed" geometry_closed(bent);
 - `m * f` / `field_transform(m, f)`：ドメイン変換。剛体＋一様
   スケールでは距離も厳密。非一様スケールでは符号は厳密だが
   距離は保守的な過小評価になる
+- ドメイン変形（v1.06）：子を変形した点 q = φ(p) で評価する。
+  符号は厳密、距離の大きさは再スケールせず φ のヤコビアンで
+  歪む（勾配の長さにその歪みが出る）
+  - `field_twist(f, rate)`：Y 軸ねじり。高さ y の断面が子の
+    断面を `mat4_rotation_y(rate * y)` 回したものになる。
+    半径と高さは保存され、体積も保存される。歪みは半径 r で
+    最大 sqrt(1 + (rate * r)^2) のせん断
+  - `field_bend(f, rate)`：X 軸を +Y へ（rate < 0 では -Y へ）
+    曲げる。軸上では弧長保存で、子の点 (x, 0, z) は半径
+    1/|rate| の円周上の角度 rate * x の位置に来る。rate = 0 は
+    恒等。曲げの内側では接線方向に ρ/R 倍（ρ は曲率中心から
+    の距離、R = 1/|rate|）に距離が伸びる。曲率中心
+    (0, 1/rate, z) は特異点で、勾配は零ベクトル
+  - `field_mirror(f, normal: vec3)`：原点を通り normal を
+    法線とする平面でのミラー折り畳み。法線は正規化され、
+    零ベクトルは +X にフォールバックする。実効的な固体は
+    子の保持側半分（dot(p, n) >= 0）とその鏡像で、折り畳み側
+    にある子の材料は標本化されない（半分の形を保持側に
+    作ること）。距離は厳密な SDF のまま
 
 評価と抽出：
 
@@ -2496,6 +2515,9 @@ field_smooth_intersect(a, b, k) -> field
     // smax blend; edge rounds inward, overshoot <= k/4
 field_offset(f, r) -> field                    // grow / shrink
 field_repeat(f, period: vec3) -> field         // <= 0 axis: no repeat
+field_twist(f, rate) -> field                  // twist about Y (v1.06)
+field_bend(f, rate) -> field                   // bend X toward +Y
+field_mirror(f, normal: vec3) -> field         // mirror fold
 field_eval(f, point: vec3) -> f32              // signed distance
 field_gradient(f, point: vec3) -> vec3
     // analytic gradient, not normalized (length 1 for an exact

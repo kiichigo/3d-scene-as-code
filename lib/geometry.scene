@@ -1,0 +1,57 @@
+// Library: procedural mesh parts (v0.12).
+//
+// Geometry values are built from high-level generation operations
+// composed as values -- never from raw vertex lists. A lathe is a
+// collect over profile bands: the profile is an ordinary expression
+// of the band index, which is exactly the part that stays easy to
+// write in expression form. Merge concatenates without welding, so
+// collect-built pieces are welded at the seams before they count
+// as closed (geometry_closed checks shared edge indices).
+
+// Radius of the vase profile at t in [0, 1]: quadratic Bezier from
+// r_base through a control radius to r_neck. The control radius is
+// inflated so the belly approaches r_belly.
+compound vase_radius(t: f32, r_base: f32, r_belly: f32, r_neck: f32)
+    -> (r: f32) {
+  let ctrl = r_belly * 1.35;
+  let u = 1.0 - t;
+  return u * u * r_base + 2.0 * u * t * ctrl + t * t * r_neck;
+}
+
+// Lathed vase, base at y = 0, top at y = height, axis Y. Closed
+// solid (disc caps top and bottom, seams welded).
+// After welding: vertices = (bands + 1) * segments + 2,
+//                 faces    = 2 * segments * (bands + 1).
+compound vase(height: f32, r_base: f32, r_belly: f32, r_neck: f32,
+              bands: f32, segments: f32)
+    -> (parts: geometry, top_y: f32) {
+  let wall = collect i in range(bands) {
+    let t0 = i / bands;
+    let t1 = (i + 1.0) / bands;
+    geometry_lathe_band(
+      vase_radius(t0, r_base, r_belly, r_neck).r,
+      vase_radius(t1, r_base, r_belly, r_neck).r,
+      height * t0, height * t1, segments)
+  };
+  // Bottom cap faces -Y: rotate the +Y disc by pi around X.
+  let bottom = mat4_rotation_x(pi) * geometry_disc(r_base, segments);
+  let top = mat4_translation(vec3(0.0, height, 0.0))
+    * geometry_disc(r_neck, segments);
+  return (geometry_weld(wall + bottom + top, 0.0001), height);
+}
+
+// Column: cylinder shaft with box base and capital. The pieces
+// intersect (no boolean union); each is closed, so the merged
+// value is closed by the edge-pairing check as well.
+// Base at y = 0, top at y = height.
+compound column(height: f32, radius: f32, segments: f32)
+    -> (parts: geometry, top_y: f32) {
+  let cap_h = radius * 0.8;
+  let shaft = mat4_translation(vec3(0.0, height * 0.5, 0.0))
+    * geometry_cylinder(radius, height - cap_h, segments);
+  let base = mat4_translation(vec3(0.0, cap_h * 0.5, 0.0))
+    * geometry_box(vec3(radius * 3.0, cap_h, radius * 3.0));
+  let capital = mat4_translation(vec3(0.0, height - cap_h * 0.5, 0.0))
+    * geometry_box(vec3(radius * 3.0, cap_h, radius * 3.0));
+  return (shaft + base + capital, height);
+}

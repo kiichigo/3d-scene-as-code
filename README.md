@@ -56,6 +56,13 @@ python3 dcc.py run examples/double_pendulum.scene --frames 192 --dt 0.0416667
 python3 tools/preview_gif.py examples/double_pendulum.scene --frames 192 --dt 0.0416667
 python3 tests/test_sim_cache.py
 
+# ジオメトリ（v0.12）: メッシュプレビューとOBJ出力、USDはMeshプリム
+python3 tools/preview_geometry.py examples/geometry.scene
+python3 tools/export_obj.py examples/geometry.scene
+python3 tools/export_usd.py examples/geometry.scene
+python3 tests/test_export_obj.py
+python3 tests/test_preview_geometry.py
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply
@@ -90,7 +97,9 @@ scene {
 
 - 型：`f32`, `bool`, `vec3`, `mat4`（列優先）、`instances`
   （形状名＋mat4の不変リスト。コンパウンドが部品集合を値として返せる）、
-  `splats`（3Dガウシアンの不変リスト。手続き的に生成・合成できる）
+  `splats`（3Dガウシアンの不変リスト。手続き的に生成・合成できる）、
+  `geometry`（インデックス付き三角形メッシュの不変値。生成操作を
+  合成して作り、生の頂点列は書かない）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
   繰り返し配置をマージ、`instances_count(x)` で個数。
@@ -109,7 +118,12 @@ scene {
   mod/floor/ceil/round、定数 pi/tau、
   instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
-  （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）
+  （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、
+  geometry_empty/merge/transform/weld/vertex_count/face_count/
+  bounds_min/bounds_max/volume/closed と生成操作
+  geometry_box/sphere/cylinder/lathe_band/disc/torus/helix_tube/
+  extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。
+  回転体はプロファイル式を collect で帯に積み、weld で溶接）
 - `assert "ラベル" 式;` と書くと出力に行番号ではなくラベルが出て、
   f32比較の失敗時には両辺の値が表示される
 - `import "相対パス";` で他ファイルのコンパウンドを再利用できる
@@ -120,7 +134,10 @@ scene {
 - 出力は機械可読な行形式（`instance [name] <16 floats>` 等）で、
   数値アサーションで検証できる。フレーム列評価では
   `frame <i> t=<t>` 行が各フレームの前に出る
-- 実例：`examples/double_pendulum.scene`（二重振り子の数値積分。
+- 実例：`examples/geometry.scene`（回転体の花瓶3種・螺旋手すり
+  チューブ・星型押し出しの塔・球と台座・トーラス。個数公式・
+  bounds・閉判定・体積を assert、OBJ/USD Mesh へ出せる）、
+  `examples/double_pendulum.scene`（二重振り子の数値積分。
   初期値が0.001違う2基のカオス的発散、エネルギー保存と決定性を
   assert）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
@@ -143,7 +160,7 @@ scene {
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / pendulum / splats /
-  double_pendulum）。importして使う
+  double_pendulum / geometry）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース
@@ -151,9 +168,14 @@ scene {
 - `tools/preview_iso.py` — 等角投影の箱プレビュー（PNGはZバッファ、SVGは画家アルゴリズム）
 - `tools/preview_gif.py` — フレーム列評価のアニメーションGIFプレビュー
 - `tools/export_usd.py` — USD（USDAテキスト）エクスポート
-  （形状名グループ＋部品ごとのXform/Cube、フレーム列はtimeSamples）
+  （形状名グループ＋部品ごとのXform/Cube、geometry値はMeshプリム、
+  フレーム列はtimeSamples）
 - `tools/preview_splats.py` — ガウシアンの等角投影プレビュー
   （共分散の楕円投影＋深度ソート＋アルファブレンド）
+- `tools/preview_geometry.py` — メッシュの等角投影プレビュー
+  （フラットシェーディング＋Zバッファ、名前で色分け）
+- `tools/export_obj.py` — OBJエクスポート
+  （グループ＋頂点平均スムース法線）
 - `tools/export_ply.py` — 3DGS形式PLYエクスポート
   （logit opacity / log scale / SH DC色 / クォータニオン回転）
 - `build/` — 生成物（キャッシュ含む）

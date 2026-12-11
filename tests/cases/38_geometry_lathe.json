@@ -1,0 +1,4 @@
+{"geometries": [{"name": "lathe", "vertices": 42, "faces": 80}],
+ "outputs": [{"kind": "bool", "v": 0}, {"kind": "bool", "v": 1},
+             {"kind": "f32", "v": 42}, {"kind": "f32", "v": 80},
+             {"kind": "vec3", "v": [0.5, 1, 0.5]}]}

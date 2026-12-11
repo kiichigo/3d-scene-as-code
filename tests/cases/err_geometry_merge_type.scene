@@ -1,0 +1,5 @@
+scene {
+  let g = geometry_box(vec3(1.0, 1.0, 1.0))
+    + instances_one("leg", mat4_identity());
+  geometry g;
+}

@@ -1,0 +1,20 @@
+scene {
+  let a = geometry_box(vec3(1.0, 1.0, 1.0));
+  let b = mat4_translation(vec3(2.0, 0.0, 0.0)) * a;
+  let both = a + b;
+  output geometry_vertex_count(both);
+  output geometry_face_count(both);
+  output geometry_volume(both);
+  output geometry_closed(both);
+  output geometry_bounds_max(both);
+  // Mirror transform flips winding in the runtime, so the signed
+  // volume stays positive.
+  let mirrored = mat4_scale(vec3(-1.0, 1.0, 1.0)) * a;
+  output geometry_volume(mirrored);
+  output geometry_closed(mirrored);
+  let row = collect i in range(3.0) {
+    mat4_translation(vec3(i * 1.5, 0.0, 0.0)) * a
+  };
+  output geometry_face_count(row);
+  geometry "pair" both;
+}

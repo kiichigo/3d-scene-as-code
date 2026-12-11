@@ -1,0 +1,19 @@
+scene {
+  let b = geometry_box(vec3(2.0, 3.0, 4.0));
+  output geometry_vertex_count(b);
+  output geometry_face_count(b);
+  output geometry_volume(b);
+  output geometry_closed(b);
+  output geometry_bounds_min(b);
+  output geometry_bounds_max(b);
+  let s = geometry_sphere(1.0, 8.0, 4.0);
+  output geometry_vertex_count(s);
+  output geometry_face_count(s);
+  output geometry_closed(s);
+  let c = geometry_cylinder(0.5, 2.0, 12.0);
+  output geometry_vertex_count(c);
+  output geometry_face_count(c);
+  output geometry_volume(c);
+  geometry "box" b;
+  geometry s;
+}

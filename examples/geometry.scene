@@ -1,0 +1,75 @@
+// Procedural meshes (v0.12): lathe, sweep, extrusion, primitives.
+//
+// The point of the example is what the author writes: a profile
+// expression fed to lathe bands via collect, a helix tube sweep, a
+// star extrusion -- high-level generation operations composed as
+// geometry values. No raw vertex lists anywhere. Counts, bounds,
+// closedness and volume are asserted from the generated mesh
+// itself, not from compound output ports.
+
+import "../lib/geometry.scene";
+
+scene {
+  // Three lathed vases: standard / tall-neck / squat.
+  // bands = 24, segments = 48 for all three.
+  let v1 = vase(1.1, 0.22, 0.34, 0.16, 24.0, 48.0);
+  let v2 = vase(1.5, 0.18, 0.26, 0.11, 24.0, 48.0);
+  let v3 = vase(0.7, 0.30, 0.44, 0.24, 24.0, 48.0);
+
+  // Vertex/face counts are functions of bands and segments:
+  // vertices = (bands + 1) * segments + 2, faces = 2 * segments *
+  // (bands + 1) after welding the collect seams.
+  assert "vase vertex count"
+    geometry_vertex_count(v1.parts) == 25.0 * 48.0 + 2.0;
+  assert "vase face count"
+    geometry_face_count(v1.parts) == 2.0 * 48.0 * 25.0;
+  assert "vase is closed" geometry_closed(v1.parts);
+  assert "vase top from geometry"
+    abs(geometry_bounds_max(v1.parts).y - 1.1) < 0.0001;
+  assert "vase base from geometry"
+    abs(geometry_bounds_min(v1.parts).y) < 0.0001;
+  assert "vase volume positive" geometry_volume(v1.parts) > 0.1;
+
+  // Helix tube sweep (spiral handrail shape) around a column.
+  let rail = geometry_helix_tube(0.55, 0.035, 1.6, 1.5, 96.0, 10.0);
+  let post = column(1.7, 0.11, 24.0);
+  assert "helix tube closed" geometry_closed(rail);
+  assert "helix tube face count"
+    geometry_face_count(rail) == 2.0 * 96.0 * 10.0 + 2.0 * 10.0;
+  assert "column closed" geometry_closed(post.parts);
+
+  // Star extrusion tower and a sphere on a cylinder pedestal.
+  let tower = geometry_extrude_star(6.0, 0.42, 0.24, 1.9);
+  assert "star tower closed" geometry_closed(tower);
+  assert "star tower faces"
+    geometry_face_count(tower) == 4.0 * 12.0;
+  let ball = mat4_translation(vec3(0.0, 1.05, 0.0))
+    * geometry_sphere(0.34, 40.0, 24.0);
+  let pedestal = mat4_translation(vec3(0.0, 0.36, 0.0))
+    * geometry_cylinder(0.20, 0.72, 32.0);
+  assert "sphere volume near analytic"
+    abs(geometry_volume(ball) - 0.1646) < 0.01;
+
+  // Torus ring lying around the squat vase.
+  let ring = mat4_translation(vec3(0.0, 0.10, 0.0))
+    * geometry_torus(0.52, 0.05, 48.0, 14.0);
+  assert "torus closed" geometry_closed(ring);
+
+  geometry "vase" v1.parts;
+  geometry "vase_tall"
+    mat4_translation(vec3(1.15, 0.0, 0.0)) * v2.parts;
+  geometry "vase_squat"
+    mat4_translation(vec3(2.3, 0.0, 0.0)) * v3.parts;
+  geometry "ring"
+    mat4_translation(vec3(2.3, 0.0, 0.0)) * ring;
+  geometry "column"
+    mat4_translation(vec3(3.55, 0.0, 0.0)) * post.parts;
+  geometry "handrail"
+    mat4_translation(vec3(3.55, 0.05, 0.0)) * rail;
+  geometry "tower"
+    mat4_translation(vec3(4.8, 0.95, 0.0)) * tower;
+  geometry "pedestal"
+    mat4_translation(vec3(5.95, 0.0, 0.0)) * pedestal;
+  geometry "sphere"
+    mat4_translation(vec3(5.95, 0.0, 0.0)) * ball;
+}

@@ -117,7 +117,8 @@ class Instance(Node):
     name: Optional[str] = None  # optional instance name (string literal)
     expr: object = None
     # 'instance' emits a mat4 / instances value; 'splats' (v0.10) emits
-    # a splats value (Gaussian set). Same node, checker enforces the type.
+    # a splats value (Gaussian set); 'geometry' (v0.12) emits a mesh,
+    # optionally named. Same node, checker enforces the type.
     kind: str = "instance"
 
 
@@ -145,7 +146,7 @@ class For(Node):
 @dataclass
 class Port:
     name: str
-    ty: str  # 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
+    ty: str  # 'f32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|'geometry'
     line: int = 0
     col: int = 0
 

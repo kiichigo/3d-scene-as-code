@@ -1,0 +1,25 @@
+// Lathe by collect over profile bands + disc caps; seams need
+// welding before the mesh counts as closed.
+scene {
+  let bands = 4.0;
+  let seg = 8.0;
+  let wall = collect i in range(bands) {
+    let t0 = i / bands;
+    let t1 = (i + 1.0) / bands;
+    geometry_lathe_band(0.3 + 0.2 * sin(pi * t0),
+                        0.3 + 0.2 * sin(pi * t1),
+                        t0, t1, seg)
+  };
+  let bottom = mat4_rotation_x(pi) * geometry_disc(0.3, seg);
+  let top = mat4_translation(vec3(0.0, 1.0, 0.0))
+    * geometry_disc(0.3, seg);
+  let raw = wall + bottom + top;
+  output geometry_closed(raw);
+  let welded = geometry_weld(raw, 0.0001);
+  output geometry_closed(welded);
+  output geometry_vertex_count(welded);
+  output geometry_face_count(welded);
+  output geometry_bounds_max(welded);
+  assert "lathe volume positive" geometry_volume(welded) > 0.2;
+  geometry "lathe" welded;
+}

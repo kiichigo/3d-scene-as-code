@@ -24,6 +24,9 @@ Optional keys:
       -- for --summary runs: the compact outliner block
   "splats": [[13 floats], ...]
       -- expected `splat` lines (pos3, cov6, opacity, color3), v0.10
+  "geometries": [{"name": "vase", "vertices": N, "faces": M}, ...]
+      -- expected geometry blocks (header counts; vertex/face lines
+         are counted and cross-checked), v0.12
 
 Also verifies whole-graph optimization: after opt -O2, no call to a
 compound__ function may remain (boundaries erased by inlining).
@@ -55,6 +58,8 @@ def close(a, b):
 def parse_output(text):
     instances, outputs, asserts, frames, summaries = [], [], [], [], []
     splats = []
+    geometries = []
+    geo = None
     summary = None
     for line in text.strip().splitlines():
         parts = line.split()
@@ -71,6 +76,15 @@ def parse_output(text):
                 summary[parts[1]] = [float(x) for x in parts[2:5]]
             elif parts[1] == "splats":
                 summary["splats"] = int(parts[2])
+            elif parts[1] == "geometries":
+                summary["geometries"] = int(parts[2])
+            elif parts[1] == "geometry_vertices":
+                summary["geometry_vertices"] = int(parts[2])
+            elif parts[1] == "geometry_faces":
+                summary["geometry_faces"] = int(parts[2])
+            elif parts[1] in ("geometry_bounds_min",
+                              "geometry_bounds_max"):
+                summary[parts[1]] = [float(x) for x in parts[2:5]]
             else:
                 raise AssertionError(f"unparsed summary line: {line!r}")
         elif parts[0] == "frame":
@@ -79,6 +93,23 @@ def parse_output(text):
                            "instances": 0})
         elif parts[0] == "splat":
             splats.append([float(x) for x in parts[1:]])
+        elif parts[0] == "geometry":
+            geo = {"name": None if parts[1] == "(none)" else parts[1],
+                   "vertices": int(parts[2]), "faces": int(parts[3]),
+                   "vertex_lines": 0, "face_lines": 0}
+            geometries.append(geo)
+        elif parts[0] == "vertex":
+            assert geo is not None, f"vertex line outside geometry: {line!r}"
+            assert len(parts) == 4, f"bad vertex line: {line!r}"
+            [float(x) for x in parts[1:]]
+            geo["vertex_lines"] += 1
+        elif parts[0] == "face":
+            assert geo is not None, f"face line outside geometry: {line!r}"
+            idx = [int(x) for x in parts[1:]]
+            assert len(idx) == 3, f"bad face line: {line!r}"
+            assert all(0 <= i < geo["vertices"] for i in idx), \
+                f"face index out of range: {line!r}"
+            geo["face_lines"] += 1
         elif parts[0] == "instance":
             rest = parts[1:]
             name = None
@@ -98,7 +129,15 @@ def parse_output(text):
             asserts.append(line)
         else:
             raise AssertionError(f"unparsed output line: {line!r}")
-    return instances, outputs, asserts, frames, summaries, splats
+    for g in geometries:
+        assert g["vertex_lines"] == g["vertices"], \
+            f"geometry {g['name']!r}: {g['vertex_lines']} vertex " \
+            f"lines != header {g['vertices']}"
+        assert g["face_lines"] == g["faces"], \
+            f"geometry {g['name']!r}: {g['face_lines']} face " \
+            f"lines != header {g['faces']}"
+    return instances, outputs, asserts, frames, summaries, splats, \
+        geometries
 
 
 def check_case(name, src, expected, workdir):
@@ -134,8 +173,8 @@ def check_case(name, src, expected, workdir):
                 f"stdout does not contain {sub!r}:\n{r.stdout}"
     else:
         assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
-    instances, outputs, asserts, frames, summaries, splats = \
-        parse_output(r.stdout)
+    instances, outputs, asserts, frames, summaries, splats, \
+        geometries = parse_output(r.stdout)
     if "assert_fail_contains" not in expected:
         for a in asserts:
             assert a.startswith("assert ok"), f"scene assert failed: {a}"
@@ -152,8 +191,14 @@ def check_case(name, src, expected, workdir):
         if "splats" in exp:
             assert got.get("splats") == exp["splats"], \
                 f"summary splats {got.get('splats')} != {exp['splats']}"
+        for key in ("geometries", "geometry_vertices",
+                    "geometry_faces"):
+            if key in exp:
+                assert got.get(key) == exp[key], \
+                    f"summary {key} {got.get(key)} != {exp[key]}"
         for key in ("bounds_min", "bounds_max",
-                    "splat_bounds_min", "splat_bounds_max"):
+                    "splat_bounds_min", "splat_bounds_max",
+                    "geometry_bounds_min", "geometry_bounds_max"):
             if key in exp:
                 for g, e in zip(got[key], exp[key]):
                     assert close(g, e), f"summary {key} {got[key]} != {exp[key]}"
@@ -189,6 +234,18 @@ def check_case(name, src, expected, workdir):
         for i, (g, e) in enumerate(zip(got, exp)):
             assert close(g, e), f"splat[{i}] {g} != {e}"
 
+    exp_geo = expected.get("geometries", [])
+    assert len(geometries) == len(exp_geo), \
+        f"geometry count {len(geometries)} != expected {len(exp_geo)}"
+    for got, exp in zip(geometries, exp_geo):
+        if "name" in exp:
+            assert got["name"] == exp["name"], \
+                f"geometry name {got['name']!r} != {exp['name']!r}"
+        assert got["vertices"] == exp["vertices"], \
+            f"geometry vertices {got['vertices']} != {exp['vertices']}"
+        assert got["faces"] == exp["faces"], \
+            f"geometry faces {got['faces']} != {exp['faces']}"
+
     exp_out = expected.get("outputs", [])
     assert len(outputs) == len(exp_out), \
         f"output count {len(outputs)} != expected {len(exp_out)}: {outputs}"
@@ -201,6 +258,7 @@ def check_case(name, src, expected, workdir):
         for g, e in zip(gv, ev):
             assert close(g, e), f"output {got['kind']} {g} != {e}"
     return f"{len(instances)} instance(s), {len(splats)} splat(s), " \
+           f"{len(geometries)} geometr(ies), " \
            f"{len(outputs)} output(s), {len(asserts)} assert(s)"
 
 

@@ -353,8 +353,66 @@ def test_errors():
           "assert fail, changing count)")
 
 
+def test_geometry_mesh():
+    # v0.12: geometry values become Mesh prims. Parse the USDA back
+    # structurally (prim names, counts, indices) and compare with
+    # the numeric geometry output of the same scene.
+    scene = os.path.join(ROOT, "examples", "geometry.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "geometry.usda")
+        r = run_exporter([scene, "-o", out])
+        assert r.returncode == 0, r.stdout + r.stderr
+        with open(out) as f:
+            text = f.read()
+    meshes = re.findall(r'def Mesh "(\w+)"', text)
+    assert meshes == ["vase", "vase_tall", "vase_squat", "ring",
+                      "column", "handrail", "tower", "pedestal",
+                      "sphere"], meshes
+    assert text.count('subdivisionScheme = "none"') == 9
+    # first mesh (vase): 1202 points, 2400 faces x 3 indices
+    points = re.search(r"point3f\[\] points = \[(.*)\]", text)
+    assert points, "no points attribute"
+    assert points.group(1).count("(") == 1202
+    indices = re.search(r"faceVertexIndices = \[([0-9, ]+)\]", text)
+    assert indices and len(indices.group(1).split(",")) == 2400 * 3
+    counts = re.search(r"faceVertexCounts = \[([0-9, ]+)\]", text)
+    assert counts and len(counts.group(1).split(",")) == 2400
+    print("  geometry example: 9 Mesh prims, vase points/indices ok")
+
+    # animated geometry: points become timeSamples; topology must
+    # be stable across frames
+    with tempfile.TemporaryDirectory() as td:
+        scene = os.path.join(td, "anim.scene")
+        out = os.path.join(td, "anim.usda")
+        with open(scene, "w") as f:
+            f.write("scene(t: f32) {\n"
+                    '  geometry "box" mat4_translation('
+                    "vec3(t, 0.0, 0.0))\n"
+                    "    * geometry_box(vec3(1.0, 1.0, 1.0));\n}\n")
+        r = run_exporter([scene, "-o", out,
+                          "--frames", "3", "--dt", "0.5"])
+        assert r.returncode == 0, r.stdout + r.stderr
+        with open(out) as f:
+            text = f.read()
+        assert "points.timeSamples" in text, text
+        assert "0: [" in text and "2: [" in text, text
+        # topology change across frames is an error, no output
+        with open(scene, "w") as f:
+            f.write("scene(t: f32) {\n"
+                    '  geometry "ball" geometry_sphere('
+                    "1.0, 8.0 + floor(t) * 4.0, 4.0);\n}\n")
+        os.remove(out)
+        r = run_exporter([scene, "-o", out,
+                          "--frames", "3", "--dt", "0.6"])
+        assert r.returncode != 0, r.stdout + r.stderr
+        assert "different geometry topology" in r.stderr, r.stderr
+        assert not os.path.exists(out)
+    print("  animated geometry: points timeSamples + topology check")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
+             test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,
              test_weird_shape_names, test_empty_scene, test_errors]
     passed = failed = 0

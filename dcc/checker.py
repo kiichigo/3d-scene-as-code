@@ -1,13 +1,18 @@
 """Type checker. Annotates every expression node with .ty.
 
 Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-| ('struct', compound_name).
+| 'geometry' | ('struct', compound_name).
 The struct type is the multi-output result of a compound call; its fields
 are the compound's output ports. 'instances' is an immutable list of
 (shape name, mat4) pairs passed by value -- compounds return part sets
 instead of emitting instances as a side effect. 'splats' (v0.10) is the
 same idea for 3D Gaussians: an immutable list of (position, covariance,
 opacity, color), generated procedurally instead of fitted to photos.
+'geometry' (v0.12) is an immutable indexed triangle mesh (vertex
+positions + face indices; normals are derived, not stored), built
+from high-level generation operations -- primitives, lathe bands,
+sweeps, extrusions -- composed as values, never from raw vertex
+lists written out in expressions.
 """
 import difflib
 import re
@@ -76,6 +81,49 @@ BUILTINS = {
     # diagonal). Empty set: min = +inf, max = -inf, as for instances.
     "splats_bounds_min": [(["splats"], "vec3")],
     "splats_bounds_max": [(["splats"], "vec3")],
+    # Meshes (v0.12). Generation operations, not raw vertices: the
+    # author composes primitives / lathe bands / sweeps / extrusions
+    # as values (collect over profile bands for a lathe, etc.).
+    # Segment counts are f32 like every count; the runtime rounds
+    # and clamps them. Primitives are centered at the origin (box,
+    # sphere, torus) or span y in [-h/2, h/2] (cylinder, extrusion),
+    # matching the unit-box convention of instances.
+    "geometry_empty": [([], "geometry")],
+    "geometry_merge": [(["geometry", "geometry"], "geometry")],
+    "geometry_transform": [(["mat4", "geometry"], "geometry")],
+    "geometry_vertex_count": [(["geometry"], "f32")],
+    "geometry_face_count": [(["geometry"], "f32")],
+    "geometry_bounds_min": [(["geometry"], "vec3")],
+    "geometry_bounds_max": [(["geometry"], "vec3")],
+    # Signed volume (divergence theorem; positive for outward
+    # winding) and watertightness (every edge shared by exactly
+    # two faces): verification queries, like bounds for instances.
+    "geometry_volume": [(["geometry"], "f32")],
+    "geometry_weld": [(["geometry", "f32"], "geometry")],
+    #   merge vertices closer than eps (quantized), drop degenerate
+    #   faces. Collect-built lathes need this before geometry_closed:
+    #   merge concatenates, it does not weld seams.
+    "geometry_closed": [(["geometry"], "bool")],
+    "geometry_box": [(["vec3"], "geometry")],          # size
+    "geometry_sphere": [(["f32", "f32", "f32"], "geometry")],
+    #   radius, segments (around), rings (pole to pole)
+    "geometry_cylinder": [(["f32", "f32", "f32"], "geometry")],
+    #   radius, height, segments; capped, axis Y
+    "geometry_lathe_band": [(["f32"] * 5, "geometry")],
+    #   r_bottom, r_top, y_bottom, y_top, segments; open band around
+    #   the Y axis -- stack bands with collect to lathe a profile
+    "geometry_disc": [(["f32", "f32"], "geometry")],
+    #   radius, segments; fan in the XZ plane facing +Y (a cap;
+    #   flip with a rotation for a bottom cap)
+    "geometry_torus": [(["f32", "f32", "f32", "f32"], "geometry")],
+    #   path radius, tube radius, segments, tube segments; axis Y
+    "geometry_helix_tube": [(["f32"] * 6, "geometry")],
+    #   path radius, tube radius, height, turns, segments, sides;
+    #   capped tube swept along a helix around Y, base at y = 0
+    "geometry_extrude_polygon": [(["f32", "f32", "f32"], "geometry")],
+    #   sides, radius, height; regular-polygon prism, capped
+    "geometry_extrude_star": [(["f32"] * 4, "geometry")],
+    #   points, outer radius, inner radius, height; capped
 }
 
 # These take a shape name, which must be a string literal (a
@@ -267,7 +315,30 @@ class Checker:
                 self._check_let(stmt, env)
             elif isinstance(stmt, A.Instance):
                 ty = self._check_expr(stmt.expr, env)
-                if stmt.kind == "splats":
+                if stmt.kind == "geometry":
+                    if ty != "geometry":
+                        hint = ""
+                        if isinstance(ty, tuple):
+                            ports = ", ".join(
+                                f"'.{p.name}'"
+                                for p in self.compounds[ty[1]].outputs)
+                            hint = f"; select an output port ({ports})"
+                        elif ty in ("mat4", "instances"):
+                            hint = "; use 'instance <expr>;' for those"
+                        elif ty == "splats":
+                            hint = "; use 'splats <expr>;' for those"
+                        raise CompileError(
+                            f"geometry statement expects a geometry "
+                            f"value, got {type_name(ty)}{hint}",
+                            stmt.expr.line, stmt.expr.col)
+                    if stmt.name is not None and \
+                            not SHAPE_NAME_RE.match(stmt.name):
+                        raise CompileError(
+                            f"invalid geometry name {stmt.name!r}: use "
+                            "letters, digits, '_', '.', '-' (no spaces; "
+                            "the name appears in machine-readable "
+                            "output)", stmt.line, stmt.col)
+                elif stmt.kind == "splats":
                     if ty != "splats":
                         hint = ""
                         if isinstance(ty, tuple):
@@ -277,6 +348,8 @@ class Checker:
                             hint = f"; select an output port ({ports})"
                         elif ty in ("mat4", "instances"):
                             hint = "; use 'instance <expr>;' for those"
+                        elif ty == "geometry":
+                            hint = "; use 'geometry <expr>;' for those"
                         raise CompileError(
                             f"splats statement expects a splats value, "
                             f"got {type_name(ty)}{hint}",
@@ -285,6 +358,11 @@ class Checker:
                     raise CompileError(
                         "instance statement does not emit a splats "
                         "value; use 'splats <expr>;'",
+                        stmt.expr.line, stmt.expr.col)
+                elif ty == "geometry":
+                    raise CompileError(
+                        "instance statement does not emit a geometry "
+                        "value; use 'geometry <expr>;'",
                         stmt.expr.line, stmt.expr.col)
                 elif ty == "instances":
                     if stmt.name is not None:
@@ -321,6 +399,12 @@ class Checker:
                         "output does not accept a splats value; use "
                         "'splats <expr>;' to emit it or "
                         "splats_count(<expr>) for its size",
+                        stmt.expr.line, stmt.expr.col)
+                if ty == "geometry":
+                    raise CompileError(
+                        "output does not accept a geometry value; use "
+                        "'geometry <expr>;' to emit it or "
+                        "geometry_face_count(<expr>) for its size",
                         stmt.expr.line, stmt.expr.col)
             elif isinstance(stmt, A.Assert):
                 ty = self._check_expr(stmt.expr, env)
@@ -426,10 +510,10 @@ class Checker:
             inner = dict(env)
             inner[expr.var] = "f32"
             body_ty = self._check_expr(expr.body, inner)
-            if body_ty not in ("instances", "splats"):
+            if body_ty not in ("instances", "splats", "geometry"):
                 raise CompileError(
-                    f"collect body must produce an instances or splats "
-                    f"value, got {type_name(body_ty)}",
+                    f"collect body must produce an instances, splats "
+                    f"or geometry value, got {type_name(body_ty)}",
                     expr.body.line, expr.body.col)
             return body_ty
         if isinstance(expr, A.Fold):
@@ -460,7 +544,7 @@ class Checker:
     def _is_cacheable_type(self, ty):
         """Checkpoint states / captured parameters must serialize to
         plain bytes: numbers, bools, vectors, matrices, and structs of
-        those. instances/splats are runtime lists and cannot."""
+        those. instances/splats/geometry are runtime values and cannot."""
         if ty in ("f32", "bool", "vec3", "mat4"):
             return True
         if isinstance(ty, tuple):
@@ -551,8 +635,9 @@ class Checker:
                 raise CompileError(
                     f"fold checkpoint state must be numeric "
                     f"(f32/bool/vec3/mat4 or a state bundle of those), "
-                    f"got {type_name(initial_ty)}; instances/splats "
-                    f"cannot be checkpoint-cached",
+                    f"got {type_name(initial_ty)}; "
+                    f"instances/splats/geometry cannot be "
+                    f"checkpoint-cached",
                     expr.initial.line, expr.initial.col)
             captured = []
             self._free_vars(expr.body, {expr.var, expr.state_var},
@@ -674,6 +759,8 @@ class Checker:
                 result = "instances"  # merge (concatenation)
             elif op == "+" and lt == rt == "splats":
                 result = "splats"  # merge (concatenation)
+            elif op == "+" and lt == rt == "geometry":
+                result = "geometry"  # merge (concatenation)
         elif op == "*":
             if lt == rt == "f32":
                 result = "f32"
@@ -687,6 +774,8 @@ class Checker:
                 result = "instances"  # transform whole set
             elif lt == "mat4" and rt == "splats":
                 result = "splats"  # transform whole set
+            elif lt == "mat4" and rt == "geometry":
+                result = "geometry"  # transform whole mesh
         elif op == "/":
             if lt == rt == "f32":
                 result = "f32"

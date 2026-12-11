@@ -27,6 +27,7 @@ import     := 'import' STRING ';'        // パスはこのファイル基準の
 compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
 ports      := IDENT ':' type (',' IDENT ':' type)*
 type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
+              | 'geometry'
 scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
               // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
 stmt       := 'let' IDENT '=' expr ';'
@@ -36,6 +37,7 @@ stmt       := 'let' IDENT '=' expr ';'
 scene_stmt := 'let' ... ';'（分解束縛も可）
               | 'instance' STRING? expr ';'
               | 'splats' expr ';'
+              | 'geometry' STRING? expr ';'   // メッシュ出力（名前は任意）
               | 'output' expr ';'
               | 'assert' STRING? expr ';'   // 任意のラベル文字列
               | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
@@ -74,7 +76,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   instances を返す if や、else 側への if の入れ子も書ける
   （形状名の振り分け等に使える）。
 - `collect i in range(n) { ... }`：i は f32 で 0 から 1 刻み、
-  i < n の間繰り返す（n も f32）。本体は instances 型か splats 型の値を返す式
+  i < n の間繰り返す（n も f32）。本体は instances 型か splats 型か geometry 型の値を返す式
   （let束縛を前置できる）。結果は全反復分のマージで、型は本体の型。
   n が非整数なら切り上げ回数になる（n=2.5 なら i=0,1,2 の3回）。
   n<=0 なら空集合。collect の入れ子も書ける（行×列の配置など）。
@@ -108,6 +110,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `mat4` | 4x4行列（列優先）。トランスフォーム |
 | `instances` | 形状名＋mat4 の不変リスト（部品集合） |
 | `splats` | 3Dガウシアン（位置・共分散・不透明度・色）の不変リスト |
+| `geometry` | インデックス付き三角形メッシュの不変値（頂点位置＋面。法線は保持せず導出） |
 
 演算子（これ以外は無い）：
 
@@ -120,6 +123,9 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 - `instances`: `+`（マージ＝連結）、`mat4 * instances`（全体変換）
 - `splats`: `+`（マージ＝連結）、`mat4 * splats`（全体変換。
   位置は点として、共分散は Σ' = A Σ A^T で正確に変換される）
+- `geometry`: `+`（マージ＝連結。溶接はしない）、
+  `mat4 * geometry`（全体変換。鏡像変換では面の巻き方向が
+  自動反転し外向きが保たれる）
 
 定数：`pi`、`tau`（f32）。
 
@@ -190,6 +196,70 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   （`380.0 * 0.6` は f32 で 228 をわずかに超え、collect が
   229回回る）。
 
+### geometry の作り方（手続き的メッシュ）
+
+生の頂点列は書かない。高水準の生成操作を値として合成する。
+回転体はプロファイル式を collect で帯に積む形で、配列型が
+無くても書ける。値は instances/splats と同じく不変で、
+コンパウンドが値として返せる。法線・色・UV 等の属性は保持
+しない（法線はプレビュー／エクスポータが面から導出する）。
+
+生成操作（分割数は f32 で渡し、ランタイムが丸めて下限で
+クランプする。プリミティブは中心原点、円柱・押し出しは
+y ∈ [-h/2, h/2]）：
+
+- `geometry_box(size: vec3)`：箱（8頂点・12面）
+- `geometry_sphere(radius, segments, rings)`：球
+  （頂点 2+(rings-1)*segments、面 2*segments*(rings-1)）
+- `geometry_cylinder(radius, height, segments)`：キャップ付き
+  円柱（軸Y）
+- `geometry_lathe_band(r_bottom, r_top, y_bottom, y_top, segments)`：
+  Y軸回りの開いた帯（円錐台の側面）。collect で積んで回転体に
+- `geometry_disc(radius, segments)`：XZ平面の扇（+Y向き）。
+  回転体のキャップ用（底は回転で反転）
+- `geometry_torus(path_radius, tube_radius, segments, tube_segments)`：
+  トーラス（軸Y）
+- `geometry_helix_tube(path_radius, tube_radius, height, turns,
+  segments, sides)`：螺旋に沿ったキャップ付きチューブ掃引
+  （底は y=0、turns 負で左巻き）
+- `geometry_extrude_polygon(sides, radius, height)`：
+  正多角形プリズム（キャップ付き）
+- `geometry_extrude_star(points, outer_r, inner_r, height)`：
+  星型プリズム（キャップ付き）
+
+合成と問い合わせ：
+
+- `geometry_empty()`：空メッシュ。`a + b` /
+  `geometry_merge(a, b)`：マージ（連結のみ。**溶接はしない**：
+  位置が一致してもインデックスを共有しないため、collect で
+  積んだ回転体はそのままでは閉じていない）
+- `geometry_weld(g, eps)`：eps グリッドで位置が一致する頂点を
+  統合し退化面を落とす。回転体の継ぎ目溶接に使う
+- `m * g` / `geometry_transform(m, g)`：全体変換
+- `geometry_vertex_count(g)` / `geometry_face_count(g)`：個数
+- `geometry_bounds_min/max(g)`：頂点のAABB両コーナー
+  （空は min=+inf / max=-inf）
+- `geometry_volume(g)`：符号付き体積（発散定理。外向きで正。
+  閉じたメッシュでは囲まれた体積）
+- `geometry_closed(g)`：水密か（全辺がちょうど2面に共有
+  されるか。空メッシュは false）
+
+```text
+// 回転体：プロファイル式を帯に積み、キャップして溶接
+let wall = collect i in range(bands) {
+  let t0 = i / bands;
+  let t1 = (i + 1.0) / bands;
+  geometry_lathe_band(profile(t0), profile(t1),
+                      height * t0, height * t1, segments)
+};
+let vase = geometry_weld(wall + bottom_cap + top_cap, 0.0001);
+assert "vase is closed" geometry_closed(vase);
+```
+
+ブーリアン演算は無い（部品同士は交差したまま重ねる）。
+任意多角形プロファイルの押し出し・任意曲線の掃引も無い
+（配列型が無いため。正多角形・星型・円・螺旋に限定）。
+
 ### scene 文
 
 - `instance 式;`：mat4 なら単一インスタンス（名前なし）、
@@ -199,6 +269,9 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
 - `splats 式;`：splats 値の全要素を出力（`splat` 行）。
   instances/mat4 を渡すとエラー（`instance` 文を使うこと。
   逆も同様）。
+- `geometry 式;` / `geometry "名前" 式;`：geometry 値を出力
+  （ヘッダ＋vertex/face 行）。名前は形状名と同じ文字規則
+  （英数字・`_`・`.`・`-`、空白禁止）。他の型を渡すとエラー。
 - `output 式;`：f32 / bool / vec3 / mat4 の数値を出力（検証用）。
 - `assert 式;` / `assert "ラベル" 式;`：bool 式。ラベル付きでは
   出力に行番号ではなくラベルが出る（編集で変わらず差分ノイズに
@@ -285,6 +358,28 @@ splats_transform(m, a) -> splats
 splats_count(a) -> f32
 splats_bounds_min(a) -> vec3                   // 位置±3σのAABB
 splats_bounds_max(a) -> vec3
+
+geometry_empty() -> geometry
+geometry_merge(a, b) -> geometry
+geometry_transform(m, a) -> geometry
+geometry_weld(g, eps) -> geometry              // 位置量子化の溶接
+geometry_vertex_count(g) -> f32
+geometry_face_count(g) -> f32
+geometry_bounds_min(g) -> vec3                 // 頂点AABB
+geometry_bounds_max(g) -> vec3
+geometry_volume(g) -> f32                      // 符号付き体積
+geometry_closed(g) -> bool                     // 水密判定
+geometry_box(size: vec3) -> geometry
+geometry_sphere(radius, segments, rings) -> geometry
+geometry_cylinder(radius, height, segments) -> geometry
+geometry_lathe_band(r_bottom, r_top, y_bottom, y_top, segments)
+    -> geometry
+geometry_disc(radius, segments) -> geometry    // +Y向きの扇
+geometry_torus(path_r, tube_r, segments, tube_segments) -> geometry
+geometry_helix_tube(path_r, tube_r, height, turns, segments, sides)
+    -> geometry
+geometry_extrude_polygon(sides, radius, height) -> geometry
+geometry_extrude_star(points, outer_r, inner_r, height) -> geometry
 ```
 
 回転の向き：右手系（軸の正方向を見て反時計回りが正）。
@@ -355,6 +450,16 @@ compound splat_blob(radii: vec3, count: f32, size: f32,
 compound splat_tree(height: f32, foliage_count: f32, seed: f32)
     -> (parts: splats, top_y: f32)
     // 幹＋葉blob3つの様式化した木。基部が原点
+
+// lib/geometry.scene — 手続き的メッシュの部品（v0.12）
+compound vase(height: f32, r_base: f32, r_belly: f32, r_neck: f32,
+              bands: f32, segments: f32)
+    -> (parts: geometry, top_y: f32)
+    // 回転体の花瓶。底 y=0、上 y=height、閉じた立体。
+    // 頂点 (bands+1)*segments+2、面 2*segments*(bands+1)
+compound column(height: f32, radius: f32, segments: f32)
+    -> (parts: geometry, top_y: f32)
+    // 円柱の軸＋箱の台座・柱頭（交差したまま重ねる）。底 y=0
 
 // lib/double_pendulum.scene — 数値積分の振り子（RK4、dt=1/240、
 // checkpoint 240）。状態は出力ポートの束、step は純粋関数。
@@ -449,6 +554,11 @@ python3 tools/preview_gif.py examples/double_pendulum.scene --frames 192 --dt 0.
 python3 tools/export_usd.py examples/stairs.scene
 python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 
+# ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と
+# OBJエクスポート（既定 build/<シーン名>.obj）
+python3 tools/preview_geometry.py examples/geometry.scene
+python3 tools/export_obj.py examples/geometry.scene
+
 # ガウシアンスプラット：プレビュー（楕円投影＋深度ソート＋ブレンド）と
 # 3DGS形式PLYエクスポート（既定 build/<シーン名>.ply、--ascii も可）
 python3 tools/preview_splats.py examples/splats.scene
@@ -459,6 +569,9 @@ python3 tools/export_ply.py examples/splats.scene
 
 ```text
 instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>
+geometry <name|(none)> <vertex_count> <face_count>
+vertex <x> <y> <z>              // 頂点数だけ続く
+face <a> <b> <c>                // 面数だけ続く（0始まりインデックス）
 splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
                                 // 共分散は対称行列の上三角、opacity/colorは線形値
 output f32 <v>  /  output bool <0|1>  /  output vec3 <x> <y> <z>
@@ -473,6 +586,11 @@ summary bounds_max <x> <y> <z>
 summary splats <n>              // 以下スプラット出力がある場合のみ
 summary splat_bounds_min <x> <y> <z>
 summary splat_bounds_max <x> <y> <z>
+summary geometries <n>          // 以下ジオメトリ出力がある場合のみ
+summary geometry_vertices <n>
+summary geometry_faces <n>
+summary geometry_bounds_min <x> <y> <z>
+summary geometry_bounds_max <x> <y> <z>
 ```
 
 mat4 の16個は列優先（平行移動は13〜15番目、0始まりで12,13,14）。
@@ -486,7 +604,16 @@ SVG出力のみ面中心の画家アルゴリズムで、その誤描画があ�
 数値出力が正で、プレビューは
 目視確認用。遮蔽が邪魔な部品は `--hide 名前` で除外できる。
 
-USDエクスポートの写像：`/World`（defaultPrim、`metersPerUnit = 1`、
+USDエクスポートの写像（ジオメトリ）：geometry 値は `/World`
+配下の Mesh プリムになる（points / faceVertexCounts（全て3）/
+faceVertexIndices / subdivisionScheme="none" / displayColor は
+名前色）。フレーム列では points が timeSamples になり、
+トポロジ（頂点数・面数・インデックス）がフレーム間で変わると
+エラー。OBJエクスポートはグループ（`o 名前`）＋頂点＋
+頂点平均のスムース法線＋面で書く。どちらも数値出力が正で
+ビューに過ぎない（実ビューアでの表示確認は未実施）。
+
+USDエクスポートの写像（インスタンス）：`/World`（defaultPrim、`metersPerUnit = 1`、
 `upAxis = "Y"`）配下に形状名ごとのグループ（Scope）を置き、部品ごとに
 Xform（`xformOp:transform` に行列）＋子Cube（`size = 1` の単位箱、
 色はプレビューと同じ形状名色）を出す。行列はUSDの行ベクトル規約へ
@@ -517,6 +644,8 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   of compound 'place'; select an output port ('.m')` のように候補が出る
 - スプラットの出し間違い：`instance` 文に splats 値を渡すと
   `instance statement does not emit a splats value; use 'splats <expr>;'`
+- ジオメトリの出し間違い：同様に
+  `instance statement does not emit a geometry value; use 'geometry <expr>;'`
 - 型不一致：`operator '+' does not apply to f32 and vec3`
   （コンパウンド結果が相手なら `; select an output port ('.parts')`
   の候補提示付き）、
@@ -530,6 +659,8 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - 整数型、文字列型（形状名リテラル以外）、配列型
 - ミューテーション（再代入）、while ループ、再帰
   （状態遷移は fold で書く。履歴全体を返す scan は無い）
-- ジオメトリ（頂点）操作。部品は形状名＋トランスフォームのみ
+- ブーリアン演算、任意多角形プロファイル／任意曲線スイープ
+  （配列型が無いため）、頂点属性（色・UV・保持法線）、
+  生の頂点列リテラル
 - 乱数（決定的評価）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）

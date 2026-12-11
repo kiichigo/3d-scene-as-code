@@ -44,6 +44,13 @@
  * applied only by tools/export_ply.py. Bounds cover position +- 3
  * sigma per axis (sqrt of the covariance diagonal).
  *
+ * Geometry (v0.12): indexed triangle meshes as a value type,
+ * parallel to instances/splats. Generation operations (primitives,
+ * lathe bands, sweeps, extrusions) compose as values; normals are
+ * derived by preview/exporters, not stored. Emitted as a
+ * "geometry <name> <vcount> <fcount>" header followed by vertex and
+ * face lines. See the geometry section below for the full design.
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -416,6 +423,549 @@ void rt_splats_emit(RtSplats *a) {
     }
 }
 
+/* ---- geometry values (v0.12): indexed triangle meshes ----
+ *
+ * A geometry value is an immutable indexed triangle mesh: vertex
+ * positions + face indices (counter-clockwise seen from outside).
+ * Normals are NOT stored; preview/exporters derive them (flat or
+ * vertex-averaged), so there is one less attribute to keep
+ * consistent under merge/transform. No other attributes yet.
+ *
+ * Authors never write raw vertex lists: generation operations
+ * (primitives, lathe bands, disc caps, torus / helix-tube sweeps,
+ * polygon/star extrusions) are composed as values -- a lathe is a
+ * collect over profile bands plus caps, welded at the seams.
+ * Merge concatenates (index-offset); it does not weld. Transform
+ * moves vertices as points and flips face winding when the matrix
+ * determinant is negative, so outward stays outward under mirrors.
+ *
+ * Emitted form (machine-readable, like instance/splat lines):
+ *   geometry <name|(none)> <vertex_count> <face_count>
+ *   vertex <x> <y> <z>          (one per vertex)
+ *   face <a> <b> <c>            (one per face, 0-based indices)
+ */
+
+typedef struct {
+    int vcount;
+    int fcount;
+    float *verts; /* 3 * vcount */
+    int *faces;   /* 3 * fcount */
+} RtGeometry;
+
+static RtGeometry *geometry_alloc(int vcount, int fcount) {
+    RtGeometry *g = malloc(sizeof(RtGeometry));
+    g->vcount = vcount;
+    g->fcount = fcount;
+    g->verts = vcount ? malloc(sizeof(float) * 3 * (size_t)vcount) : NULL;
+    g->faces = fcount ? malloc(sizeof(int) * 3 * (size_t)fcount) : NULL;
+    return g;
+}
+
+/* Growable builder for the generation operations. */
+typedef struct {
+    float *verts;
+    int vcount, vcap;
+    int *faces;
+    int fcount, fcap;
+} GeomBuilder;
+
+static int gb_vertex(GeomBuilder *b, float x, float y, float z) {
+    if (b->vcount == b->vcap) {
+        b->vcap = b->vcap ? b->vcap * 2 : 64;
+        b->verts = realloc(b->verts, sizeof(float) * 3 * (size_t)b->vcap);
+    }
+    b->verts[3 * b->vcount] = x;
+    b->verts[3 * b->vcount + 1] = y;
+    b->verts[3 * b->vcount + 2] = z;
+    return b->vcount++;
+}
+
+static void gb_face(GeomBuilder *b, int a, int c, int d) {
+    if (b->fcount == b->fcap) {
+        b->fcap = b->fcap ? b->fcap * 2 : 64;
+        b->faces = realloc(b->faces, sizeof(int) * 3 * (size_t)b->fcap);
+    }
+    b->faces[3 * b->fcount] = a;
+    b->faces[3 * b->fcount + 1] = c;
+    b->faces[3 * b->fcount + 2] = d;
+    b->fcount++;
+}
+
+/* Quad a-b-c-d as triangles (a,b,c), (a,c,d); caller orders the
+ * corners counter-clockwise seen from outside. */
+static void gb_quad(GeomBuilder *b, int a, int c, int d, int e) {
+    gb_face(b, a, c, d);
+    gb_face(b, a, d, e);
+}
+
+static RtGeometry *gb_finish(GeomBuilder *b) {
+    RtGeometry *g = geometry_alloc(b->vcount, b->fcount);
+    if (b->vcount)
+        memcpy(g->verts, b->verts, sizeof(float) * 3 * (size_t)b->vcount);
+    if (b->fcount)
+        memcpy(g->faces, b->faces, sizeof(int) * 3 * (size_t)b->fcount);
+    free(b->verts);
+    free(b->faces);
+    return g;
+}
+
+/* Segment counts arrive as f32 like every count: round, clamp. */
+static int seg_count(float n, int minimum) {
+    int v = (int)lroundf(n);
+    return v < minimum ? minimum : v;
+}
+
+RtGeometry *rt_geometry_empty(void) { return geometry_alloc(0, 0); }
+
+RtGeometry *rt_geometry_merge(RtGeometry *a, RtGeometry *b) {
+    RtGeometry *g = geometry_alloc(a->vcount + b->vcount,
+                                   a->fcount + b->fcount);
+    if (a->vcount)
+        memcpy(g->verts, a->verts, sizeof(float) * 3 * (size_t)a->vcount);
+    if (b->vcount)
+        memcpy(g->verts + 3 * a->vcount, b->verts,
+               sizeof(float) * 3 * (size_t)b->vcount);
+    if (a->fcount)
+        memcpy(g->faces, a->faces, sizeof(int) * 3 * (size_t)a->fcount);
+    for (int i = 0; i < 3 * b->fcount; i++)
+        g->faces[3 * a->fcount + i] = b->faces[i] + a->vcount;
+    return g;
+}
+
+RtGeometry *rt_geometry_transform(const float *m, RtGeometry *a) {
+    RtGeometry *g = geometry_alloc(a->vcount, a->fcount);
+    for (int i = 0; i < a->vcount; i++) {
+        const float *p = &a->verts[3 * i];
+        float *q = &g->verts[3 * i];
+        for (int row = 0; row < 3; row++) {
+            float acc = m[12 + row];
+            for (int col = 0; col < 3; col++)
+                acc += m[col * 4 + row] * p[col];
+            q[row] = acc;
+        }
+    }
+    /* Mirror transforms (negative determinant) would turn outward
+     * faces inward; flip the winding to compensate. */
+    float det =
+        m[0] * (m[5] * m[10] - m[9] * m[6]) -
+        m[4] * (m[1] * m[10] - m[9] * m[2]) +
+        m[8] * (m[1] * m[6] - m[5] * m[2]);
+    for (int i = 0; i < a->fcount; i++) {
+        int x = a->faces[3 * i], y = a->faces[3 * i + 1],
+            z = a->faces[3 * i + 2];
+        g->faces[3 * i] = x;
+        g->faces[3 * i + 1] = det < 0 ? z : y;
+        g->faces[3 * i + 2] = det < 0 ? y : z;
+    }
+    return g;
+}
+
+float rt_geometry_vertex_count(RtGeometry *a) { return (float)a->vcount; }
+float rt_geometry_face_count(RtGeometry *a) { return (float)a->fcount; }
+
+void rt_geometry_bounds(RtGeometry *a, float *mn, float *mx) {
+    bounds_init(mn, mx);
+    for (int i = 0; i < a->vcount; i++)
+        for (int axis = 0; axis < 3; axis++) {
+            float v = a->verts[3 * i + axis];
+            if (v < mn[axis]) mn[axis] = v;
+            if (v > mx[axis]) mx[axis] = v;
+        }
+}
+
+/* Signed volume by the divergence theorem: sum over faces of
+ * dot(a, cross(b, c)) / 6. Positive for outward winding; for a
+ * closed mesh it is the enclosed volume. */
+float rt_geometry_volume(RtGeometry *a) {
+    double total = 0.0;
+    for (int i = 0; i < a->fcount; i++) {
+        const float *p = &a->verts[3 * a->faces[3 * i]];
+        const float *q = &a->verts[3 * a->faces[3 * i + 1]];
+        const float *r = &a->verts[3 * a->faces[3 * i + 2]];
+        double cx = (double)q[1] * r[2] - (double)q[2] * r[1];
+        double cy = (double)q[2] * r[0] - (double)q[0] * r[2];
+        double cz = (double)q[0] * r[1] - (double)q[1] * r[0];
+        total += (double)p[0] * cx + (double)p[1] * cy +
+                 (double)p[2] * cz;
+    }
+    return (float)(total / 6.0);
+}
+
+static int edge_cmp(const void *pa, const void *pb) {
+    const int *a = pa, *b = pb;
+    if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
+    if (a[1] != b[1]) return a[1] < b[1] ? -1 : 1;
+    return 0;
+}
+
+/* Watertight by index: every undirected edge is shared by exactly
+ * two faces. Seams between merged pieces share positions but not
+ * indices, so a collect-built lathe is closed only after welding.
+ * The empty geometry is not closed (it encloses nothing). */
+int rt_geometry_closed(RtGeometry *a) {
+    if (a->fcount == 0) return 0;
+    int n = 3 * a->fcount;
+    int *edges = malloc(sizeof(int) * 2 * (size_t)n);
+    for (int i = 0; i < a->fcount; i++)
+        for (int k = 0; k < 3; k++) {
+            int x = a->faces[3 * i + k];
+            int y = a->faces[3 * i + (k + 1) % 3];
+            edges[2 * (3 * i + k)] = x < y ? x : y;
+            edges[2 * (3 * i + k) + 1] = x < y ? y : x;
+        }
+    qsort(edges, (size_t)n, sizeof(int) * 2, edge_cmp);
+    int ok = 1;
+    for (int i = 0; i < n;) {
+        int j = i;
+        while (j < n && edges[2 * j] == edges[2 * i] &&
+               edges[2 * j + 1] == edges[2 * i + 1])
+            j++;
+        if (j - i != 2) ok = 0;
+        i = j;
+    }
+    free(edges);
+    return ok;
+}
+
+typedef struct {
+    long long q[3];
+    int idx;
+} WeldKey;
+
+static int weld_cmp(const void *pa, const void *pb) {
+    const WeldKey *a = pa, *b = pb;
+    for (int i = 0; i < 3; i++)
+        if (a->q[i] != b->q[i]) return a->q[i] < b->q[i] ? -1 : 1;
+    return a->idx < b->idx ? -1 : a->idx > b->idx;
+}
+
+/* Merge vertices whose quantized positions coincide (grid = eps),
+ * remap faces, drop faces that degenerate. The kept position is
+ * the first vertex of each group. This is what makes merged /
+ * collect-built pieces watertight; it is a positional weld, not a
+ * boolean -- intersecting solids stay intersecting. */
+RtGeometry *rt_geometry_weld(RtGeometry *a, float eps) {
+    if (eps < 1e-9f) eps = 1e-9f;
+    WeldKey *keys = malloc(sizeof(WeldKey) * (size_t)(a->vcount ? a->vcount : 1));
+    for (int i = 0; i < a->vcount; i++) {
+        for (int axis = 0; axis < 3; axis++)
+            keys[i].q[axis] = llround((double)a->verts[3 * i + axis] / eps);
+        keys[i].idx = i;
+    }
+    qsort(keys, (size_t)a->vcount, sizeof(WeldKey), weld_cmp);
+    int *remap = malloc(sizeof(int) * (size_t)(a->vcount ? a->vcount : 1));
+    GeomBuilder b = {0};
+    for (int i = 0; i < a->vcount;) {
+        int j = i;
+        int id = gb_vertex(&b, a->verts[3 * keys[i].idx],
+                           a->verts[3 * keys[i].idx + 1],
+                           a->verts[3 * keys[i].idx + 2]);
+        while (j < a->vcount &&
+               memcmp(keys[j].q, keys[i].q, sizeof(keys[i].q)) == 0) {
+            remap[keys[j].idx] = id;
+            j++;
+        }
+        i = j;
+    }
+    for (int i = 0; i < a->fcount; i++) {
+        int x = remap[a->faces[3 * i]];
+        int y = remap[a->faces[3 * i + 1]];
+        int z = remap[a->faces[3 * i + 2]];
+        if (x != y && y != z && z != x)
+            gb_face(&b, x, y, z);
+    }
+    free(keys);
+    free(remap);
+    return gb_finish(&b);
+}
+
+/* ---- generation operations ----
+ * Ring parametrization: angle a, point (r cos a, y, r sin a).
+ * Band quad (bottom_i, top_i, top_{i+1}, bottom_{i+1}) faces
+ * outward under this parametrization (checked by volume tests).
+ * A cap fan (center, ring_{i+1}, ring_i) faces +Y; reversed, -Y. */
+
+static int gb_ring(GeomBuilder *b, float r, float y, int seg) {
+    int first = b->vcount;
+    for (int i = 0; i < seg; i++) {
+        float a = 6.283185307179586f * (float)i / (float)seg;
+        gb_vertex(b, r * cosf(a), y, r * sinf(a));
+    }
+    return first;
+}
+
+static void gb_band(GeomBuilder *b, int bottom, int top, int seg) {
+    for (int i = 0; i < seg; i++) {
+        int j = (i + 1) % seg;
+        gb_quad(b, bottom + i, top + i, top + j, bottom + j);
+    }
+}
+
+static void gb_cap(GeomBuilder *b, int center, int ring, int seg,
+                   int up) {
+    for (int i = 0; i < seg; i++) {
+        int j = (i + 1) % seg;
+        if (up)
+            gb_face(b, center, ring + j, ring + i);
+        else
+            gb_face(b, center, ring + i, ring + j);
+    }
+}
+
+RtGeometry *rt_geometry_box(float sx, float sy, float sz) {
+    GeomBuilder b = {0};
+    /* corner index bits: x*4 + y*2 + z (0 = -half, 1 = +half) */
+    for (int i = 0; i < 8; i++)
+        gb_vertex(&b, (i & 4) ? sx * 0.5f : -sx * 0.5f,
+                  (i & 2) ? sy * 0.5f : -sy * 0.5f,
+                  (i & 1) ? sz * 0.5f : -sz * 0.5f);
+    static const int faces[6][4] = {
+        {0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1},
+        {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3},
+    };
+    for (int i = 0; i < 6; i++)
+        gb_quad(&b, faces[i][0], faces[i][1], faces[i][2], faces[i][3]);
+    return gb_finish(&b);
+}
+
+RtGeometry *rt_geometry_sphere(float radius, float segments, float rings) {
+    int seg = seg_count(segments, 3);
+    int rng = seg_count(rings, 2);
+    GeomBuilder b = {0};
+    int bottom_pole = gb_vertex(&b, 0.0f, -radius, 0.0f);
+    int first_ring = -1, prev_ring = -1;
+    for (int j = 1; j < rng; j++) {
+        float phi = -1.5707963267948966f +
+                    3.141592653589793f * (float)j / (float)rng;
+        int ring = gb_ring(&b, radius * cosf(phi), radius * sinf(phi), seg);
+        if (first_ring < 0) first_ring = ring;
+        if (prev_ring >= 0) gb_band(&b, prev_ring, ring, seg);
+        prev_ring = ring;
+    }
+    int top_pole = gb_vertex(&b, 0.0f, radius, 0.0f);
+    if (first_ring >= 0) {
+        gb_cap(&b, bottom_pole, first_ring, seg, 0);
+        gb_cap(&b, top_pole, prev_ring, seg, 1);
+    } else {
+        /* rings == 2 would leave no interior ring; seg_count clamps
+         * rings to >= 2, so j = 1 exists unless rng == 2 gives one
+         * equator ring. (first_ring is set in that case.) */
+        gb_cap(&b, bottom_pole, prev_ring, seg, 0);
+        gb_cap(&b, top_pole, prev_ring, seg, 1);
+    }
+    return gb_finish(&b);
+}
+
+RtGeometry *rt_geometry_cylinder(float radius, float height,
+                                 float segments) {
+    int seg = seg_count(segments, 3);
+    GeomBuilder b = {0};
+    int bottom = gb_ring(&b, radius, -height * 0.5f, seg);
+    int top = gb_ring(&b, radius, height * 0.5f, seg);
+    gb_band(&b, bottom, top, seg);
+    int bc = gb_vertex(&b, 0.0f, -height * 0.5f, 0.0f);
+    int tc = gb_vertex(&b, 0.0f, height * 0.5f, 0.0f);
+    gb_cap(&b, bc, bottom, seg, 0);
+    gb_cap(&b, tc, top, seg, 1);
+    return gb_finish(&b);
+}
+
+/* Open frustum band around Y: the lathe building block. Stack with
+ * collect over a profile, add disc caps, weld the seams. */
+RtGeometry *rt_geometry_lathe_band(float r_bottom, float r_top,
+                                   float y_bottom, float y_top,
+                                   float segments) {
+    int seg = seg_count(segments, 3);
+    GeomBuilder b = {0};
+    int bottom = gb_ring(&b, r_bottom, y_bottom, seg);
+    int top = gb_ring(&b, r_top, y_top, seg);
+    gb_band(&b, bottom, top, seg);
+    return gb_finish(&b);
+}
+
+/* Fan in the XZ plane at y = 0, facing +Y. */
+RtGeometry *rt_geometry_disc(float radius, float segments) {
+    int seg = seg_count(segments, 3);
+    GeomBuilder b = {0};
+    int ring = gb_ring(&b, radius, 0.0f, seg);
+    int center = gb_vertex(&b, 0.0f, 0.0f, 0.0f);
+    gb_cap(&b, center, ring, seg, 1);
+    return gb_finish(&b);
+}
+
+RtGeometry *rt_geometry_torus(float path_radius, float tube_radius,
+                              float segments, float tube_segments) {
+    int seg = seg_count(segments, 3);
+    int tube = seg_count(tube_segments, 3);
+    GeomBuilder b = {0};
+    for (int i = 0; i < seg; i++) {
+        float u = 6.283185307179586f * (float)i / (float)seg;
+        for (int j = 0; j < tube; j++) {
+            float v = 6.283185307179586f * (float)j / (float)tube;
+            float rr = path_radius + tube_radius * cosf(v);
+            gb_vertex(&b, rr * cosf(u), tube_radius * sinf(v),
+                      rr * sinf(u));
+        }
+    }
+    for (int i = 0; i < seg; i++) {
+        int i2 = (i + 1) % seg;
+        for (int j = 0; j < tube; j++) {
+            int j2 = (j + 1) % tube;
+            gb_quad(&b, i * tube + j, i * tube + j2,
+                    i2 * tube + j2, i2 * tube + j);
+        }
+    }
+    return gb_finish(&b);
+}
+
+/* Capped tube swept along a helix around Y: center
+ * (path_radius cos t, height * t / (turns*tau), path_radius sin t),
+ * t in [0, turns*tau], base at y = 0. Frame: radial N, tangent T,
+ * B = T x N. turns may be negative (left-handed). */
+RtGeometry *rt_geometry_helix_tube(float path_radius, float tube_radius,
+                                   float height, float turns,
+                                   float segments, float sides) {
+    int seg = seg_count(segments, 1);
+    int sd = seg_count(sides, 3);
+    GeomBuilder b = {0};
+    float total = 6.283185307179586f * turns;
+    int first_ring = -1, prev_ring = -1;
+    float start_center[3] = {0}, end_center[3] = {0};
+    for (int i = 0; i <= seg; i++) {
+        float t = total * (float)i / (float)seg;
+        float y = height * (float)i / (float)seg;
+        float ct = cosf(t), st = sinf(t);
+        float center[3] = {path_radius * ct, y, path_radius * st};
+        /* derivative wrt t: (-Rp sin t, height/(turns*tau), Rp cos t);
+         * when turns == 0 the path is a vertical line segment. */
+        float dy = turns != 0.0f ? height / total : 1.0f;
+        float tang[3] = {-path_radius * st, dy, path_radius * ct};
+        if (turns == 0.0f) {
+            tang[0] = 0.0f; tang[1] = 1.0f; tang[2] = 0.0f;
+            center[0] = path_radius; center[2] = 0.0f;
+        }
+        float tl = sqrtf(tang[0] * tang[0] + tang[1] * tang[1] +
+                         tang[2] * tang[2]);
+        if (tl > 0) { tang[0] /= tl; tang[1] /= tl; tang[2] /= tl; }
+        float nrm[3] = {ct, 0.0f, st};
+        if (turns == 0.0f) { nrm[0] = 1.0f; nrm[2] = 0.0f; }
+        float bin[3] = {tang[1] * nrm[2] - tang[2] * nrm[1],
+                        tang[2] * nrm[0] - tang[0] * nrm[2],
+                        tang[0] * nrm[1] - tang[1] * nrm[0]};
+        int ring = b.vcount;
+        for (int j = 0; j < sd; j++) {
+            float phi = 6.283185307179586f * (float)j / (float)sd;
+            float cp = cosf(phi), sp = sinf(phi);
+            gb_vertex(&b,
+                      center[0] + tube_radius * (cp * nrm[0] + sp * bin[0]),
+                      center[1] + tube_radius * (cp * nrm[1] + sp * bin[1]),
+                      center[2] + tube_radius * (cp * nrm[2] + sp * bin[2]));
+        }
+        if (first_ring < 0) {
+            first_ring = ring;
+            memcpy(start_center, center, sizeof(center));
+        }
+        if (prev_ring >= 0) {
+            for (int j = 0; j < sd; j++) {
+                int j2 = (j + 1) % sd;
+                gb_quad(&b, prev_ring + j, prev_ring + j2,
+                        ring + j2, ring + j);
+            }
+        }
+        prev_ring = ring;
+        memcpy(end_center, center, sizeof(center));
+    }
+    int sc = gb_vertex(&b, start_center[0], start_center[1],
+                       start_center[2]);
+    int ec = gb_vertex(&b, end_center[0], end_center[1], end_center[2]);
+    for (int j = 0; j < sd; j++) {
+        int j2 = (j + 1) % sd;
+        gb_face(&b, sc, first_ring + j2, first_ring + j);
+        gb_face(&b, ec, prev_ring + j, prev_ring + j2);
+    }
+    return gb_finish(&b);
+}
+
+/* Capped prism over a profile polygon in the XZ plane (points in
+ * ring parametrization order), spanning y in [-height/2, height/2].
+ * The profile must be star-shaped w.r.t. the origin for the cap
+ * fans to be valid (regular polygon and star both are). */
+static RtGeometry *extrude_profile(const float *radii, int n,
+                                   float height) {
+    GeomBuilder b = {0};
+    int bottom = b.vcount;
+    for (int i = 0; i < n; i++) {
+        float a = 6.283185307179586f * (float)i / (float)n;
+        gb_vertex(&b, radii[i] * cosf(a), -height * 0.5f,
+                  radii[i] * sinf(a));
+    }
+    int top = b.vcount;
+    for (int i = 0; i < n; i++) {
+        float a = 6.283185307179586f * (float)i / (float)n;
+        gb_vertex(&b, radii[i] * cosf(a), height * 0.5f,
+                  radii[i] * sinf(a));
+    }
+    gb_band(&b, bottom, top, n);
+    int bc = gb_vertex(&b, 0.0f, -height * 0.5f, 0.0f);
+    int tc = gb_vertex(&b, 0.0f, height * 0.5f, 0.0f);
+    gb_cap(&b, bc, bottom, n, 0);
+    gb_cap(&b, tc, top, n, 1);
+    return gb_finish(&b);
+}
+
+RtGeometry *rt_geometry_extrude_polygon(float sides, float radius,
+                                        float height) {
+    int n = seg_count(sides, 3);
+    float *radii = malloc(sizeof(float) * (size_t)n);
+    for (int i = 0; i < n; i++) radii[i] = radius;
+    RtGeometry *g = extrude_profile(radii, n, height);
+    free(radii);
+    return g;
+}
+
+RtGeometry *rt_geometry_extrude_star(float points, float outer_radius,
+                                     float inner_radius, float height) {
+    int p = seg_count(points, 3);
+    int n = 2 * p;
+    float *radii = malloc(sizeof(float) * (size_t)n);
+    for (int i = 0; i < n; i++)
+        radii[i] = (i % 2 == 0) ? outer_radius : inner_radius;
+    RtGeometry *g = extrude_profile(radii, n, height);
+    free(radii);
+    return g;
+}
+
+/* Emitted-geometry record (for --summary): totals + bounds. */
+static int emitted_geometries = 0;
+static long long emitted_geometry_verts = 0;
+static long long emitted_geometry_faces = 0;
+static float geometry_mn[3], geometry_mx[3];
+
+void rt_geometry_emit(RtGeometry *a, const char *name) {
+    printf("geometry %s %d %d\n", name ? name : "(none)",
+           a->vcount, a->fcount);
+    for (int i = 0; i < a->vcount; i++)
+        printf("vertex %.9g %.9g %.9g\n",
+               (double)a->verts[3 * i], (double)a->verts[3 * i + 1],
+               (double)a->verts[3 * i + 2]);
+    for (int i = 0; i < a->fcount; i++)
+        printf("face %d %d %d\n", a->faces[3 * i],
+               a->faces[3 * i + 1], a->faces[3 * i + 2]);
+    if (a->vcount) {
+        float mn[3], mx[3];
+        rt_geometry_bounds(a, mn, mx);
+        if (emitted_geometries == 0)
+            bounds_init(geometry_mn, geometry_mx);
+        for (int axis = 0; axis < 3; axis++) {
+            if (mn[axis] < geometry_mn[axis]) geometry_mn[axis] = mn[axis];
+            if (mx[axis] > geometry_mx[axis]) geometry_mx[axis] = mx[axis];
+        }
+    }
+    emitted_geometries++;
+    emitted_geometry_verts += a->vcount;
+    emitted_geometry_faces += a->fcount;
+}
+
 /* ---- --summary ---- */
 
 static void print_summary(void) {
@@ -450,6 +1000,18 @@ static void print_summary(void) {
            (double)mn[0], (double)mn[1], (double)mn[2]);
     printf("summary bounds_max %.9g %.9g %.9g\n",
            (double)mx[0], (double)mx[1], (double)mx[2]);
+    if (emitted_geometries > 0) {
+        printf("summary geometries %d\n", emitted_geometries);
+        printf("summary geometry_vertices %lld\n",
+               emitted_geometry_verts);
+        printf("summary geometry_faces %lld\n", emitted_geometry_faces);
+        printf("summary geometry_bounds_min %.9g %.9g %.9g\n",
+               (double)geometry_mn[0], (double)geometry_mn[1],
+               (double)geometry_mn[2]);
+        printf("summary geometry_bounds_max %.9g %.9g %.9g\n",
+               (double)geometry_mx[0], (double)geometry_mx[1],
+               (double)geometry_mx[2]);
+    }
     if (emitted_splats > 0) {
         printf("summary splats %d\n", emitted_splats);
         printf("summary splat_bounds_min %.9g %.9g %.9g\n",
@@ -775,6 +1337,9 @@ int main(int argc, char **argv) {
             printf("frame %ld t=%.9g\n", f, t);
         emitted_count = 0;
         emitted_splats = 0;
+        emitted_geometries = 0;
+        emitted_geometry_verts = 0;
+        emitted_geometry_faces = 0;
         scene_eval((float)t);
         if (summary)
             print_summary();

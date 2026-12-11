@@ -402,11 +402,54 @@ DESIGN.md「評価結果への問い合わせ（v0.7）」。
   再評価もキャッシュ無しでは再計算されるため、7560/9000が正
   （当初4800/6000と見積もっていた。テスト側を修正）。
 
+
+## 2026-12-11 v0.12 ジオメトリ型
+
+ユーザーの指摘「メッシュ構築はtransform階層で作るのとは訳が違うし、
+文や式で書くのは大変そう」への回答として実装。設計判断は
+DESIGN.md「ジオメトリ型（v0.12）」。
+
+- `geometry` 型（インデックス付き三角形メッシュの不変値。
+  法線・属性は保持せず導出）を追加。`+` マージ、
+  `mat4 * geometry` 全体変換、collect、値返し、bounds クエリは
+  instances/splats と同じ合成の型。出力は `geometry "名前" 式;` 文
+  （`geometry <名前> <頂点数> <面数>`＋vertex/face 行）。
+  --summary にも geometries/頂点数/面数/bounds を追加。
+- 生成操作：box / sphere / cylinder / lathe_band / disc / torus /
+  helix_tube / extrude_polygon / extrude_star。回転体は
+  プロファイル式を collect で帯に積む形（配列型なしで書ける）。
+  検証クエリ geometry_volume（符号付き体積）/
+  geometry_closed（辺ペアリングによる水密判定）/
+  geometry_weld（位置量子化の溶接。マージは溶接しない）。
+  鏡像変換では巻き方向を自動反転。ブーリアンは範囲外と記録。
+- 実例：lib/geometry.scene（vase / column）と
+  examples/geometry.scene（花瓶3種・螺旋手すり・星型塔・球と台座・
+  トーラス。個数公式・bounds・閉判定・体積を assert）。
+- 出口：tools/preview_geometry.py（フラットシェーディング＋
+  Zバッファ）、tools/export_obj.py（グループ＋スムース法線）、
+  USDエクスポートに Mesh プリム（points timeSamples 対応、
+  トポロジ変化はエラー）を追加。
+- テスト7ケース追加（基本・lathe+weld・変換/マージ/鏡像・
+  エラー4件）、計84ケース全合格。tests/test_export_obj.py、
+  tests/test_preview_geometry.py を追加し、USD検証に Mesh
+  ケースを追加（8件）。
+
+### 検証で見つけて直した問題
+
+- collect で積んだ lathe 帯は位置が一致してもインデックスを
+  共有せず、`geometry_closed` が偽になる（マージは連結でしか
+  ない）。暗黙の自動溶接ではなく `geometry_weld(g, eps)` を
+  明示操作として追加し、実例・テストで「weld 前は閉じていない、
+  weld 後は閉じている」を両方 assert する形にした。
+- collect 本体の型エラーメッセージに geometry を追加したため、
+  既存の err_collect_body の期待文字列を更新。
+
 ## 現在の状態
 
-- テスト77ケース全合格（数値37＋エラー40）＋プレビューZバッファの単体確認
-  ＋USDエクスポート検証7件＋PLYエクスポート検証6件
-  ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証。
+- テスト84ケース全合格＋プレビューZバッファの単体確認
+  ＋USDエクスポート検証8件＋PLYエクスポート検証6件
+  ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
+  ＋OBJエクスポート検証2件＋ジオメトリプレビュー検証1件。
   最適化後にコンパウンド呼び出しが
   残らないことも毎回検証している。
 - 未決事項は DESIGN.md の「未決・要判断」参照。

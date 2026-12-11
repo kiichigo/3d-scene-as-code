@@ -9,6 +9,8 @@ Representation:
                merge/transform allocate new lists (arena, never freed)
   splats    -> ptr to an immutable runtime list of Gaussians (position,
                covariance, opacity, color); same list discipline (v0.10)
+  geometry  -> ptr to an immutable runtime mesh (vertex positions +
+               face indices; normals derived, not stored) (v0.12)
   compound outputs -> struct { ... } returned by value
 
 Each compound becomes an internal alwaysinline function; the scene block
@@ -26,6 +28,7 @@ IR_TYPE = {
     "mat4": "<16 x float>",
     "instances": "ptr",
     "splats": "ptr",
+    "geometry": "ptr",
 }
 
 
@@ -143,6 +146,28 @@ class Codegen:
             "declare float @rt_splats_count(ptr)",
             "declare void @rt_splats_bounds(ptr, ptr, ptr)",
             "declare void @rt_splats_emit(ptr)",
+            "declare ptr @rt_geometry_empty()",
+            "declare ptr @rt_geometry_merge(ptr, ptr)",
+            "declare ptr @rt_geometry_transform(ptr, ptr)",
+            "declare float @rt_geometry_vertex_count(ptr)",
+            "declare float @rt_geometry_face_count(ptr)",
+            "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
+            "declare float @rt_geometry_volume(ptr)",
+            "declare ptr @rt_geometry_weld(ptr, float)",
+            "declare i32 @rt_geometry_closed(ptr)",
+            "declare ptr @rt_geometry_box(float, float, float)",
+            "declare ptr @rt_geometry_sphere(float, float, float)",
+            "declare ptr @rt_geometry_cylinder(float, float, float)",
+            "declare ptr @rt_geometry_lathe_band(float, float, float, "
+            "float, float)",
+            "declare ptr @rt_geometry_disc(float, float)",
+            "declare ptr @rt_geometry_torus(float, float, float, float)",
+            "declare ptr @rt_geometry_helix_tube(float, float, float, "
+            "float, float, float)",
+            "declare ptr @rt_geometry_extrude_polygon(float, float, float)",
+            "declare ptr @rt_geometry_extrude_star(float, float, float, "
+            "float)",
+            "declare void @rt_geometry_emit(ptr, ptr)",
             # simulation checkpoint cache (v0.11): lookup fills the
             # state buffer with the nearest cached state at or before
             # the target step and returns that step (0 = start over);
@@ -220,6 +245,13 @@ class Codegen:
                 if stmt.kind == "splats":
                     v = self.gen_expr(fb, stmt.expr, env)
                     fb.emit(f"call void @rt_splats_emit(ptr {v})")
+                    continue
+                if stmt.kind == "geometry":
+                    v = self.gen_expr(fb, stmt.expr, env)
+                    name_ptr = (self.string_global(stmt.name)
+                                if stmt.name is not None else "null")
+                    fb.emit(f"call void @rt_geometry_emit(ptr {v}, "
+                            f"ptr {name_ptr})")
                     continue
                 if stmt.expr.ty == "instances":
                     v = self.gen_expr(fb, stmt.expr, env)
@@ -436,7 +468,8 @@ class Codegen:
         return t
 
     def gen_collect(self, fb, expr, env):
-        """collect i in range(n) { body } -> merged instances/splats value.
+        """collect i in range(n) { body } -> merged set value
+        (instances / splats / geometry).
 
         Loop with an accumulator slot holding the instances built so far;
         each iteration merges the body value in. Pure from the language's
@@ -693,7 +726,7 @@ class Codegen:
             pred = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}[op]
             return self.binop(fb, f"fcmp {pred}", "float", a, b)
         if op in ("+", "-"):
-            if lt in ("instances", "splats"):  # merge
+            if lt in ("instances", "splats", "geometry"):  # merge
                 t = fb.fresh("merged")
                 fb.emit(f"{t} = call ptr @rt_{lt}_merge(ptr {a}, "
                         f"ptr {b})")
@@ -711,7 +744,7 @@ class Codegen:
                 return self.mat4_mul(fb, a, b)
             if lt == "mat4" and rt == "vec3":
                 return self.transform(fb, a, b, point=True)
-            if lt == "mat4" and rt in ("instances", "splats"):
+            if lt == "mat4" and rt in ("instances", "splats", "geometry"):
                 ptr = self.store_mat4(fb, a)
                 t = fb.fresh("xformed")
                 fb.emit(f"{t} = call ptr @rt_{rt}_transform(ptr {ptr}, "
@@ -969,32 +1002,37 @@ class Codegen:
                     + f", ptr {ptr}, float {args[3]}, "
                     + ", ".join(f"float {c}" for c in color) + ")")
             return t
-        if name in ("instances_empty", "splats_empty"):
+        if name in ("instances_empty", "splats_empty", "geometry_empty"):
             t = fb.fresh("empty")
             fb.emit(f"{t} = call ptr @rt_{name}()")
             return t
-        if name in ("instances_merge", "splats_merge"):
+        if name in ("instances_merge", "splats_merge", "geometry_merge"):
             t = fb.fresh("merged")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     f"ptr {args[1]})")
             return t
-        if name in ("instances_transform", "splats_transform"):
+        if name in ("instances_transform", "splats_transform",
+                    "geometry_transform"):
             ptr = self.store_mat4(fb, args[0])
             t = fb.fresh("xformed")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {ptr}, "
                     f"ptr {args[1]})")
             return t
-        if name in ("instances_count", "splats_count"):
+        if name in ("instances_count", "splats_count",
+                    "geometry_vertex_count", "geometry_face_count",
+                    "geometry_volume"):
             t = fb.fresh("count")
             fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]})")
             return t
         if name in ("instances_bounds_min", "instances_bounds_max",
-                    "splats_bounds_min", "splats_bounds_max"):
+                    "splats_bounds_min", "splats_bounds_max",
+                    "geometry_bounds_min", "geometry_bounds_max"):
             # one runtime call fills both corners; take the one asked for
             min_slot = fb.alloca("[3 x float]", "bounds_min")
             max_slot = fb.alloca("[3 x float]", "bounds_max")
             rt = ("rt_instances_bounds" if name.startswith("instances")
-                  else "rt_splats_bounds")
+                  else "rt_splats_bounds" if name.startswith("splats")
+                  else "rt_geometry_bounds")
             fb.emit(f"call void @{rt}(ptr {args[0]}, "
                     f"ptr {min_slot}, ptr {max_slot})")
             slot = min_slot if name.endswith("_min") else max_slot
@@ -1007,4 +1045,32 @@ class Codegen:
                 fb.emit(f"{v} = load float, ptr {p}")
                 comps.append(v)
             return self.build_vec3(fb, comps)
+        if name == "geometry_weld":
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_weld(ptr {args[0]}, "
+                    f"float {args[1]})")
+            return t
+        if name == "geometry_closed":
+            t = fb.fresh("closed")
+            fb.emit(f"{t} = call i32 @rt_geometry_closed(ptr {args[0]})")
+            b = fb.fresh("b")
+            fb.emit(f"{b} = icmp ne i32 {t}, 0")
+            return b
+        if name == "geometry_box":
+            comps = [self.extract_n(fb, args[0], i, 3) for i in range(3)]
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_box("
+                    + ", ".join(f"float {c}" for c in comps) + ")")
+            return t
+        if name in ("geometry_sphere", "geometry_cylinder",
+                    "geometry_lathe_band", "geometry_disc",
+                    "geometry_torus", "geometry_helix_tube",
+                    "geometry_extrude_polygon",
+                    "geometry_extrude_star"):
+            # all-float generation operations; segment counts are
+            # rounded/clamped by the runtime
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_{name}("
+                    + ", ".join(f"float {a}" for a in args) + ")")
+            return t
         raise AssertionError(f"unknown builtin {name}")

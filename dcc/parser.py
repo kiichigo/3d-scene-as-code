@@ -7,6 +7,7 @@ Grammar (v0.6):
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
   type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
+              | 'geometry'
   scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
                 -- the optional parameter is the evaluation time, an
                    explicit input (static scenes omit it)
@@ -16,6 +17,7 @@ Grammar (v0.6):
   scene_stmt := 'let' IDENT '=' expr ';'
               | 'instance' STRING? expr ';'
               | 'splats' expr ';'   (emit a Gaussian set, v0.10)
+              | 'geometry' STRING? expr ';'  (emit a mesh, v0.12)
               | 'output' expr ';'
               | 'assert' STRING? expr ';'   (optional label)
               | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
@@ -46,7 +48,7 @@ Grammar (v0.6):
 from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
-TYPES = {"f32", "bool", "vec3", "mat4", "instances", "splats"}
+TYPES = {"f32", "bool", "vec3", "mat4", "instances", "splats", "geometry"}
 
 
 class Parser:
@@ -144,7 +146,8 @@ class Parser:
             tt = self.next()
             if tt.kind != "ident" or tt.text not in TYPES:
                 self.error(
-                    f"expected a type (f32, bool, vec3, mat4, instances, splats), "
+                    f"expected a type (f32, bool, vec3, mat4, instances, splats, "
+                    "geometry), "
                     f"got '{tt.text}'", tt)
             ports.append(A.Port(name.text, tt.text, name.line, name.col))
             if not self.accept_sym(","):
@@ -262,6 +265,15 @@ class Parser:
                 self.expect_sym(";")
                 return A.Instance(kw.line, kw.col, None, None, expr,
                                   kind="splats")
+            if t.text == "geometry":
+                kw = self.next()
+                name = None
+                if self.peek().kind == "string":
+                    name = self.next().text
+                expr = self.parse_expr()
+                self.expect_sym(";")
+                return A.Instance(kw.line, kw.col, None, name, expr,
+                                  kind="geometry")
             if t.text == "output":
                 kw = self.next()
                 expr = self.parse_expr()
@@ -288,7 +300,8 @@ class Parser:
                 self.expect_sym("}")
                 return A.For(kw.line, kw.col, None, var.text, count, body)
         self.error(
-            "expected 'let', 'instance', 'splats', 'output', 'assert' or 'for' "
+            "expected 'let', 'instance', 'splats', 'geometry', 'output', "
+            "'assert' or 'for' "
             f"in scene block, got '{t.text}'", t)
 
     # ---- expressions ----

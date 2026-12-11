@@ -1,0 +1,10 @@
+{"geometries": [{"name": "box", "vertices": 8, "faces": 12},
+                {"name": null, "vertices": 26, "faces": 48}],
+ "outputs": [{"kind": "f32", "v": 8}, {"kind": "f32", "v": 12},
+             {"kind": "f32", "v": 24}, {"kind": "bool", "v": 1},
+             {"kind": "vec3", "v": [-1, -1.5, -2]},
+             {"kind": "vec3", "v": [1, 1.5, 2]},
+             {"kind": "f32", "v": 26}, {"kind": "f32", "v": 48},
+             {"kind": "bool", "v": 1},
+             {"kind": "f32", "v": 26}, {"kind": "f32", "v": 48},
+             {"kind": "f32", "v": 1.5}]}

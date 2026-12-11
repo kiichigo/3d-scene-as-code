@@ -1,0 +1,81 @@
+// Looping cloth (v1.18): a curtain in periodic steady state.
+// cloth_at starts from the flat initial grid at t = 0, so a
+// loop made by evaluating it at mod(t, period) jumps at the
+// wrap. cloth_at_periodic instead defines the gust forcing
+// with an integer number of oscillations per loop period
+// (gust_cycles = 2 over period = 2 s, third harmonic above
+// it), so the forcing repeats exactly, and evaluates the
+// trajectory after warmup_periods = 3 whole periods of
+// transient. The seam port measures the remaining wrap
+// discontinuity (largest particle displacement between the
+// states at the start of the loop period and one period
+// later); here it is under a millimetre, asserted below, so
+// the 2 s loop is seamless. Warmup 0 would leave a seam of
+// about 0.27 m. Period is a multiple of 0.25 s, so both seam
+// states sit on checkpoints and measuring the seam costs no
+// extra steps; a frame sequence inside the period integrates
+// only the new steps after the first (warmup) evaluation.
+//
+//   python3 tools/preview_gif.py examples/cloth_loop.scene \
+//       --frames 32 --dt 0.0625 -o build/cloth_loop.gif
+import "../lib/cloth.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  note "cloth_loop"
+    "curtain in periodic steady state, 2 s loop, seam under 1 mm after 3 warmup periods";
+  let cols = i32(15.0);
+  let rows = i32(9.0);
+  let width = 1.1;
+  let height = 0.7;
+
+  // curtain rod at y = 2.2 with posts at the ends
+  let rod = segment(vec3(-0.75, 2.2, 0.0),
+                    vec3(0.75, 2.2, 0.0), 0.03, 0.03, 0.0);
+  let post_l = segment(vec3(-0.75, 0.0, 0.0),
+                       vec3(-0.75, 2.2, 0.0), 0.03, 0.03, 0.0);
+  let post_r = segment(vec3(0.75, 0.0, 0.0),
+                       vec3(0.75, 2.2, 0.0), 0.03, 0.03, 0.0);
+  instance instances_one_material("rod", rod.m,
+             vec3(0.45, 0.46, 0.48), 1.0, 0.4)
+    + instances_one_material("rod", post_l.m,
+             vec3(0.45, 0.46, 0.48), 1.0, 0.4)
+    + instances_one_material("rod", post_r.m,
+             vec3(0.45, 0.46, 0.48), 1.0, 0.4);
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(2.4, 0.05, 1.8)),
+    vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+
+  let init = cloth_initial_xy(cols, rows, width, height,
+                              vec3(0.0, 2.2, 0.0), 0.0);
+  let loop = cloth_at_periodic(t, 2.0, 3, cols, rows,
+                      width, height, init.pos,
+                      1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                      0.0, 0.1, 0.02,
+                      vec3(0.5, 0.0, 3.0), 0.55, 1.8, 2, 0.5,
+                      vec3(0.65, 0.18, 0.12));
+  geometry "curtain" loop.mesh;
+
+  // the wrap discontinuity after 3 warmup periods
+  // (measured seam ~0.0009 m; warmup 0 gives ~0.27 m)
+  assert "seam under 2 mm" loop.seam < 0.002;
+  // top-edge pins never move, exactly (indices 0 and 14)
+  assert "pins fixed"
+    loop.pos[0].x == init.pos[0].x
+      && loop.pos[14].y == init.pos[14].y;
+  assert "strain bounded" loop.max_strain < 0.02;
+  assert "above floor" loop.min_y > 0.0;
+  assert "kinetic bounded" loop.kinetic < 0.02;
+  assert "layers stay apart" loop.min_self_dist >= 0.015;
+  // bottom-center particle (row 8, col 7 -> index 127)
+  // billows toward +Z through the whole loop
+  // (measured z 0.26..0.33 over the period)
+  assert "billows all loop" loop.pos[127].z > 0.2;
+
+  output loop.seam;
+  output loop.kinetic;
+  output loop.max_strain;
+  output loop.pos[127].y;
+  output loop.pos[127].z;
+}

@@ -2851,7 +2851,8 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
     -> (energy: f32)
 
 // lib/cloth.scene — 布シミュレーション（v0.44、摩擦・曲げ
-// v0.46、自己衝突 v0.54、風・自己摩擦 v0.81）。格子質点＋
+// v0.46、自己衝突 v0.54、風・自己摩擦 v0.81、周期定常状態
+// v1.18）。格子質点＋
 // 距離拘束（構造＋せん断＋曲げ）を Verlet＋Jacobi 射影で
 // 解く純粋コンパウンド群。
 // 状態は (pos, prev) の vec3[] の束で fold が進める。
@@ -2904,6 +2905,24 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
 // 突風の方向は定常風から決まるため、wind=0 では効かない。
 // friction=0 かつ bend=0 かつ thickness=0 かつ
 // wind_drag=0 かつ self_friction=0 で v0.44 と数値一致。
+// cloth_at_periodic はループアニメーション用（v1.18）：
+// 突風を gust_freq でなく gust_cycles（周期あたりの整数
+// 回数、基本波 gust_cycles/period＋第3倍音）で指定し、
+// 外力を period ごとに正確に繰り返させる。状態は
+// warmup_periods 周期ぶん過渡を積分した軌跡の位相
+// mod(t, period) で読む（負の t も位相に畳まれる）ため、
+// 散逸系では周期軌道に収束して巻き戻しの跳びが減衰する。
+// seam ポートは残った不連続＝ループ周期の開始状態と
+// 1周期後の状態の質点変位（位置・前位置）の最大値で、
+// warmup が足りているかを assert で固定できる。
+// gust=0 では定常風のみで任意の period が使えるが、
+// 自励はためきが周期外力に引き込まれない領域では seam は
+// 0に落ちず残差を測る。費用は初回が warmup＋位相ぶんの
+// 積分、以降は checkpoint キャッシュでフレーム列の増分
+// と端数だけ（巻き戻しごとに最大1周期の再積分）。
+// period が0.25秒の倍数なら seam の両端状態が checkpoint
+// に乗り追加ステップ0、dt=1/240 の倍数なら周期あたりの
+// ステップ数が正確。steps は warmup 込みの積分ステップ数。
 compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
@@ -2923,6 +2942,25 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
     // min_self_dist は thickness までしか探さない上限付き
     // （== thickness は「それより近い対なし」、thickness=0
     // では 1e9）
+compound cloth_at_periodic(t: f32, period: f32,
+                  warmup_periods: i32,
+                  cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_cycles: i32,
+                  self_friction: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32, seam: f32)
+    // 周期定常状態（v1.18、上記）。period>0、warmup_periods>=0、
+    // gust_cycles>=0、gust>0 なら gust_cycles>=1 が require。
+    // 実例 examples/cloth_loop.scene（2秒ループのカーテン、
+    // warmup 3周期で seam 約0.9mm）
 compound cloth_initial_xy(cols: i32, rows: i32,
                           width: f32, height: f32,
                           top_center: vec3, tilt: f32)

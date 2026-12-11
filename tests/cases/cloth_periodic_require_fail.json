@@ -1,0 +1,1 @@
+{"assert_fail_contains":["require FAIL cloth_at_periodic \"cloth period positive\": -2 > 0 is false","require FAIL cloth_at_periodic \"cloth warmup_periods non-negative\": -1 >= 0 is false","require FAIL cloth_at_periodic \"cloth gust needs gust_cycles at least 1\""],"outputs":[{"kind":"i32","v":480}],"stdout_count":{"require FAIL":3}}

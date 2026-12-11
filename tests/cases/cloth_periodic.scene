@@ -1,0 +1,55 @@
+// Cloth periodic steady state (v1.18): a curtain under a
+// gust whose forcing repeats exactly every period (integer
+// gust_cycles, third harmonic) converges to a periodic
+// orbit after warmup periods, so the loop seam (largest
+// particle displacement between the states at the start of
+// the loop period and one period later) decays from the
+// warmup-0 jump to under a millimetre. Phase equivalence is
+// exact: t, t + period and t - period give the same state.
+import "../../lib/cloth.scene";
+
+scene {
+  let cols = i32(11.0);
+  let rows = i32(7.0);
+  let init = cloth_initial_xy(cols, rows, 1.1, 0.7,
+                              vec3(0.0, 2.2, 0.0), 0.0);
+  let cold = cloth_at_periodic(0.0, 2.0, 0, cols, rows,
+      1.1, 0.7, init.pos, 1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+      0.0, 0.1, 0.02, vec3(0.5, 0.0, 3.0), 0.55, 1.8, 2, 0.5,
+      vec3(0.65, 0.18, 0.12));
+  let loop = cloth_at_periodic(0.5, 2.0, 3, cols, rows,
+      1.1, 0.7, init.pos, 1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+      0.0, 0.1, 0.02, vec3(0.5, 0.0, 3.0), 0.55, 1.8, 2, 0.5,
+      vec3(0.65, 0.18, 0.12));
+  let next = cloth_at_periodic(2.5, 2.0, 3, cols, rows,
+      1.1, 0.7, init.pos, 1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+      0.0, 0.1, 0.02, vec3(0.5, 0.0, 3.0), 0.55, 1.8, 2, 0.5,
+      vec3(0.65, 0.18, 0.12));
+  let prev = cloth_at_periodic(0.0 - 1.5, 2.0, 3, cols, rows,
+      1.1, 0.7, init.pos, 1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+      0.0, 0.1, 0.02, vec3(0.5, 0.0, 3.0), 0.55, 1.8, 2, 0.5,
+      vec3(0.65, 0.18, 0.12));
+  // warmup removes the wrap jump (measured seam ~0.27 m at
+  // warmup 0, ~0.0009 m at warmup 3 on the 15x9 example;
+  // thresholds here are loose phase/resolution witnesses)
+  assert "cold seam large" cold.seam > 0.05;
+  assert "warm seam small" loop.seam < 0.01;
+  assert "seam decays" loop.seam < cold.seam * 0.1;
+  // phase equivalence is exact, negative t included
+  assert "phase exact"
+    loop.pos[71].z == next.pos[71].z
+      && loop.pos[71].z == prev.pos[71].z
+      && loop.seam == next.seam;
+  assert "pins fixed"
+    loop.pos[0].x == init.pos[0].x
+      && loop.pos[10].y == init.pos[10].y;
+  assert "strain bounded" loop.max_strain < 0.05;
+  assert "billows" loop.pos[71].z > 0.1;
+  geometry "curtain" loop.mesh;
+  output cold.seam;
+  output loop.seam;
+  output loop.kinetic;
+  output loop.max_strain;
+  output loop.pos[71].z;
+  output loop.steps;
+}

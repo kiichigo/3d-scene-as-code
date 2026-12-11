@@ -1,6 +1,7 @@
 // Library: cloth simulation (v0.44, friction + bending v0.46,
 // self-collision v0.54, wind + self-friction v0.81,
-// surface separation + automatic substeps v0.92).
+// surface separation + automatic substeps v0.92,
+// periodic steady state v1.18).
 //
 // A grid of particles with distance constraints (structural +
 // shear, plus optional bending), integrated with Verlet and
@@ -158,6 +159,46 @@
 // more plate-like drape and less sag between pins. This is
 // the cheap distance form, not a dihedral-angle constraint:
 // it also resists in-plane compression along the axes.
+//
+// Periodic steady state (v1.18): cloth_at starts from the
+// initial grid at t = 0, so evaluating it on a loop period
+// (phase = mod(t, period)) jumps at the wrap -- the state at
+// phase 0 is the flat initial grid, the state just before the
+// wrap is developed flutter. cloth_at_periodic removes the
+// jump by construction: the gust forcing is defined with
+// fundamental gust_cycles/period and an integer third
+// harmonic, so the forcing itself repeats exactly every
+// period (cloth_at's 2.7 harmonic repeats only every
+// 10/gust_freq, which is why the periodic variant does not
+// reuse gust_freq), and evaluation happens at
+// warmup_periods*period + phase, i.e. the transient is
+// integrated through `warmup_periods` whole periods before
+// the loop phase is read. The system is dissipative (damping,
+// friction, drag), so the state converges to the periodic
+// orbit of the forcing and the wrap discontinuity decays
+// with warmup; the `seam` port reports what is left of it:
+// the largest particle displacement (position or previous
+// position, so velocity counts too) between the state at the
+// start of the loop period and the state one period later,
+// measured on the same trajectory. seam = 0 is an exact
+// loop; assert seam below a tolerance to fix how much warmup
+// a scene needs instead of guessing. Cost: the first
+// evaluation integrates warmup + phase steps; after that the
+// checkpoint cache (every 60 steps = 0.25 s) makes a frame
+// sequence inside one period integrate only the new steps,
+// and each wrap re-integrates at most one period. Choosing
+// period as a multiple of 0.25 s also puts both seam states
+// exactly on checkpoints, so measuring the seam then costs
+// no extra steps (otherwise under 120 steps per evaluation).
+// Choosing period as a multiple of dt = 1/240 keeps the step
+// count per period exact. Limits: with gust = 0 the forcing
+// is constant and any period works, but self-excited flutter
+// under steady wind need not be periodic at all -- then seam
+// does not decay to zero with warmup, it measures the
+// residual honestly. Author-controlled periodic forcing
+// (a wind history of your own) still means folding
+// cloth_step directly with phase time; this compound covers
+// the built-in gust.
 //
 // Indexing: row-major, index = row * cols + col, row 0 is the
 // top edge for a hanging cloth. Rest lengths are width/(cols-1)
@@ -628,6 +669,83 @@ compound cloth_diagnostics(pos: vec3[], prev: vec3[],
 // (0.25 s); the initial array and the captured parameters are
 // part of the cache key, so a different grid / pin mode /
 // collision setup never resumes from another cloth's state.
+// Shared body of cloth_at / cloth_at_periodic. gust_harmonic
+// is the gust's second-harmonic ratio: 2.7 for cloth_at
+// (deliberately not a small integer, so the gust does not
+// obviously repeat) and exactly 3 for cloth_at_periodic
+// (integer, so the forcing repeats every period).
+compound cloth_at_impl(t: f32, cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_freq: f32, gust_harmonic: f32,
+                  self_friction: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32) {
+  // parameter validity is required by the public wrappers
+  // (cloth_at / cloth_at_periodic), so require FAIL lines
+  // name the compound the author called
+  let dt = 0.004166667;
+  let rest_x = width / f32(cols - 1);
+  let rest_y = height / f32(rows - 1);
+  let steps = max(0, i32(floor(t / dt + 0.001)));
+  // gust direction: horizontal perpendicular of the base wind
+  // (cross with up); a vertical base wind falls back to cross
+  // with +X, and a zero base wind has no gust direction, so
+  // the gust term vanishes (documented in the header)
+  let gust_cross = cross(wind, vec3(0.0, 1.0, 0.0));
+  let gust_cross2 = if length(gust_cross) > 0.000001 {
+    gust_cross
+  } else { cross(wind, vec3(1.0, 0.0, 0.0)) };
+  let gust_len = length(gust_cross2);
+  let gust_dir = if gust_len > 0.000001 {
+    gust_cross2 * (1.0 / gust_len)
+  } else { vec3(0.0, 0.0, 0.0) };
+  let s = fold i in range(steps)
+      from cloth_state(initial, initial) as state checkpoint 60 {
+    // instantaneous wind at this step's start time: steady
+    // base plus the deterministic transverse gust (two sine
+    // harmonics). gust = 0 passes the base wind untouched.
+    let ts = f32(i) * dt;
+    let wind_i = if gust > 0.0 {
+      wind + gust_dir * (gust * sin(tau * gust_freq * ts)
+        + 0.5 * gust * sin(tau * gust_freq * gust_harmonic * ts
+                           + 1.3))
+    } else { wind };
+    cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
+               dt, 9.81, 0.01, 20, 1.0, pin_mode,
+               sphere_c, sphere_r, floor_y, friction, bend,
+               thickness, wind_i, wind_drag, self_friction)
+  };
+  let diag = cloth_diagnostics(s.pos, s.prev, cols, rows,
+                               rest_x, rest_y, dt,
+                               sphere_c, sphere_r);
+  // smallest non-neighbor distance, searched only up to
+  // thickness (== thickness when nothing is closer); the 1e9
+  // sentinel when self-collision is disabled, like
+  // min_sphere_gap with no sphere
+  let min_self = if thickness > 0.0 {
+    vec3_array_min_separation(s.pos, cols, rows, thickness)
+  } else { 1000000000.0 };
+  let mesh = geometry_material(geometry_grid(s.pos, cols, rows),
+                               color, 1.0, 0.95);
+  return (mesh: mesh, pos: s.pos, prev: s.prev,
+          max_strain: diag.max_strain, kinetic: diag.kinetic,
+          min_sphere_gap: diag.min_sphere_gap, min_y: diag.min_y,
+          min_self_dist: min_self,
+          steps: steps);
+}
+
+// Cloth state at time t from the initial grid (see the
+// comment above cloth_at_impl and the header). The gust's
+// second harmonic is 2.7x the fundamental, so the forcing
+// repeats only every 10/gust_freq seconds; for loop
+// animation use cloth_at_periodic instead.
 compound cloth_at(t: f32, cols: i32, rows: i32,
                   width: f32, height: f32, initial: vec3[],
                   pin_mode: i32,
@@ -657,52 +775,94 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
     self_friction >= 0.0 && self_friction <= 1.0;
   require "cloth self_friction needs thickness"
     self_friction == 0.0 || thickness > 0.0;
-  let dt = 0.004166667;
-  let rest_x = width / f32(cols - 1);
-  let rest_y = height / f32(rows - 1);
-  let steps = max(0, i32(floor(t / dt + 0.001)));
-  // gust direction: horizontal perpendicular of the base wind
-  // (cross with up); a vertical base wind falls back to cross
-  // with +X, and a zero base wind has no gust direction, so
-  // the gust term vanishes (documented in the header)
-  let gust_cross = cross(wind, vec3(0.0, 1.0, 0.0));
-  let gust_cross2 = if length(gust_cross) > 0.000001 {
-    gust_cross
-  } else { cross(wind, vec3(1.0, 0.0, 0.0)) };
-  let gust_len = length(gust_cross2);
-  let gust_dir = if gust_len > 0.000001 {
-    gust_cross2 * (1.0 / gust_len)
-  } else { vec3(0.0, 0.0, 0.0) };
-  let s = fold i in range(steps)
-      from cloth_state(initial, initial) as state checkpoint 60 {
-    // instantaneous wind at this step's start time: steady
-    // base plus the deterministic transverse gust (two sine
-    // harmonics). gust = 0 passes the base wind untouched.
-    let ts = f32(i) * dt;
-    let wind_i = if gust > 0.0 {
-      wind + gust_dir * (gust * sin(tau * gust_freq * ts)
-        + 0.5 * gust * sin(tau * gust_freq * 2.7 * ts + 1.3))
-    } else { wind };
-    cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
-               dt, 9.81, 0.01, 20, 1.0, pin_mode,
-               sphere_c, sphere_r, floor_y, friction, bend,
-               thickness, wind_i, wind_drag, self_friction)
+  let r = cloth_at_impl(t, cols, rows, width, height, initial,
+                       pin_mode, sphere_c, sphere_r, floor_y,
+                       friction, bend, thickness,
+                       wind, wind_drag, gust, gust_freq, 2.7,
+                       self_friction, color);
+  return (mesh: r.mesh, pos: r.pos, prev: r.prev,
+          max_strain: r.max_strain, kinetic: r.kinetic,
+          min_sphere_gap: r.min_sphere_gap, min_y: r.min_y,
+          min_self_dist: r.min_self_dist, steps: r.steps);
+}
+
+// Cloth in periodic steady state for loop animation (v1.18,
+// see the header): the same scene parameters as cloth_at,
+// except the gust is specified by `gust_cycles`, the integer
+// number of gust oscillations per loop `period` (fundamental
+// gust_cycles/period Hz, third harmonic above it), so the
+// forcing repeats exactly every period. The state returned
+// is at phase mod(t, period) of the trajectory after
+// `warmup_periods` whole periods of transient. `seam` is the
+// remaining wrap discontinuity: the largest particle
+// displacement (position or previous position) between the
+// states at the start of the loop period and one period
+// later on that trajectory. `steps` counts the steps
+// integrated to reach the returned state, warmup included.
+// period a multiple of 0.25 s puts both seam states on
+// checkpoints (seam then costs no extra steps); period a
+// multiple of dt = 1/240 keeps steps per period exact.
+compound cloth_at_periodic(t: f32, period: f32,
+                  warmup_periods: i32,
+                  cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_cycles: i32,
+                  self_friction: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32, seam: f32) {
+  require "cloth period positive" period > 0.0;
+  require "cloth warmup_periods non-negative"
+    warmup_periods >= 0;
+  require "cloth gust_cycles non-negative" gust_cycles >= 0;
+  require "cloth gust needs gust_cycles at least 1"
+    gust == 0.0 || gust_cycles >= 1;
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  require "cloth size positive" width > 0.0 && height > 0.0;
+  require "cloth initial length matches grid"
+    i32(array_len(initial)) == cols * rows;
+  require "cloth pin_mode is 0, 1, 2 or 3"
+    pin_mode >= 0 && pin_mode <= 3;
+  require "cloth friction non-negative" friction >= 0.0;
+  require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
+  require "cloth thickness non-negative" thickness >= 0.0;
+  require "cloth wind_drag non-negative" wind_drag >= 0.0;
+  require "cloth gust non-negative" gust >= 0.0;
+  require "cloth self_friction in [0, 1]"
+    self_friction >= 0.0 && self_friction <= 1.0;
+  require "cloth self_friction needs thickness"
+    self_friction == 0.0 || thickness > 0.0;
+  let phase = t - period * floor(t / period);
+  let warm = f32(warmup_periods) * period;
+  let gust_freq = f32(gust_cycles) / period;
+  let main = cloth_at_impl(warm + phase, cols, rows, width,
+                  height, initial, pin_mode, sphere_c,
+                  sphere_r, floor_y, friction, bend, thickness,
+                  wind, wind_drag, gust, gust_freq, 3.0,
+                  self_friction, color);
+  let start = cloth_at_impl(warm, cols, rows, width, height,
+                  initial, pin_mode, sphere_c, sphere_r,
+                  floor_y, friction, bend, thickness,
+                  wind, wind_drag, gust, gust_freq, 3.0,
+                  self_friction, color);
+  let end = cloth_at_impl(warm + period, cols, rows, width,
+                  height, initial, pin_mode, sphere_c,
+                  sphere_r, floor_y, friction, bend, thickness,
+                  wind, wind_drag, gust, gust_freq, 3.0,
+                  self_friction, color);
+  let seam = fold i in range(cols * rows) from 0.0 as acc {
+    max(acc, max(length(end.pos[i] - start.pos[i]),
+                 length(end.prev[i] - start.prev[i])))
   };
-  let diag = cloth_diagnostics(s.pos, s.prev, cols, rows,
-                               rest_x, rest_y, dt,
-                               sphere_c, sphere_r);
-  // smallest non-neighbor distance, searched only up to
-  // thickness (== thickness when nothing is closer); the 1e9
-  // sentinel when self-collision is disabled, like
-  // min_sphere_gap with no sphere
-  let min_self = if thickness > 0.0 {
-    vec3_array_min_separation(s.pos, cols, rows, thickness)
-  } else { 1000000000.0 };
-  let mesh = geometry_material(geometry_grid(s.pos, cols, rows),
-                               color, 1.0, 0.95);
-  return (mesh: mesh, pos: s.pos, prev: s.prev,
-          max_strain: diag.max_strain, kinetic: diag.kinetic,
-          min_sphere_gap: diag.min_sphere_gap, min_y: diag.min_y,
-          min_self_dist: min_self,
-          steps: steps);
+  return (mesh: main.mesh, pos: main.pos, prev: main.prev,
+          max_strain: main.max_strain, kinetic: main.kinetic,
+          min_sphere_gap: main.min_sphere_gap,
+          min_y: main.min_y, min_self_dist: main.min_self_dist,
+          steps: main.steps, seam: seam);
 }

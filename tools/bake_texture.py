@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bake per-face materials into a texture (v0.72).
+"""Bake per-face materials into textures (v0.72, channels v0.86).
 
 Usage: bake_texture.py <scene-file> [--geometry NAME]
                        [--size N] [--time T]
@@ -15,10 +15,20 @@ v0.72) and per-face materials -- into a single material plus
 an embedded PNG texture in a GLB, and writes the PNG alongside.
 
 What is baked: face material color (linear RGB -> sRGB, the
-glTF baseColorTexture encoding) and opacity (alpha). What is
-not: roughness and emissive stay material parameters -- when
-every face agrees they are carried over, otherwise roughness
-falls back to 0.6 and emissive to black, and the tool says so.
+glTF baseColorTexture encoding) and opacity (alpha). Since
+v0.86 roughness and emissive bake too, but only when they
+actually vary across the referenced face materials: varying
+roughness becomes a metallicRoughnessTexture (G channel,
+linear; R = 255 occlusion-neutral, B = 0 because metallic is
+always 0 here) with roughnessFactor 1.0, and varying emissive
+becomes an emissiveTexture (sRGB) normalized by the strongest
+component, carried as emissiveFactor white times
+KHR_materials_emissive_strength when that exceeds 1. When
+roughness / emissive are uniform they stay plain material
+parameters and no extra texture is emitted, exactly as before
+v0.86 -- a uniform emissive above 1 still uses the strength
+extension. Extra channel PNGs are written next to the base
+PNG as <stem>_roughness.png / <stem>_emissive.png.
 Faces without a material slot are skipped (left transparent)
 and counted. Rasterization is deterministic: pixel centers,
 barycentric inside test, faces in emission order, later faces
@@ -73,11 +83,40 @@ def encode_png(width, height, rgba):
             + chunk(b"IEND", b""))
 
 
-def bake_pixels(geo, size, wrap=False):
-    """Rasterize face materials through UVs.
+def analyze_materials(geo):
+    """Uniformity of roughness / emissive over the materials
+    actually referenced by faces (unused table entries do not
+    force a texture). Decides which channels bake (v0.86)."""
+    name, verts, faces, table, face_mats, uvs = geo
+    used = [table[slot] for slot in sorted(
+        {slot for slot in face_mats if 0 <= slot < len(table)})]
+    roughnesses = {mat[4] for mat in used}
+    emissives = {tuple(mat[5:8]) if len(mat) > 5 else (0, 0, 0)
+                 for mat in used}
+    return {
+        "roughness_baked": len(roughnesses) > 1,
+        "roughness_uniform": (next(iter(roughnesses))
+                              if len(roughnesses) == 1 else None),
+        "roughness_values": len(roughnesses),
+        "emissive_baked": len(emissives) > 1,
+        "emissive_uniform": (next(iter(emissives))
+                             if len(emissives) == 1 else None),
+        "emissive_values": len(emissives),
+        "emissive_strength": max(
+            (max(mat[5:8]) if len(mat) > 5 else 0.0
+             for mat in used), default=0.0),
+    }
+
+
+def bake_channels(geo, size, wrap=False):
+    """Rasterize face materials through UVs, all channels in
+    one pass (v0.86).
 
     geo: (name, verts, faces, materials, face_mats, uvs).
-    Returns (rgba bytearray size*size*4, stats dict)."""
+    Returns (channels, stats): channels maps "base" to an RGBA
+    bytearray size*size*4, and "metallic_roughness" /
+    "emissive" to RGBA bytearrays or None when that quantity
+    is uniform (then it stays a material parameter)."""
     name, verts, faces, table, face_mats, uvs = geo
     if not uvs:
         raise ValueError(
@@ -87,7 +126,18 @@ def bake_pixels(geo, size, wrap=False):
         raise ValueError(
             f"geometry {name!r}: {len(uvs)} UV pairs for "
             f"{len(verts)} vertices")
+    analysis = analyze_materials(geo)
+    strength = analysis["emissive_strength"]
+    if strength <= 0.0:
+        strength = 1.0  # varying but all-zero/negative: black
     rgba = bytearray(size * size * 4)
+    # Unpainted metallicRoughness texels: occlusion-neutral R,
+    # default roughness 0.6 in G, non-metal B. Unpainted
+    # emissive texels: black. Alpha is unused by both slots.
+    mr = (bytearray(bytes((255, 153, 0, 255)) * (size * size))
+          if analysis["roughness_baked"] else None)
+    em = (bytearray(bytes((0, 0, 0, 255)) * (size * size))
+          if analysis["emissive_baked"] else None)
     painted = bytearray(size * size)
     skipped = 0
     for face, slot in zip(faces, face_mats):
@@ -97,6 +147,17 @@ def bake_pixels(geo, size, wrap=False):
         mat = table[slot]
         r, g, b = linear_to_srgb255(mat[:3])
         a = int(round(min(max(mat[3], 0.0), 1.0) * 255))
+        base_px = bytes((r, g, b, a))
+        mr_px = None
+        if mr is not None:
+            rough = int(round(min(max(mat[4], 0.0), 1.0) * 255))
+            mr_px = bytes((255, rough, 0, 255))
+        em_px = None
+        if em is not None:
+            er, eg, eb = linear_to_srgb255(
+                tuple(c / strength for c in
+                      (mat[5:8] if len(mat) > 5 else (0, 0, 0))))
+            em_px = bytes((er, eg, eb, 255))
         pts = [list(uvs[i]) for i in face]
         # Wrap handling (--wrap only, u axis: the cylindrical
         # seam): a triangle spanning more than half the texture
@@ -133,38 +194,67 @@ def bake_pixels(geo, size, wrap=False):
                 ix = pxx % size
                 iy = py % size
                 off = (iy * size + ix) * 4
-                rgba[off:off + 4] = bytes((r, g, b, a))
+                rgba[off:off + 4] = base_px
+                if mr is not None:
+                    mr[off:off + 4] = mr_px
+                if em is not None:
+                    em[off:off + 4] = em_px
                 painted[iy * size + ix] = 1
     stats = {
         "faces": len(faces),
         "skipped_faces": skipped,
         "materials_before": len(table),
         "coverage": sum(painted) / float(size * size),
+        "roughness_baked": analysis["roughness_baked"],
+        "roughness_values": analysis["roughness_values"],
+        "emissive_baked": analysis["emissive_baked"],
+        "emissive_values": analysis["emissive_values"],
+        "emissive_strength": strength,
     }
-    return rgba, stats
+    channels = {"base": rgba, "metallic_roughness": mr,
+                "emissive": em}
+    return channels, stats
 
 
-def build_baked_glb(geo, png, source_name=None):
-    """One geometry + baked PNG -> (gltf dict, bin bytes) with a
-    single material. Roughness/emissive carry over only when
-    uniform across the material table (see module docstring);
-    returns also a list of notes about what was dropped."""
+def bake_pixels(geo, size, wrap=False):
+    """Base-color channel only (pre-v0.86 entry point, kept
+    for callers that do not need the extra channels)."""
+    channels, stats = bake_channels(geo, size, wrap=wrap)
+    return channels["base"], stats
+
+
+def build_baked_glb(geo, png, source_name=None,
+                    metallic_roughness_png=None,
+                    emissive_png=None):
+    """One geometry + baked PNG(s) -> (gltf dict, bin bytes)
+    with a single material. Roughness / emissive textures are
+    required exactly when those quantities vary across the
+    referenced face materials (analyze_materials); uniform
+    values stay material parameters as before v0.86. Returns
+    also a notes list (kept for the CLI; empty now that no
+    channel is dropped)."""
     name, verts, faces, table, face_mats, uvs = geo
+    analysis = analyze_materials(geo)
+    for baked, extra, label in (
+            (analysis["roughness_baked"],
+             metallic_roughness_png, "roughness"),
+            (analysis["emissive_baked"],
+             emissive_png, "emissive")):
+        if baked and extra is None:
+            raise ValueError(
+                f"{label} varies per face; pass the baked "
+                f"{label} PNG from bake_channels")
+        if not baked and extra is not None:
+            raise ValueError(
+                f"{label} is uniform; no {label} texture "
+                f"should be passed")
     notes = []
-    roughnesses = {mat[4] for mat in table}
-    if len(roughnesses) == 1:
-        roughness = roughnesses.pop()
+    if analysis["roughness_baked"]:
+        roughness = 1.0  # texel G carries the value
+    elif analysis["roughness_uniform"] is not None:
+        roughness = analysis["roughness_uniform"]
     else:
-        roughness = 0.6
-        notes.append(
-            f"roughness varies over {len(roughnesses)} values; "
-            f"baked material uses 0.6 (roughness is not baked)")
-    emissives = {tuple(mat[5:8]) if len(mat) > 5 else (0, 0, 0)
-                 for mat in table}
-    emissive = emissives.pop() if len(emissives) == 1 else None
-    if emissive is None:
-        notes.append("emissive varies per face; baked material "
-                     "drops it (emissive is not baked)")
+        roughness = 0.6  # no materialed faces at all
     buf = BufferBuilder()
     pos_acc = buf.add_vecs(verts, "VEC3", target=ARRAY_BUFFER,
                            min_max=True)
@@ -174,36 +264,65 @@ def build_baked_glb(geo, png, source_name=None):
     idx_acc = buf.add([i for face in faces for i in face],
                       "SCALAR", component_type=UNSIGNED_INT,
                       target=ELEMENT_ARRAY_BUFFER)
-    # PNG image bytes as a bufferView (no target)
-    while len(buf.data) % 4:
-        buf.data.append(0)
-    img_offset = len(buf.data)
-    buf.data += png
-    buf.views.append({"buffer": 0, "byteOffset": img_offset,
-                      "byteLength": len(png)})
-    img_view = len(buf.views) - 1
+    images = []
+    textures = []
+
+    def add_texture(data, suffix):
+        # PNG image bytes as a bufferView (no target)
+        while len(buf.data) % 4:
+            buf.data.append(0)
+        offset = len(buf.data)
+        buf.data += data
+        buf.views.append({"buffer": 0, "byteOffset": offset,
+                          "byteLength": len(data)})
+        images.append({"bufferView": len(buf.views) - 1,
+                       "mimeType": "image/png",
+                       "name": (name or "unnamed") + suffix})
+        textures.append({"sampler": 0,
+                         "source": len(images) - 1})
+        return len(textures) - 1
+
+    base_tex = add_texture(png, "_baked")
+    pbr = {
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "baseColorTexture": {"index": base_tex},
+        "metallicFactor": 0.0,
+        "roughnessFactor": roughness,
+    }
+    if metallic_roughness_png is not None:
+        pbr["metallicRoughnessTexture"] = {
+            "index": add_texture(metallic_roughness_png,
+                                 "_roughness")}
     material = {
         "name": "baked",
-        "pbrMetallicRoughness": {
-            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-            "baseColorTexture": {"index": 0},
-            "metallicFactor": 0.0,
-            "roughnessFactor": roughness,
-        },
+        "pbrMetallicRoughness": pbr,
         "doubleSided": True,
     }
     if any(mat[3] < 1.0 for mat in table):
         material["alphaMode"] = "BLEND"
-    if emissive and any(emissive):
-        strength = max(emissive)
+    if emissive_png is not None:
+        # Texels are emissive / strength (sRGB); the factor is
+        # white and the strength extension restores the scale.
+        strength = analysis["emissive_strength"]
+        material["emissiveFactor"] = [1.0, 1.0, 1.0]
+        material["emissiveTexture"] = {
+            "index": add_texture(emissive_png, "_emissive")}
         if strength > 1.0:
-            material["emissiveFactor"] = [c / strength
-                                          for c in emissive]
             material["extensions"] = {
                 "KHR_materials_emissive_strength": {
                     "emissiveStrength": strength}}
-        else:
-            material["emissiveFactor"] = list(emissive)
+    else:
+        emissive = analysis["emissive_uniform"]
+        if emissive and any(emissive):
+            strength = max(emissive)
+            if strength > 1.0:
+                material["emissiveFactor"] = [c / strength
+                                              for c in emissive]
+                material["extensions"] = {
+                    "KHR_materials_emissive_strength": {
+                        "emissiveStrength": strength}}
+            else:
+                material["emissiveFactor"] = list(emissive)
     gltf = {
         "asset": {"version": "2.0",
                   "generator": "llvm-dcc tools/bake_texture.py"
@@ -221,10 +340,8 @@ def build_baked_glb(geo, png, source_name=None):
                         "indices": idx_acc,
                         "material": 0}]}],
         "materials": [material],
-        "textures": [{"sampler": 0, "source": 0}],
-        "images": [{"bufferView": img_view,
-                    "mimeType": "image/png",
-                    "name": (name or "unnamed") + "_baked"}],
+        "textures": textures,
+        "images": images,
         "samplers": [{"magFilter": 9729, "minFilter": 9987,
                       "wrapS": 10497, "wrapT": 10497}],
         "accessors": buf.accessors,
@@ -304,13 +421,22 @@ def main(argv):
            geo[4] if len(geo) > 4 else [-1] * len(geo[2]),
            geo[5] if len(geo) > 5 and geo[5] else None)
     try:
-        rgba, stats = bake_pixels(geo, size, wrap="--wrap" in rest)
+        channels, stats = bake_channels(
+            geo, size, wrap="--wrap" in rest)
+        png = encode_png(size, size, channels["base"])
+        mr_png = (encode_png(size, size,
+                             channels["metallic_roughness"])
+                  if channels["metallic_roughness"] is not None
+                  else None)
+        em_png = (encode_png(size, size, channels["emissive"])
+                  if channels["emissive"] is not None else None)
+        gltf, bin_data, notes = build_baked_glb(
+            geo, png, source_name=os.path.basename(scene),
+            metallic_roughness_png=mr_png,
+            emissive_png=em_png)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    png = encode_png(size, size, rgba)
-    gltf, bin_data, notes = build_baked_glb(
-        geo, png, source_name=os.path.basename(scene))
     base = os.path.splitext(os.path.basename(scene))[0]
     out = opt_value("-o") or os.path.join(
         ROOT, "build",
@@ -321,25 +447,42 @@ def main(argv):
         return 2
     png_out = opt_value("--png") or os.path.splitext(out)[0] \
         + ".png"
+    stem = os.path.splitext(png_out)[0]
+    extra_pngs = []
+    if mr_png is not None:
+        extra_pngs.append((stem + "_roughness.png", mr_png))
+    if em_png is not None:
+        extra_pngs.append((stem + "_emissive.png", em_png))
     try:
         with open(out, "wb") as f:
             f.write(pack_glb(gltf, bin_data))
         with open(png_out, "wb") as f:
             f.write(png)
+        for path, data in extra_pngs:
+            with open(path, "wb") as f:
+                f.write(data)
     except OSError as e:
         print(f"error: cannot write output: {e}",
               file=sys.stderr)
         return 1
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
+    baked = [label for label, flag in
+             (("roughness", stats["roughness_baked"]),
+              ("emissive", stats["emissive_baked"])) if flag]
     print(f"baked {geo[0]!r}: {stats['materials_before']} "
           f"materials -> 1, {stats['faces']} faces"
           + (f" ({stats['skipped_faces']} unmaterialed skipped)"
              if stats["skipped_faces"] else "")
           + f", texture {size}x{size} "
           f"({stats['coverage'] * 100:.1f}% painted, "
-          f"{len(png)} bytes PNG), wrote {out} "
-          f"({os.path.getsize(out)} bytes) + {png_out}")
+          f"{len(png)} bytes PNG)"
+          + (f", {'+'.join(baked)} channel"
+             f"{'s' if len(baked) > 1 else ''} baked"
+             if baked else "")
+          + f", wrote {out} "
+          f"({os.path.getsize(out)} bytes) + {png_out}"
+          + "".join(f" + {path}" for path, _ in extra_pngs))
     return 0
 
 

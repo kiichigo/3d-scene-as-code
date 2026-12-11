@@ -1,4 +1,5 @@
-// UVs and texture baking (v0.72).
+// UVs and texture baking (v0.72; roughness/emissive
+// channels v0.86).
 //
 // The procedural-materials idiom (v0.62) evaluates color as a
 // function of position at generation time, one flat material
@@ -23,6 +24,7 @@ import "../lib/geometry.scene";
 scene {
   note "floor" "plank strips carry per-strip wood colors; bake collapses them into one texture";
   note "vase" "lathe bands, cylindrical UVs";
+  note "panel" "checker roughness + emissive stripes; bake emits metallicRoughness and emissive textures";
 
   // Wood plank floor as one geometry: 8 planks x 6 strips x
   // 16 segments of boxes, 4 x 3 m, top at y = 0. Same grain
@@ -110,7 +112,54 @@ scene {
   assert "vase material coverage"
     geometry_unmaterialed_face_count(vase) == 0.0;
 
+  // Panel (v0.86): tiles whose roughness alternates in a
+  // checker (glossy 0.15 / matte 0.85) and whose emissive
+  // forms diagonal stripes (strength 2.4, HDR). Color alone
+  // could not carry this before: varying roughness/emissive
+  // used to fall back to a uniform parameter with a note.
+  // Now the bake emits metallicRoughnessTexture (G channel)
+  // and emissiveTexture (normalized, strength extension):
+  //
+  //   python3 tools/bake_texture.py examples/texture_bake.scene \
+  //       --geometry panel --size 256
+  let cols = 12.0;
+  let rows = 8.0;
+  let tile = 0.24;
+  let panel_w = cols * tile;
+  let panel_d = rows * tile;
+  let panel_pieces = collect k in range(cols * rows) {
+    let i = mod(k, cols);
+    let j = floor(k / cols);
+    let cx = (i + 0.5 - cols * 0.5) * tile;
+    let cz = (j + 0.5 - rows * 0.5) * tile;
+    let glossy = mod(i + j, 2.0) < 1.0;
+    let rough = if glossy { 0.15 } else { 0.85 };
+    let lit = mod(i - j + rows, 4.0) < 1.0;
+    let glow = if lit { vec3(2.4, 1.2, 0.3) }
+               else { vec3(0.0, 0.0, 0.0) };
+    let color = if glossy { vec3(0.10, 0.12, 0.16) }
+                else { vec3(0.20, 0.18, 0.15) };
+    geometry_material(
+      mat4_translation(vec3(cx, -0.025, cz))
+        * geometry_box(vec3(tile - 0.01, 0.05, tile - 0.01)),
+      color, 1.0, rough, glow)
+  };
+  let panel = geometry_uv_transform(
+    geometry_uv_planar(panel_pieces, 1.0),
+    1.0 / panel_w, 1.0 / panel_d, 0.5, 0.5);
+  assert "panel has uv" geometry_has_uv(panel);
+  assert "panel pieces" geometry_face_count(panel)
+    == cols * rows * 12.0;
+  assert "panel material coverage"
+    geometry_unmaterialed_face_count(panel) == 0.0;
+  assert "panel emissive faces"
+    geometry_emissive_face_count(panel) > 0.0;
+  assert "panel max emissive is HDR"
+    geometry_max_emissive(panel) > 1.0;
+
   geometry "floor" floor;
   geometry "vase" mat4_translation(vec3(0.0, 0.0, 0.55))
     * vase;
+  geometry "panel" mat4_translation(vec3(3.4, 0.0, 0.0))
+    * panel;
 }

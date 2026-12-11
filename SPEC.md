@@ -1218,9 +1218,17 @@ OBJ は vt 行＋面 `f a/a/a`（v 反転）。UV が無ければ
 テクスチャベイクはツール `tools/bake_texture.py`：面材質
 （生成時に評価済みの位置→色）を UV 経由でラスタライズし、
 PNG テクスチャ＋材質1個の GLB を出す。色は線形→sRGB、
-不透明度はアルファ。粗さ・発光は焼かない（一様なら材質
-に引き継ぎ、ばらつく場合は粗さ既定 0.6・発光なしで注記を
-出す）。材質なしの面は焼かずに数えて報告する。重なった
+不透明度はアルファ。粗さ・発光は、面材質の間でばらつく
+場合だけテクスチャに焼く（v0.86）：粗さは
+metallicRoughnessTexture の G チャネル（線形。R=255 は
+遮蔽中立、B=0 は非金属。roughnessFactor は 1.0）、発光は
+emissiveTexture（sRGB。最強成分で正規化し、emissiveFactor
+は白、1 を超える分は KHR_materials_emissive_strength）。
+一様な粗さ・発光は従来通り材質パラメータのままで、
+テクスチャは増えない（未参照の材質表要素は判定に数え
+ない）。追加チャネルの PNG は基本 PNG の隣に
+`<stem>_roughness.png` / `<stem>_emissive.png` で出る。
+材質なしの面は焼かずに数えて報告する。重なった
 UV では後の面が勝つ（描画順＝面の出現順、決定的）。
 円筒の継ぎ目をまたぐ三角形は `--wrap` で u の折り返しを
 有効にする（既定オフ：テクスチャの大半を張る平面三角形と
@@ -1240,10 +1248,14 @@ python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size
 ```
 
 実例は `examples/texture_bake.scene`（木目板張り床768要素の
-geometry 化＋平面UV、花瓶の帯グラデーション＋円筒UV）。
+geometry 化＋平面UV、花瓶の帯グラデーション＋円筒UV、
+粗さ市松＋発光ストライプのパネル）。
 実測：床は材質768個→1個（512x512 PNG 8,742バイト、
 GLB 317,356バイト。焼かない素の glTF はシーン全体で
-材質798個・698,416バイト）、花瓶は30個→1個。
+材質798個・698,416バイト）、花瓶は30個→1個。パネルは
+材質3個→1個＋粗さ・発光テクスチャ（256x256、GLB
+44,868バイト）。床・花瓶は一様な粗さ・発光なしのため
+v0.72 と同じ1テクスチャのまま。
 
 ### instances の geometry 化（v0.59）
 
@@ -2893,9 +2905,11 @@ python3 tools/export_gltf.py examples/materials.scene --collision --collision-ex
 
 # テクスチャベイク（v0.72）: UV付きgeometryの面材質をPNGに焼き、
 # 材質1個のGLB＋PNGを出す（既定 build/<シーン>_<geometry>_baked.*）。
-# 円筒UVの継ぎ目をまたぐ場合は --wrap
+# 円筒UVの継ぎ目をまたぐ場合は --wrap。粗さ・発光がばらつけば
+# metallicRoughness / emissive テクスチャも焼く（v0.86）
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256 --wrap
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry panel --size 256
 
 # ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と
 # OBJエクスポート（既定 build/<シーン名>.obj）

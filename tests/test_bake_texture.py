@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for tools/bake_texture.py (texture bake, v0.72) and
-UV plumbing in the exporters.
+"""Tests for tools/bake_texture.py (texture bake, v0.72;
+roughness/emissive channels v0.86) and UV plumbing in the
+exporters.
 
 Synthetic geometries (no scene compile) cover the rasterizer:
 flat-color quad coverage, cylindrical seam wrap, unmaterialed
@@ -24,7 +25,8 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from bake_texture import bake_pixels, build_baked_glb, encode_png  # noqa: E402
+from bake_texture import (bake_channels, bake_pixels,  # noqa: E402
+                          build_baked_glb, encode_png)
 from export_gltf import build_gltf, pack_glb  # noqa: E402
 from export_obj import build_obj  # noqa: E402
 from export_usd import build_usda  # noqa: E402
@@ -166,6 +168,15 @@ def test_baked_glb():
           == {"index": 0}, "baseColorTexture")
     check(mat["pbrMetallicRoughness"]["roughnessFactor"] == 0.4,
           "uniform roughness carried over")
+    check("metallicRoughnessTexture"
+          not in mat["pbrMetallicRoughness"],
+          "uniform roughness: no texture (v0.86 compat)")
+    check("emissiveTexture" not in mat
+          and "emissiveFactor" not in mat,
+          "zero emissive: nothing emitted")
+    check(len(gltf["textures"]) == 1
+          and len(gltf["images"]) == 1,
+          "uniform: single texture/image")
     check(not notes, f"unexpected notes {notes}")
     prim = gltf["meshes"][0]["primitives"][0]
     check("TEXCOORD_0" in prim["attributes"], "TEXCOORD_0")
@@ -182,6 +193,143 @@ def test_baked_glb():
     gltf2, bin2 = read_glb(pack_glb(gltf, bin_data))
     check(len(gltf2["materials"]) == 1
           and len(gltf2["textures"]) == 1, "GLB readback")
+
+
+def halves_geo(mat_a, mat_b, extra_table=()):
+    """Two side-by-side quads, UV halves, one material each."""
+    verts = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1),
+             (1, 0, 0), (2, 0, 0), (2, 0, 1), (1, 0, 1)]
+    faces = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)]
+    uvs = [(0, 0), (0.5, 0), (0.5, 1), (0, 1),
+           (0.5, 0), (1, 0), (1, 1), (0.5, 1)]
+    return ("halves", verts, faces,
+            [mat_a, mat_b] + list(extra_table),
+            [0, 0, 1, 1], uvs)
+
+
+def test_roughness_emissive_channels():
+    """Varying roughness/emissive bake into their glTF slots
+    (v0.86); texels read back through the independent PNG/GLB
+    decoders match the face materials."""
+    mat_a = (0.2, 0.2, 0.2, 1.0, 0.2, 2.4, 1.2, 0.3)
+    mat_b = (0.4, 0.4, 0.4, 1.0, 0.8, 0.0, 0.0, 0.0)
+    geo = halves_geo(mat_a, mat_b)
+    channels, stats = bake_channels(geo, 64)
+    check(stats["roughness_baked"] and stats["emissive_baked"],
+          "both channels baked")
+    check(abs(stats["emissive_strength"] - 2.4) < 1e-9,
+          f"strength {stats['emissive_strength']}")
+    mr = channels["metallic_roughness"]
+    em = channels["emissive"]
+    check(mr is not None and em is not None, "channel buffers")
+    # G = roughness (linear), R occlusion-neutral, B non-metal
+    check(pixel(mr, 64, 16, 32) == (255, 51, 0, 255),
+          f"mr left {pixel(mr, 64, 16, 32)}")
+    check(pixel(mr, 64, 48, 32) == (255, 204, 0, 255),
+          f"mr right {pixel(mr, 64, 48, 32)}")
+    # emissive texel = sRGB(emissive / strength), right black
+    expect_em = linear_to_srgb255((1.0, 0.5, 0.125)) + (255,)
+    check(pixel(em, 64, 16, 32) == expect_em,
+          f"em left {pixel(em, 64, 16, 32)} != {expect_em}")
+    check(pixel(em, 64, 48, 32) == (0, 0, 0, 255),
+          "em right black")
+    # GLB structure + independent readback
+    pngs = {k: encode_png(64, 64, v)
+            for k, v in channels.items()}
+    gltf, bin_data, notes = build_baked_glb(
+        geo, pngs["base"],
+        metallic_roughness_png=pngs["metallic_roughness"],
+        emissive_png=pngs["emissive"])
+    check(not notes, f"notes {notes}")
+    mat = gltf["materials"][0]
+    pbr = mat["pbrMetallicRoughness"]
+    check(pbr["roughnessFactor"] == 1.0,
+          "baked roughness: factor 1")
+    check(pbr["metallicRoughnessTexture"] == {"index": 1},
+          "metallicRoughnessTexture slot")
+    check(mat["emissiveTexture"] == {"index": 2},
+          "emissiveTexture slot")
+    check(mat["emissiveFactor"] == [1.0, 1.0, 1.0],
+          "baked emissive: white factor")
+    check(abs(mat["extensions"]
+              ["KHR_materials_emissive_strength"]
+              ["emissiveStrength"] - 2.4) < 1e-9,
+          "emissive strength extension")
+    check(gltf["extensionsUsed"]
+          == ["KHR_materials_emissive_strength"],
+          "extensionsUsed")
+    check(len(gltf["textures"]) == 3
+          and len(gltf["images"]) == 3, "three textures")
+    check([im["name"] for im in gltf["images"]]
+          == ["halves_baked", "halves_roughness",
+              "halves_emissive"], "image names")
+    gltf2, bin2 = read_glb(pack_glb(gltf, bin_data))
+    for idx, key in ((1, "metallic_roughness"),
+                     (2, "emissive")):
+        view = gltf2["bufferViews"][
+            gltf2["images"][idx]["bufferView"]]
+        embedded = bin2[view["byteOffset"]:
+                        view["byteOffset"] + view["byteLength"]]
+        check(embedded == pngs[key], f"embedded {key} PNG")
+        w, h, rgba = decode_png(embedded)
+        check((w, h) == (64, 64), f"{key} PNG size")
+    # mismatch between analysis and passed PNGs is an error,
+    # never a silent drop
+    for kwargs in ({}, {"metallic_roughness_png": pngs[
+            "metallic_roughness"]}):
+        try:
+            build_baked_glb(geo, pngs["base"], **kwargs)
+            check(False, f"expected ValueError {kwargs.keys()}")
+        except ValueError:
+            check(True, "missing channel PNG rejected")
+    # varying emissive within [0, 1]: texture, no extension
+    geo2 = halves_geo((0.2,) * 3 + (1.0, 0.5, 0.8, 0.4, 0.0),
+                      (0.4,) * 3 + (1.0, 0.5, 0.0, 0.0, 0.0))
+    channels2, stats2 = bake_channels(geo2, 32)
+    check(stats2["emissive_baked"]
+          and not stats2["roughness_baked"],
+          "emissive-only bake")
+    check(channels2["metallic_roughness"] is None,
+          "uniform roughness: no buffer")
+    gltf3, _, _ = build_baked_glb(
+        geo2, encode_png(32, 32, channels2["base"]),
+        emissive_png=encode_png(32, 32, channels2["emissive"]))
+    mat3 = gltf3["materials"][0]
+    check("extensions" not in mat3
+          and "extensionsUsed" not in gltf3,
+          "strength <= 1: no extension")
+    check(mat3["pbrMetallicRoughness"]["roughnessFactor"]
+          == 0.5, "uniform roughness beside emissive texture")
+    # uniform HDR emissive stays factor+extension, no texture
+    geo3 = halves_geo((0.2,) * 3 + (1.0, 0.5, 2.0, 1.0, 0.0),
+                      (0.4,) * 3 + (1.0, 0.5, 2.0, 1.0, 0.0))
+    channels3, stats3 = bake_channels(geo3, 32)
+    check(not stats3["emissive_baked"]
+          and channels3["emissive"] is None,
+          "uniform emissive: no bake")
+    gltf4, _, _ = build_baked_glb(
+        geo3, encode_png(32, 32, channels3["base"]))
+    mat4 = gltf4["materials"][0]
+    check("emissiveTexture" not in mat4
+          and mat4["emissiveFactor"] == [1.0, 0.5, 0.0]
+          and mat4["extensions"]
+          ["KHR_materials_emissive_strength"]
+          ["emissiveStrength"] == 2.0,
+          "uniform HDR emissive factor form")
+    # an unreferenced table entry must not force a texture
+    geo4 = halves_geo(mat_a, mat_a,
+                      extra_table=[mat_b])
+    channels4, stats4 = bake_channels(geo4, 32)
+    check(not stats4["roughness_baked"]
+          and not stats4["emissive_baked"],
+          "unused table entry ignored")
+    try:
+        build_baked_glb(geo4,
+                        encode_png(32, 32, channels4["base"]),
+                        emissive_png=pngs["emissive"])
+        check(False, "expected ValueError for spare PNG")
+    except ValueError:
+        check(True, "spare channel PNG rejected")
 
 
 def test_exporter_uv():
@@ -243,6 +391,51 @@ def test_cli_end_to_end():
         center = pixel(rgba, 256, 128, 128)
         check(center[3] == 255 and center[0] > center[2],
               f"center texel {center}")
+        # panel (v0.86): roughness + emissive channels bake,
+        # extra PNGs land next to the base PNG
+        out2 = os.path.join(td, "panel.glb")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             os.path.join(ROOT, "examples",
+                          "texture_bake.scene"),
+             "--geometry", "panel", "--size", "256",
+             "-o", out2],
+            capture_output=True, text=True, cwd=ROOT)
+        check(r.returncode == 0, r.stdout + r.stderr)
+        check("roughness+emissive channels baked" in r.stdout,
+              f"channel report: {r.stdout}")
+        with open(out2, "rb") as f:
+            gltf, bin_data = read_glb(f.read())
+        mat = gltf["materials"][0]
+        check("metallicRoughnessTexture"
+              in mat["pbrMetallicRoughness"]
+              and mat["pbrMetallicRoughness"]
+              ["roughnessFactor"] == 1.0,
+              "CLI metallicRoughnessTexture")
+        check("emissiveTexture" in mat, "CLI emissiveTexture")
+        strength = mat["extensions"][
+            "KHR_materials_emissive_strength"][
+            "emissiveStrength"]
+        check(abs(strength - 2.4) < 0.01,
+              f"CLI emissive strength {strength}")
+        check(len(gltf["textures"]) == 3, "CLI three textures")
+        rough_png = os.path.join(td, "panel_roughness.png")
+        em_png = os.path.join(td, "panel_emissive.png")
+        check(os.path.exists(rough_png)
+              and os.path.exists(em_png), "CLI channel PNGs")
+        with open(rough_png, "rb") as f:
+            w, h, rgba = decode_png(f.read())
+        greens = {rgba[i + 1] for i in range(0, len(rgba), 4)}
+        check(38 in greens and 217 in greens,
+              f"checker roughness texels {sorted(greens)}")
+        with open(em_png, "rb") as f:
+            w, h, rgba = decode_png(f.read())
+        lit = linear_to_srgb255((1.0, 0.5, 0.125)) + (255,)
+        texels = {tuple(rgba[i:i + 4])
+                  for i in range(0, len(rgba), 4)}
+        check(lit in texels and (0, 0, 0, 255) in texels,
+              "emissive stripe texels")
         # missing geometry name is a clean error
         r = subprocess.run(
             [sys.executable,
@@ -259,6 +452,7 @@ def main():
     test_rasterizer()
     test_seam_wrap()
     test_baked_glb()
+    test_roughness_emissive_channels()
     test_exporter_uv()
     test_cli_end_to_end()
     print(f"bake_texture: {CHECKS} checks passed")

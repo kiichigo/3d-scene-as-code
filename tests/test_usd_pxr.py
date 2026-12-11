@@ -467,7 +467,8 @@ def test_uv_primvar():
         stage = export(path, td)
     meshes = {p.GetName(): p for p in stage.Traverse()
               if p.GetTypeName() == "Mesh"}
-    assert set(meshes) == {"floor", "vase"}, meshes.keys()
+    assert set(meshes) == {"floor", "vase", "panel"}, \
+        meshes.keys()  # panel added v0.86
     for name, mesh in meshes.items():
         pv = UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st")
         assert pv, name

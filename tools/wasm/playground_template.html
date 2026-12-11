@@ -172,15 +172,18 @@
  */
 const WASM_B64 = __WASM_B64__;
 const SCENE_NAME = __SCENE_NAME_JSON__;
-/* Material shader designation (v1.21), injected by
- * playground.py --material-shader: null, or
- * {kind:'wood', prefix, freq, seed, dark:[r,g,b], light:[r,g,b]}
- * with linear RGB colors. Elements whose name is under prefix
- * get their base color from the position -> color expression
- * per fragment (WebGPU) instead of the numeric output's flat
+/* Material shader designations (v1.21 wood, v1.35 scene-side
+ * notes + stone), injected by playground.py: a list of
+ * {kind:'wood'|'stone', prefix|null, shape|null, freq|scale,
+ * seed, dark:[r,g,b], light:[r,g,b]} with linear RGB colors,
+ * from the scene's material.shader notes unless the command
+ * line overrode them. Elements under a designated path prefix
+ * (longest prefix wins) or with a designated shape name get
+ * their base color from the position -> color expression per
+ * fragment (WebGPU) instead of the numeric output's flat
  * material color. The numeric output is unchanged; this is a
  * view-side recoloring of an existing part set. */
-const MATERIAL_SHADER = __MATERIAL_SHADER_JSON__;
+const MATERIAL_SHADERS = __MATERIAL_SHADERS_JSON__;
 
 /* ---------- base64 / md5 / colors ---------- */
 
@@ -600,10 +603,11 @@ function cameraBasis(view) {
 
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-/* ---------- material shader JS mirror (v1.21) ----------
- * Same expression as the generated WGSL (ms_wood_color) and
- * lib/procedural.scene wood_factor / fbm_f32 over the runtime
- * hash01 / noise_f32. The integer lattice hash is exact
+/* ---------- material shader JS mirror (v1.21/v1.35) ----------
+ * Same expressions as the generated WGSL (ms_color_<n>) and
+ * lib/procedural.scene wood_factor / stone_factor over
+ * fbm_f32 and the runtime hash01 / noise_f32. The integer
+ * lattice hash is exact
  * (Math.imul is wrapping 32-bit multiplication); the arithmetic
  * on top is float64 here vs f32 in the scene/WGSL, so values
  * agree to ~1e-7. Used by the Canvas 2D fallback (evaluated at
@@ -670,8 +674,39 @@ function woodColorJS(p, cfg) {
   return [0, 1, 2].map(
     (i) => cfg.dark[i] * (1 - grain) + cfg.light[i] * grain);
 }
-function materialShaderMatches(name, cfg) {
-  return !!cfg && pathUnder(name, cfg.prefix);
+/* Linear RGB of the stone material at world position p. */
+function stoneColorJS(p, cfg) {
+  const m = fbmJS(p.map((c) => c * cfg.scale), cfg.seed);
+  const vein = Math.pow(1 - Math.abs(2 * m - 1), 8);
+  const grain = Math.max(0, Math.min(1,
+    0.2 + 0.8 * m - 0.45 * vein));
+  return [0, 1, 2].map(
+    (i) => cfg.dark[i] * (1 - grain) + cfg.light[i] * grain);
+}
+function materialColorJS(p, cfg) {
+  return cfg.kind === 'stone' ? stoneColorJS(p, cfg)
+                              : woodColorJS(p, cfg);
+}
+/* Designation index (1-based shader_id) for an element name,
+ * 0 = none. Path prefixes match on segment boundaries and the
+ * longest prefix wins; a shape designation (last name segment)
+ * applies only where no path designation matches. */
+function materialShaderIndex(name, cfgs) {
+  let best = 0, bestLen = -1, shapeHit = 0;
+  (cfgs || []).forEach((cfg, i) => {
+    if (cfg.prefix && pathUnder(name, cfg.prefix)
+        && cfg.prefix.length > bestLen) {
+      best = i + 1;
+      bestLen = cfg.prefix.length;
+    } else if (cfg.shape && shapeKind(name) === cfg.shape
+               && !shapeHit) {
+      shapeHit = i + 1;
+    }
+  });
+  return best || shapeHit;
+}
+function materialShaderMatches(name, cfgs) {
+  return materialShaderIndex(name, cfgs) > 0;
 }
 
 /* Collect shaded, backface-culled faces (instances + geometry),
@@ -681,7 +716,7 @@ function materialShaderMatches(name, cfg) {
  * misorder against small parts in front of them, exactly like
  * preview_iso.py's SVG mode. */
 function collectFaces(parsed, view,
-                      materialShader = MATERIAL_SHADER) {
+                      materialShaders = MATERIAL_SHADERS) {
   const cam = cameraBasis(view);
   const project = (p) => [dot3(p, cam.right), -dot3(p, cam.up)];
   const faces = [];
@@ -754,12 +789,13 @@ function collectFaces(parsed, view,
    * material's. */
   const faceColors = (material, name, pts) => {
     const colors = materialColors(material, name);
-    if (!materialShaderMatches(name, materialShader)) return colors;
+    const idx = materialShaderIndex(name, materialShaders);
+    if (!idx) return colors;
     const center = [0, 1, 2].map(
       (i) => pts.reduce((sum, p) => sum + p[i], 0) / pts.length);
     return { ...colors,
-             base: linearToSrgb255(
-               woodColorJS(center, materialShader)) };
+             base: linearToSrgb255(materialColorJS(
+               center, materialShaders[idx - 1])) };
   };
   for (const inst of parsed.instances) {
     expandInstance(inst, grow, (pts, material, name) => {
@@ -915,9 +951,10 @@ function drawScene(ctx, width, height, parsed, view, fit) {
  *
  * Vertex layout, 14 floats: position xyz, normal xyz,
  * base color rgba (linear RGB + opacity), emissive rgb (linear,
- * may exceed 1), shader_id (1 = material-shader face, v1.21:
- * base color recomputed per fragment from world position by
- * the generated ms_wood_color; 0 = vertex color as before).
+ * may exceed 1), shader_id (material-shader designation index,
+ * v1.21/v1.35: base color recomputed per fragment from world
+ * position by the generated ms_material_color; 0 = vertex
+ * color as before).
  * Shading matches collectFaces: 0.45 + 0.55 *
  * max(dot(n, LIGHT), 0), emissive added, linear -> sRGB in the
  * fragment shader. Two-sided lighting (normal flipped for back
@@ -978,7 +1015,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool)
   let shade = 0.45 + 0.55 * max(dot(n, u.light_dir.xyz), 0.0);
   var base = in.color.rgb;
   if (in.shader_id > 0.5) {
-    base = ms_wood_color(in.world_pos);
+    base = ms_material_color(i32(in.shader_id + 0.5),
+                             in.world_pos);
   }
   let col = base * shade + in.emissive;
   return vec4<f32>(
@@ -1007,7 +1045,7 @@ function makeVertexSink() {
 }
 
 function buildVertexData(parsed, view,
-                         materialShader = MATERIAL_SHADER) {
+                         materialShaders = MATERIAL_SHADERS) {
   const cam = cameraBasis(view);
   const opaque = makeVertexSink();
   const transparent = []; /* {depth, verts} sorted below */
@@ -1100,7 +1138,7 @@ function buildVertexData(parsed, view,
     }
   };
   const shaderIdOf = (name) =>
-    materialShaderMatches(name, materialShader) ? 1 : 0;
+    materialShaderIndex(name, materialShaders);
   for (const inst of parsed.instances) {
     expandInstance(inst, grow, (pts, material, name) => {
       addFace(pts, materialLinear(material, name), shaderIdOf(name));
@@ -1554,9 +1592,12 @@ async function initPlayground() {
 
   function setRendererStatus(text) {
     if (rendererStatus) {
-      rendererStatus.textContent = text + (MATERIAL_SHADER
-        ? `＋材質シェーダ wood（${MATERIAL_SHADER.prefix}）`
-        : '');
+      rendererStatus.textContent = text
+        + (MATERIAL_SHADERS.length
+          ? '＋材質シェーダ ' + MATERIAL_SHADERS.map(
+              (c) => `${c.kind}（${c.prefix || c.shape}）`)
+              .join('、')
+          : '');
     }
   }
 
@@ -1878,7 +1919,8 @@ if (typeof module !== 'undefined' && module.exports) {
     computeFit, drawScene, formatValue,
     WGSL_SOURCE, VERTEX_STRIDE, buildVertexData, computeGpuFit,
     makeViewProjection, createWebGpuRenderer,
-    MATERIAL_SHADER, hash01JS, noiseJS, woodColorJS,
+    MATERIAL_SHADERS, hash01JS, noiseJS, woodColorJS,
+    stoneColorJS, materialColorJS, materialShaderIndex,
     materialShaderMatches,
   };
 }

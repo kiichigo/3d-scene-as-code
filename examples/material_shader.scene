@@ -1,4 +1,5 @@
-// Material shader spike (v1.21): one wood floor, two ways.
+// Material shader (v1.21 spike, v1.35 scene-side designation):
+// one wood floor and one stone step, two ways each.
 //
 // The left four planks are colored at generation time, the
 // procedural-material idiom (lib/procedural.scene): each piece's
@@ -9,30 +10,38 @@
 // per-fragment look at the cost of piece count.
 //
 // The right four planks carry one flat midpoint color in the
-// numeric output. They are the shader-designated half: generate
-// the playground with
+// numeric output. They are the shader-designated half, declared
+// in the scene itself (v1.35 material.shader note convention,
+// SPEC): the targeted note below designates the shader/planks
+// path prefix, so plain
 //
-//   python3 tools/wasm/playground.py examples/material_shader.scene \
-//     --material-shader \
-//     wood:prefix=shader/planks,freq=6,seed=3,\
-// dark=0.16/0.09/0.045,light=0.42/0.27/0.14
+//   python3 tools/wasm/playground.py examples/material_shader.scene
 //
-// and the WebGPU preview evaluates the same wood expression per
-// fragment on those planks (tools/wasm/material_shader.py
-// generates the WGSL; the integer lattice hash is identical to
-// the runtime's, so at a piece center the shader color equals
-// the generation-time color). The pattern is continuous across
-// the seam because both sides evaluate the same world-position
-// function. In every other view (numeric output, render.py,
-// exports) the right half stays flat: the designation lives in
-// the playground generation, not in the scene -- where it should
-// live permanently is the open design question (DESIGN v1.21).
+// generates a playground whose WebGPU preview evaluates the
+// same wood expression per fragment on those planks
+// (tools/wasm/material_shader.py generates the WGSL; the
+// integer lattice hash is identical to the runtime's, so at a
+// piece center the shader color equals the generation-time
+// color). The pattern is continuous across the seam because
+// both sides evaluate the same world-position function. The
+// stone step behind the floor repeats the arrangement with the
+// second pattern (stone_factor: fbm mottle with dark veins):
+// generation-time pieces on the left, two flat slabs designated
+// kind=stone on the right. In every other view (numeric
+// output, render.py, exports) the designated halves stay flat:
+// the note is presentation intent, like view.camera (v1.23),
+// and --material-shader / --no-material-shader on the
+// playground command line override it.
 
 import "../lib/procedural.scene";
 
 scene(t: f32, detail: i32 = 1 in [1, 24]) {
   note "left" "generation-time wood, detail = samples per plank";
   note "right" "flat in numeric output; shader grain in playground";
+  note "shader/planks" "material.shader"
+    "kind=wood freq=6 seed=3 dark=0.16,0.09,0.045 light=0.42,0.27,0.14";
+  note "stone/slabs" "material.shader"
+    "kind=stone scale=2.5 seed=5 dark=0.08,0.08,0.09 light=0.55,0.54,0.52";
 
   let dark = vec3(0.16, 0.09, 0.045);
   let light = vec3(0.42, 0.27, 0.14);
@@ -79,7 +88,40 @@ scene(t: f32, detail: i32 = 1 in [1, 24]) {
       "shader/planks/plank", i + 5)
   };
 
-  let parts = gen + shader;
+  // Stone step behind the floor (z in [1.9, 2.5], top y=0.18):
+  // left half generation-time pieces colored by stone_factor
+  // at piece centers, right half two flat slabs designated
+  // kind=stone by the note above.
+  let stone_dark = vec3(0.08, 0.08, 0.09);
+  let stone_light = vec3(0.55, 0.54, 0.52);
+  let stone_gen = collect k in range(16) {
+    let i = k % 8;
+    let j = k / 8;
+    let cx = -2.0 + (f32(i) + 0.5) * 0.25;
+    let cz = 1.9 + (f32(j) + 0.5) * 0.3;
+    let center = vec3(cx, 0.18, cz);
+    let color = color_lerp(stone_dark, stone_light,
+      stone_factor(center, 2.5, 5.0).v).color;
+    instances_prefix_numbered(
+      instances_one_material("slab",
+        mat4_translation(vec3(cx, 0.09, cz))
+          * mat4_scale(vec3(0.25, 0.18, 0.3)),
+        color, 1.0, 0.8),
+      "stone/gen/slab", k + 1)
+  };
+  let stone_flat = color_lerp(stone_dark, stone_light,
+                              0.5).color;
+  let stone_shader = collect i in range(2) {
+    let cx = f32(i) + 0.5;
+    instances_prefix_numbered(
+      instances_one_material("slab",
+        mat4_translation(vec3(cx, 0.09, 2.2))
+          * mat4_scale(vec3(1.0, 0.18, 0.6)),
+        stone_flat, 1.0, 0.8),
+      "stone/slabs/slab", i + 1)
+  };
+
+  let parts = gen + shader + stone_gen + stone_shader;
   assert "gen pieces"
     instances_count_path(parts, "gen/planks")
       == f32(4 * strips * segments);
@@ -90,6 +132,12 @@ scene(t: f32, detail: i32 = 1 in [1, 24]) {
   assert "floor width"
     instances_bounds_max(parts).x
       - instances_bounds_min(parts).x == 4.0;
+  assert "stone pieces"
+    instances_count_path(parts, "stone/gen") == 16.0
+      && instances_count_path(parts, "stone/slabs") == 2.0;
+  assert "stone factor in range"
+    stone_factor(vec3(0.3, 0.18, 2.2), 2.5, 5.0).v >= 0.0
+      && stone_factor(vec3(0.3, 0.18, 2.2), 2.5, 5.0).v <= 1.0;
   assert "wood factor in range"
     wood_factor(vec3(0.3, 0.0, 1.2), freq, seed).v >= 0.0
       && wood_factor(vec3(0.3, 0.0, 1.2), freq, seed).v <= 1.0;

@@ -94,6 +94,22 @@ compound wood_factor(p: vec3, freq: f32, seed: f32) -> (v: f32) {
   return 1.0 - abs(2.0 * frac - 1.0);
 }
 
+// Stone factor in [0, 1] (v1.35): fbm mottle with dark veins
+// where the fbm value crosses its midpoint -- the vein term
+// (1 - |2m - 1|)^8 peaks sharply at m = 0.5, so the level set
+// reads as a wandering dark seam, marble-like. `scale` is
+// features per metre. Lerp dark/light stone colors by it.
+// Same expression the material shader evaluates per fragment
+// (tools/wasm/material_shader.py stone), so generation-time
+// piece colors and shader colors agree at piece centers.
+compound stone_factor(p: vec3, scale: f32, seed: f32)
+    -> (v: f32) {
+  require "scale > 0" scale > 0.0;
+  let m = fbm_f32(p * scale, seed).v;
+  let vein = pow(1.0 - abs(2.0 * m - 1.0), 8.0);
+  return clamp(0.2 + 0.8 * m - 0.45 * vein, 0.0, 1.0);
+}
+
 // Checker tile floor: cols x rows square tiles, centered on
 // the origin, top surface at y = 0 (thickness below). Each
 // tile is one element (shape "tile", path tiles/tile<n>),

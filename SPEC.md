@@ -2233,6 +2233,59 @@ note "view.sky" "top=0.3,0.45,0.7 bottom=0.72,0.74,0.76";
 実例は `experiments/exp_n_street_corner.scene`（街角。
 夕方の太陽と空色、推奨カメラ）。
 
+### 材質シェーダ指定（material.shader note規約、v1.35）
+
+位置→色の手続き材質（木目・石）を、生成時評価ではなく
+表示側でフラグメント単位に評価させる指定を、予約キー
+`material.shader` の note でシーン側に宣言する（v1.21 の
+試作ではプレイグラウンド生成フラグに住んでいた指定の
+置き場所を、v1.23 view note 規約の前例に倣ってシーン側に
+決めたもの）。評価結果・部品配置・assert には影響しない
+提示意図で、数値出力・レンダラ・書き出しは平坦色のまま。
+読むのはプレイグラウンド生成（tools/wasm/playground.py）で、
+生成時に `--values-only` 評価の note 行から読む。
+
+```text
+note "shader/planks" "material.shader"
+  "kind=wood freq=6 seed=3 dark=0.16,0.09,0.045 light=0.42,0.27,0.14";
+note "stone/slabs" "material.shader"
+  "kind=stone scale=2.5 seed=5 dark=0.08,0.08,0.09 light=0.55,0.54,0.52";
+note "material.shader" "kind=stone shape=slab";
+```
+
+- 対象付き note の対象が由来パス接頭辞（セグメント境界で
+  一致）。対象なし note は `shape=<形状名>` で形状名
+  （完全名の末尾セグメント）指定。どちらか一方だけを書く。
+- 値は空白区切りの `name=value` 列。`kind=` は必須で
+  `wood`（lib/procedural の wood_factor。`freq` は X 方向の
+  リング数/メートル）か `stone`（stone_factor：fbm の
+  まだら＋中間値付近の暗い脈。`scale` は特徴数/メートル）。
+  `seed`、`dark` / `light`（線形RGB、カンマ三つ組）は任意で
+  パターンごとの既定値がある。種別に属さないフィールド
+  （wood に `scale` 等）はエラー。
+- 複数指定可。対象の異なる対象付き note はそのまま並び、
+  対象なし指定を複数書く場合はキーにラベルを付ける
+  （`material.shader.<ラベル>`）。接頭辞が重なれば最長
+  接頭辞が勝ち、形状指定はパス指定が一致しない要素に
+  だけ効く。同じ対象・同じ形状への矛盾する指定はエラー
+  （同一内容の繰り返しは畳まれる）。
+- 解釈は厳密（view note と同じ方針）：未知の `material.*`
+  キー、未知フィールド、重複フィールド、数値でない値、
+  範囲外（freq/scale <= 0、色成分 < 0）は道具側のエラー。
+- 優先順位は明示フラグ ＞ note：`--material-shader
+  <kind>:prefix=<パス>,...`（色はスラッシュ三つ組。
+  `shape=` 形も可）は note を上書きして1指定だけにし、
+  `--no-material-shader` は note を無視する。
+- 整数格子ハッシュはランタイムと同一なので、要素中心では
+  シェーダ色＝生成時材質色（f32 丸めの範囲）。Canvas 2D
+  フォールバックは同じ式を面中心で評価する近似。値は
+  リテラル列でシーンパラメータには連動しない。書き出し
+  （USD/glTF/OBJ/PLY）へは運ばない。
+
+実例は `examples/material_shader.scene`（木の床と石の段。
+左半分が生成時評価、右半分が note 指定で、フラグ無しの
+プレイグラウンド生成で両パターンが埋め込まれる）。
+
 ### 向き構築と接続座標系（v0.16）
 
 部品の正面は +Z が慣習（椅子は背もたれが -Z）。向きは角度で
@@ -4111,22 +4164,19 @@ python3 tools/search.py examples/search_room.json
 # 数値出力が正で、プレイグラウンドはそのビュー
 python3 tools/wasm/playground.py examples/scene_params.scene
 
-# 材質シェーダ（v1.21、試作）：--material-shader で由来パス
-# 接頭辞を指定すると、その配下の要素の基底色を WebGPU
-# プレビューがフラグメント単位で位置→色の式（木目
-# wood_factor 相当、WGSL は tools/wasm/material_shader.py が
-# 生成）から再計算する。色は線形RGB、freq は X 方向の
-# リング数/メートル。整数格子ハッシュはランタイムと同一
-# なので、要素中心では生成時材質色と一致する。Canvas 2D
-# フォールバックは同じ式を面中心で評価する近似。数値出力・
-# レンダラ・書き出しは平坦色のまま変わらず、指定は
-# プレイグラウンド生成時のオプションに住む（シーン側規約は
-# 未決。DESIGN v1.21節）。実例は左半分が生成時評価
-# （detail 引数がサンプル数）、右半分がシェーダ指定の床
-python3 tools/wasm/playground.py examples/material_shader.scene \
-  --material-shader \
-  wood:prefix=shader/planks,freq=6,seed=3,\
-dark=0.16/0.09/0.045,light=0.42/0.27/0.14
+# 材質シェーダ（v1.21 木目、v1.35 シーン側規約＋石）：
+# シーンの material.shader note（上記規約）で指定された
+# 由来パス接頭辞／形状名の要素は、基底色を WebGPU
+# プレビューがフラグメント単位で位置→色の式（wood_factor /
+# stone_factor 相当、WGSL は tools/wasm/material_shader.py が
+# 生成）から再計算する。生成時に --values-only 評価から
+# note を読むので、宣言のあるシーンはフラグ無しでよい。
+# --material-shader は note を上書きする1指定、
+# --no-material-shader は note の無視。整数格子ハッシュは
+# ランタイムと同一なので、要素中心では生成時材質色と
+# 一致する。Canvas 2D フォールバックは同じ式を面中心で
+# 評価する近似。数値出力・レンダラ・書き出しは平坦色のまま
+python3 tools/wasm/playground.py examples/material_shader.scene
 
 # 構造的差分（v0.21、剛体グループ対応付け v0.29）：2シーンを実行し、
 # instance行を完全名（由来パス＋形状名。パス無しは形状名のみ、

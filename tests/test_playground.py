@@ -372,23 +372,40 @@ result.pathUnder = [
     && pg.WGSL_SOURCE.includes('fn fs_main')
     && pg.WGSL_SOURCE.includes('@builtin(front_facing)');
 
-  // --- material shader (v1.21): JS mirror values are pinned
-  // against the Python mirror / scene numeric output in
-  // test_material_shader.py; here the designation plumbing:
-  // shader_id marking in vertex data, Canvas face-center
-  // recoloring, and the WGSL branch. This playground was
-  // generated without --material-shader, so the config is null
-  // and the WGSL carries the stub.
-  result.materialShaderDefault = pg.MATERIAL_SHADER;
+  // --- material shaders (v1.21 wood, v1.35 notes + stone):
+  // JS mirror values are pinned against the Python mirror /
+  // scene numeric output in test_material_shader.py; here the
+  // designation plumbing: shader_id marking in vertex data,
+  // Canvas face-center recoloring, and the WGSL branch. This
+  // playground's scene declares no material.shader notes, so
+  // the designation list is empty and the WGSL carries the
+  // stub.
+  result.materialShaderDefault = pg.MATERIAL_SHADERS;
   result.wgslHasShaderBranch =
-    pg.WGSL_SOURCE.includes('ms_wood_color(in.world_pos)')
+    pg.WGSL_SOURCE.includes('ms_material_color(i32(in.shader_id')
     && pg.WGSL_SOURCE.includes('@location(4) shader_id');
-  const msCfg = { kind: 'wood', prefix: 'shader/planks',
-    freq: 6, seed: 3, dark: [0.16, 0.09, 0.045],
-    light: [0.42, 0.27, 0.14] };
+  const msCfg = [{ kind: 'wood', prefix: 'shader/planks',
+    shape: null, freq: 6, seed: 3, dark: [0.16, 0.09, 0.045],
+    light: [0.42, 0.27, 0.14] }];
+  const stoneCfg = { kind: 'stone', prefix: null, shape: 'slab',
+    scale: 2.5, seed: 5, dark: [0.08, 0.08, 0.09],
+    light: [0.55, 0.54, 0.52] };
+  result.stoneSample = pg.stoneColorJS([0.5, 0.18, 2.2],
+                                       stoneCfg);
+  // designation precedence (v1.35): longest path prefix wins,
+  // shape applies only where no path matches
+  const msMulti = [stoneCfg,
+    { ...msCfg[0], prefix: 'shader' }, msCfg[0]];
+  result.msIndex = [
+    pg.materialShaderIndex('shader/planks/plank5/plank', msMulti),
+    pg.materialShaderIndex('shader/other/plank', msMulti),
+    pg.materialShaderIndex('stone/slabs/slab', msMulti),
+    pg.materialShaderIndex('stone/slabs/block', msMulti),
+    pg.materialShaderIndex('shader/planks/slab', msMulti),
+  ];
   result.woodSamples = [
-    pg.woodColorJS([-1.75, 0, -1.25], msCfg),
-    pg.woodColorJS([0.25, 0, 0.5], msCfg),
+    pg.woodColorJS([-1.75, 0, -1.25], msCfg[0]),
+    pg.woodColorJS([0.25, 0, 0.5], msCfg[0]),
     pg.hash01JS([2, -1, 3], 5),
     pg.noiseJS([2, -1, 3], 5),
   ];
@@ -413,12 +430,12 @@ result.pathUnder = [
   }
   result.msShaderIdOnes = msOnes;
   result.msShaderIdZeros = msZeros;
-  const msPlain = pg.buildVertexData(msScene, view, null);
+  const msPlain = pg.buildVertexData(msScene, view, []);
   result.msNoShaderTriangles = msPlain.counts.shaderTriangles;
   // Canvas fallback: designated faces recolor from the
   // expression at face centers, others keep material color
   const msFaces = pg.collectFaces(msScene, view, msCfg).faces;
-  const plainFaces = pg.collectFaces(msScene, view, null).faces;
+  const plainFaces = pg.collectFaces(msScene, view, []).faces;
   result.msCanvasFaceCounts = [msFaces.length, plainFaces.length];
   result.msCanvasRecolored = msFaces.some(
     (f, i) => JSON.stringify(f.rgb)
@@ -947,10 +964,13 @@ def main():
               str(info["gpuGlassDraws"]))
         check("webgpu unavailable throws for fallback",
               info["gpuUnavailableThrows"])
-        check("material shader default off + WGSL branch (v1.21)",
-              info["materialShaderDefault"] is None
+        check("material shader default off + WGSL branch (v1.35)",
+              info["materialShaderDefault"] == []
               and info["wgslHasShaderBranch"],
               str(info["materialShaderDefault"]))
+        check("material shader designation precedence (v1.35)",
+              info["msIndex"] == [3, 2, 1, 0, 3],
+              str(info["msIndex"]))
         check("material shader designation marking (v1.21)",
               info["msShaderTriangles"] == 12
               and info["msShaderIdOnes"] == 36
@@ -976,12 +996,16 @@ def main():
                 _ms.hash01((2, -1, 3), 5),
                 _ms.noise_f32((2, -1, 3), 5)]
         _got = info["woodSamples"]
-        check("material shader JS mirror == Python mirror (v1.21)",
+        _stone = _ms.parse_spec("stone:shape=slab")
+        check("material shader JS mirror == Python mirror (v1.35)",
               all(abs(a - b) < 1e-12
                   for row_g, row_e in zip(_got[:2], _exp[:2])
                   for a, b in zip(row_g, row_e))
               and abs(_got[2] - _exp[2]) < 1e-12
-              and abs(_got[3] - _exp[3]) < 1e-12,
+              and abs(_got[3] - _exp[3]) < 1e-12
+              and all(abs(a - b) < 1e-12 for a, b in zip(
+                  info["stoneSample"],
+                  _ms.stone_color((0.5, 0.18, 2.2), _stone))),
               f"{_got} vs {_exp}")
         # DOM-stub run of the page script itself: UI generation
         # from metadata, slider re-evaluation, range rejection,

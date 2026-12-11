@@ -243,6 +243,11 @@ BUILTINS = {
     "field_to_geometry": [(["field", "vec3", "vec3", "f32"], "geometry")],
     #   field, min corner, max corner, cells along the longest axis
     #   (rounded, clamped to [1, 192]); marching-tetrahedra extraction
+    "field_to_splats": [(["field", "vec3", "vec3", "f32", "f32",
+                          "f32", "vec3"], "splats")],
+    #   field, min, max, cells (as field_to_geometry), size (tangent
+    #   sigma; <= 0 = cell spacing), opacity, color. One tangent-disc
+    #   splat per surface-crossing grid cell (v0.30)
 }
 
 # These take a shape name or provenance path, which must be a string
@@ -562,9 +567,9 @@ class Checker:
                         elif ty == "geometry":
                             hint = "; use 'geometry <expr>;' for those"
                         elif ty == "field":
-                            hint = ("; extract a mesh first with "
-                                    "field_to_geometry(<expr>, min, max, "
-                                    "cells)")
+                            hint = ("; sample the surface first with "
+                                    "field_to_splats(<expr>, min, max, "
+                                    "cells, size, opacity, color)")
                         raise CompileError(
                             f"splats statement expects a splats value, "
                             f"got {type_name(ty)}{hint}",

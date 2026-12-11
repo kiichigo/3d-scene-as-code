@@ -1,0 +1,49 @@
+// Field -> splats (v0.30): surface sampling into tangent-disc
+// Gaussians. Count is ~surface area / cell-face area (a function
+// of shape and cells, not an exact parameter); bounds are the
+// shape extent plus the 3-sigma disc reach.
+scene {
+  // Unit sphere, 32 cells over a 2.6 box: spacing 0.08125, auto
+  // size = spacing. Bounds = 1 + 3 * (size/4) at the axis poles
+  // (normal sigma is size/4), symmetric on every axis.
+  let s = field_to_splats(field_sphere(1.0), vec3(-1.3), vec3(1.3),
+                          32.0, 0.0, 0.9, vec3(0.8, 0.3, 0.2));
+  output splats_count(s);
+  output splats_bounds_min(s);
+  output splats_bounds_max(s);
+  // Explicit size: bounds reach grows with the disc sigma.
+  let big = field_to_splats(field_sphere(1.0), vec3(-1.3), vec3(1.3),
+                            32.0, 0.2, 0.9, vec3(0.8, 0.3, 0.2));
+  output splats_count(big);
+  assert "explicit size widens bounds"
+    splats_bounds_max(big).x > splats_bounds_max(s).x + 0.05;
+  // Coarser cells -> fewer splats (roughly quadratic in cells).
+  let coarse = field_to_splats(field_sphere(1.0), vec3(-1.3),
+                               vec3(1.3), 16.0, 0.0, 0.9, vec3(1.0));
+  assert "coarser cells fewer splats"
+    splats_count(coarse) < splats_count(s) * 0.5;
+  // CSG surface samples too (box minus sphere).
+  let carved = field_to_splats(
+    field_subtract(field_box(vec3(2.0, 2.0, 2.0)), field_sphere(0.9)),
+    vec3(-1.3), vec3(1.3), 32.0, 0.0, 0.9, vec3(0.2, 0.6, 0.7));
+  assert "carved box samples" splats_count(carved) > 1000.0;
+  assert "carved bounds within box + 3 sigma"
+    splats_bounds_max(carved).x < 1.0 + 3.0 * 0.08125 + 0.01;
+  // No surface in the box -> empty set (empty field, shape fully
+  // containing the box, degenerate bounds).
+  output splats_count(field_to_splats(field_empty(), vec3(-1.0),
+                                      vec3(1.0), 16.0, 0.1, 0.9,
+                                      vec3(1.0)));
+  output splats_count(field_to_splats(field_sphere(5.0), vec3(-1.0),
+                                      vec3(1.0), 16.0, 0.1, 0.9,
+                                      vec3(1.0)));
+  output splats_count(field_to_splats(field_sphere(1.0), vec3(0.0),
+                                      vec3(0.0), 16.0, 0.1, 0.9,
+                                      vec3(1.0)));
+  // The sampled set is an ordinary splats value: merge/transform.
+  let moved = mat4_translation(vec3(3.0, 0.0, 0.0)) * s;
+  assert "transformed count" splats_count(moved) == splats_count(s);
+  assert "transformed bounds shift"
+    abs(splats_bounds_max(moved).x
+        - (splats_bounds_max(s).x + 3.0)) < 0.0001;
+}

@@ -1,0 +1,64 @@
+// Field -> splats (v0.30): SDF surfaces sampled into Gaussian
+// sets with field_to_splats -- one tangent-disc splat per
+// surface-crossing grid cell, projected onto the surface along
+// the gradient. The same metaball creature that field.scene
+// extracts to a mesh becomes a soft splat body here, and a CSG
+// solid (box minus sphere) shows the carved surface sampling too.
+// Merging and transforming work as for any splats value, and the
+// result exports to 3DGS PLY unchanged.
+//
+// Preview:  python3 tools/preview_splats.py examples/field_splats.scene
+// PLY:      python3 tools/export_ply.py examples/field_splats.scene
+
+import "../lib/field.scene";
+
+scene {
+  // Metaball creature, warm color. size 0.0 = auto (cell spacing),
+  // so neighbouring discs just overlap at 1 sigma.
+  let c = creature(0.55, 0.25).shape;
+  let body = field_to_splats(c, vec3(-0.65, -0.18, -1.15),
+                             vec3(0.65, 1.42, 1.10), 56.0,
+                             0.0, 0.85, vec3(0.85, 0.45, 0.25));
+
+  // Torus, teal: the hole reads in silhouette even though the
+  // splat preview has no shading.
+  let ring = field_torus(0.55, 0.22);
+  let block = field_to_splats(ring, vec3(-0.9, -0.9, -0.9),
+                              vec3(0.9, 0.9, 0.9), 48.0,
+                              0.0, 0.85, vec3(0.20, 0.65, 0.70));
+
+  // A smaller, cooler copy of the creature: the sampled set is an
+  // ordinary splats value, so transform + merge just work.
+  let pup = mat4_translation(vec3(2.6, 0.0, 0.0))
+    * mat4_scale(vec3(0.6)) * body;
+
+  splats mat4_translation(vec3(-1.5, 0.0, 0.0)) * body
+       + mat4_translation(vec3(0.7, 0.55, 0.0)) * block
+       + pup;
+
+  // Counts are surface-area / cell-area scale: thousands at these
+  // resolutions, and doubling cells roughly quadruples the count.
+  assert "creature splat count in range"
+    splats_count(body) > 1500.0 && splats_count(body) < 6000.0;
+  assert "ring splat count in range"
+    splats_count(block) > 2500.0 && splats_count(block) < 7000.0;
+  // Bounds from the sampled Gaussians (3 sigma extent): ear tips
+  // near y = 1.20 (as in field.scene), feet near y = 0.
+  assert "ear tip height from splats"
+    abs(splats_bounds_max(body).y - 1.20) < 0.15;
+  assert "feet near ground from splats"
+    splats_bounds_min(body).y > -0.15
+      && splats_bounds_min(body).y < 0.15;
+  // Ring bounds stay within path+tube radius plus 3 sigma.
+  assert "ring bounds within torus + 3 sigma"
+    splats_bounds_max(block).x < 0.77 + 3.0 * 0.0375 + 0.01;
+  assert "ring bounds reach the outer rim"
+    splats_bounds_max(block).x > 0.7;
+  // No surface in the box -> empty set, not an error.
+  assert "empty field samples to empty"
+    splats_count(field_to_splats(field_empty(), vec3(-1.0),
+                                 vec3(1.0), 16.0, 0.1, 0.9,
+                                 vec3(1.0))) == 0.0;
+  output splats_count(body);
+  output splats_count(block);
+}

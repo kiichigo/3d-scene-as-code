@@ -598,6 +598,18 @@ assert "blob is closed" geometry_closed(mesh);
 geometry "blob" mesh;
 ```
 
+- `field_to_splats(f, min: vec3, max: vec3, cells, size, opacity,
+  color: vec3) -> splats`：場の表面をガウシアン集合として標本化
+  する（v0.30）。cells は field_to_geometry と同じ。表面を横切る
+  グリッドセルごとに1スプラットで、位置はセルの辺交点平均を
+  勾配方向に射影して表面上に置く（決定的、乱数なし）。個数は
+  表面積÷セル面面積程度で、cells を倍にすると約4倍。共分散は
+  接平面ディスク（接方向σ = size、法線方向σ = size/4、法線は
+  勾配）。`size <= 0` は最長軸のセル間隔（隣同士が1σで重なる）。
+  opacity・color は一様（位置依存の色は、場を半空間で切って
+  別々に標本化してマージする等、合成で書く）。箱内に表面が
+  無い・退化した箱では空集合
+
 `field_bounds` クエリは無い（場は無限になり得るため）。寸法は
 抽出したメッシュの `geometry_bounds_min/max` で測る。
 
@@ -833,6 +845,11 @@ field_eval(f, point: vec3) -> f32              // signed distance
 field_to_geometry(f, min: vec3, max: vec3, cells) -> geometry
     // marching-tetrahedra extraction; cells = divisions along the
     // longest axis, clamped to [1, 192]
+field_to_splats(f, min: vec3, max: vec3, cells, size, opacity,
+                color: vec3) -> splats
+    // surface sampling: one tangent-disc splat per surface cell;
+    // size = tangent sigma (<= 0 = cell spacing), normal sigma
+    // size/4; uniform opacity/color; empty if no surface in box
 ```
 
 回転の向き：右手系（軸の正方向を見て反時計回りが正）。

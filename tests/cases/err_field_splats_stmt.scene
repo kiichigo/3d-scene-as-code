@@ -1,0 +1,3 @@
+scene {
+  splats field_sphere(1.0);
+}

@@ -144,6 +144,10 @@ python3 tools/preview_gif.py examples/keyframes.scene --frames 144
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply
+
+# field→splats変換（v0.30）: SDF表面を接平面ディスクで標本化
+python3 tools/preview_splats.py examples/field_splats.scene
+python3 tools/export_ply.py examples/field_splats.scene
 python3 tests/test_export_ply.py
 python3 tests/test_preview_splats.py
 ```

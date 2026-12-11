@@ -2344,6 +2344,179 @@ RtGeometry *rt_field_to_geometry(RtField *f,
     return gb_finish(&b);
 }
 
+/* ---- surface sampling: field -> splats (v0.30) ----
+ *
+ * The field is sampled on the same regular grid as mesh extraction
+ * (cells along the longest axis, rounded, clamped to [1, 192]).
+ * Every grid cell whose corners straddle the surface contributes
+ * exactly one splat, so the count is roughly surface area divided
+ * by cell-face area -- a function of the shape and `cells`, not an
+ * exact parameter. The splat position starts as the average of the
+ * cell's sign-changing edge crossings (the naive-surface-nets
+ * vertex) and is then projected onto the surface with Newton steps
+ * along the gradient, p -= d * grad / |grad|^2, which lands on the
+ * zero set in one step for a true SDF and converges quickly for
+ * the approximate fields CSG produces. The normal is the gradient
+ * (central differences, eps = half the smallest cell spacing),
+ * normalized; a near-zero gradient (medial-axis degeneracies)
+ * falls back to +Y.
+ *
+ * The covariance is a tangent disc: sigma = `size` in the tangent
+ * plane, size/4 along the normal, i.e.
+ * Sigma = size^2 * (I - (15/16) n n^T). size <= 0 selects the
+ * longest-axis cell spacing, so neighbouring discs just overlap at
+ * 1 sigma. Opacity and color are uniform (position-dependent
+ * color is composed by merging extractions of clipped fields, or
+ * by transforming; a color function would need a function value,
+ * which the language does not have).
+ *
+ * No surface inside the box (or degenerate bounds) yields the
+ * empty splats value, mirroring field_to_geometry. Fully
+ * deterministic: fixed grid, fixed iteration counts, no randomness.
+ */
+
+static void field_gradient(const RtField *f, const float *p, float eps,
+                           float *g) {
+    for (int axis = 0; axis < 3; axis++) {
+        float q[3] = {p[0], p[1], p[2]};
+        q[axis] += eps;
+        float hi = field_eval(f, q[0], q[1], q[2]);
+        q[axis] -= 2.0f * eps;
+        float lo = field_eval(f, q[0], q[1], q[2]);
+        g[axis] = (hi - lo) / (2.0f * eps);
+    }
+}
+
+RtSplats *rt_field_to_splats(RtField *f,
+                             float mnx, float mny, float mnz,
+                             float mxx, float mxy, float mxz,
+                             float cells, float size, float opacity,
+                             float cr, float cg, float cb) {
+    float mn[3] = {mnx, mny, mnz};
+    float mx[3] = {mxx, mxy, mxz};
+    float extent[3];
+    float max_extent = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        extent[axis] = mx[axis] - mn[axis];
+        if (extent[axis] > max_extent) max_extent = extent[axis];
+    }
+    if (max_extent <= 0.0f) return rt_splats_empty();
+    int base = seg_count(cells, 1);
+    if (base > 192) base = 192;
+    int n[3];
+    float spacing[3];
+    float min_spacing = INFINITY;
+    for (int axis = 0; axis < 3; axis++) {
+        if (extent[axis] <= 0.0f) return rt_splats_empty();
+        n[axis] = seg_count((float)base * extent[axis] / max_extent, 1);
+        spacing[axis] = extent[axis] / (float)n[axis];
+        if (spacing[axis] < min_spacing) min_spacing = spacing[axis];
+    }
+    if (size <= 0.0f) size = max_extent / (float)base;
+    int gx = n[0] + 1, gy = n[1] + 1, gz = n[2] + 1;
+    float *values = malloc(sizeof(float) * (size_t)gx * gy * gz);
+    for (int k = 0; k < gz; k++)
+        for (int j = 0; j < gy; j++)
+            for (int i = 0; i < gx; i++) {
+                float x = mn[0] + extent[0] * (float)i / (float)n[0];
+                float y = mn[1] + extent[1] * (float)j / (float)n[1];
+                float z = mn[2] + extent[2] * (float)k / (float)n[2];
+                values[(k * gy + j) * gx + i] = field_eval(f, x, y, z);
+            }
+    static const int corner[8][3] = {
+        {0,0,0},{1,0,0},{0,1,0},{0,0,1},
+        {1,1,0},{1,0,1},{0,1,1},{1,1,1}
+    };
+    static const int edge[12][2] = {
+        {0,1},{2,4},{3,5},{6,7},   /* x edges */
+        {0,2},{1,4},{3,6},{5,7},   /* y edges */
+        {0,3},{1,5},{2,6},{4,7}    /* z edges */
+    };
+    int cap = 1024, count = 0;
+    RtSplat *items = malloc(sizeof(RtSplat) * (size_t)cap);
+    float eps = 0.5f * min_spacing;
+    for (int k = 0; k < n[2]; k++)
+        for (int j = 0; j < n[1]; j++)
+            for (int i = 0; i < n[0]; i++) {
+                float pos[8][3];
+                float val[8];
+                int any_in = 0, any_out = 0;
+                for (int c = 0; c < 8; c++) {
+                    int ii = i + corner[c][0];
+                    int jj = j + corner[c][1];
+                    int kk = k + corner[c][2];
+                    pos[c][0] = mn[0] + extent[0] * (float)ii / (float)n[0];
+                    pos[c][1] = mn[1] + extent[1] * (float)jj / (float)n[1];
+                    pos[c][2] = mn[2] + extent[2] * (float)kk / (float)n[2];
+                    val[c] = values[(kk * gy + jj) * gx + ii];
+                    if (val[c] < 0.0f) any_in = 1; else any_out = 1;
+                }
+                if (!any_in || !any_out) continue;
+                /* average of sign-changing edge crossings */
+                float p[3] = {0.0f, 0.0f, 0.0f};
+                int crossings = 0;
+                for (int e = 0; e < 12; e++) {
+                    int a = edge[e][0], b = edge[e][1];
+                    if ((val[a] < 0.0f) == (val[b] < 0.0f)) continue;
+                    float t = (val[a] == val[b]) ? 0.5f
+                        : val[a] / (val[a] - val[b]);
+                    for (int axis = 0; axis < 3; axis++)
+                        p[axis] += pos[a][axis]
+                            + t * (pos[b][axis] - pos[a][axis]);
+                    crossings++;
+                }
+                if (crossings == 0) continue;
+                for (int axis = 0; axis < 3; axis++)
+                    p[axis] /= (float)crossings;
+                /* Newton projection onto the zero set */
+                float g[3] = {0.0f, 1.0f, 0.0f};
+                for (int iter = 0; iter < 3; iter++) {
+                    float d = field_eval(f, p[0], p[1], p[2]);
+                    if (!isfinite(d)) break;
+                    field_gradient(f, p, eps, g);
+                    float gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+                    if (gg < 1e-12f) break;
+                    float s = d / gg;
+                    p[0] -= s * g[0];
+                    p[1] -= s * g[1];
+                    p[2] -= s * g[2];
+                    if (fabsf(d) < 1e-6f) break;
+                }
+                field_gradient(f, p, eps, g);
+                float gl = sqrtf(g[0] * g[0] + g[1] * g[1]
+                                 + g[2] * g[2]);
+                float normal[3] = {0.0f, 1.0f, 0.0f};
+                if (gl > 1e-6f) {
+                    normal[0] = g[0] / gl;
+                    normal[1] = g[1] / gl;
+                    normal[2] = g[2] / gl;
+                }
+                if (count == cap) {
+                    cap *= 2;
+                    items = realloc(items, sizeof(RtSplat) * (size_t)cap);
+                }
+                RtSplat *s = &items[count++];
+                s->pos[0] = p[0]; s->pos[1] = p[1]; s->pos[2] = p[2];
+                /* Sigma = size^2 (I - (15/16) n n^T): tangent sigma
+                 * = size, normal sigma = size/4 */
+                float v = size * size;
+                float w = v * (15.0f / 16.0f);
+                s->cov[0] = v - w * normal[0] * normal[0];
+                s->cov[1] = -w * normal[0] * normal[1];
+                s->cov[2] = -w * normal[0] * normal[2];
+                s->cov[3] = v - w * normal[1] * normal[1];
+                s->cov[4] = -w * normal[1] * normal[2];
+                s->cov[5] = v - w * normal[2] * normal[2];
+                s->opacity = opacity;
+                s->color[0] = cr; s->color[1] = cg; s->color[2] = cb;
+            }
+    free(values);
+    RtSplats *r = splats_alloc(count);
+    if (count) memcpy(r->items, items, sizeof(RtSplat) * (size_t)count);
+    free(items);
+    return r;
+}
+
 /* ---- --summary ---- */
 
 static void print_summary(void) {

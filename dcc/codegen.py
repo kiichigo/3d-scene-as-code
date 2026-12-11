@@ -221,6 +221,9 @@ class Codegen:
             "declare float @rt_field_eval(ptr, float, float, float)",
             "declare ptr @rt_field_to_geometry(ptr, float, float, "
             "float, float, float, float, float)",
+            "declare ptr @rt_field_to_splats(ptr, float, float, "
+            "float, float, float, float, float, float, float, "
+            "float, float, float)",
             # simulation checkpoint cache (v0.11): lookup fills the
             # state buffer with the nearest cached state at or before
             # the target step and returns that step (0 = start over);
@@ -1406,7 +1409,7 @@ class Codegen:
             return t
         if name in ("field_box", "field_repeat", "field_plane",
                     "field_capsule", "field_eval",
-                    "field_to_geometry"):
+                    "field_to_geometry", "field_to_splats"):
             # vec3 arguments are passed component-wise, like
             # geometry_box / splats_one
             flat = []

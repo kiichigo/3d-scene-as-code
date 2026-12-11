@@ -1,0 +1,31 @@
+// Slider-crank closed form at known angles: dead centers and
+// quarter turns, rod length exact, piston on the offset axis line.
+import "../../lib/mechanism.scene";
+scene {
+  let center = vec3(-0.85, 0.85, 0.0);
+  let m0 = crank_slider(0.0, center, vec3(1.0, 0.0, 0.0),
+                        vec3(0.0, 0.0, 1.0), 0.42, 1.15, 0.06, 0.09);
+  let m90 = crank_slider(pi / 2.0, center, vec3(1.0, 0.0, 0.0),
+                         vec3(0.0, 0.0, 1.0), 0.42, 1.15, 0.06, 0.09);
+  let m180 = crank_slider(pi, center, vec3(1.0, 0.0, 0.0),
+                          vec3(0.0, 0.0, 1.0), 0.42, 1.15, 0.06, 0.09);
+  let m270 = crank_slider(pi * 1.5, center, vec3(1.0, 0.0, 0.0),
+                          vec3(0.0, 0.0, 1.0), 0.42, 1.15, 0.06, 0.09);
+  assert "err zero all angles" m0.err < 0.0001 && m90.err < 0.0001
+    && m180.err < 0.0001 && m270.err < 0.0001;
+  assert "rod length exact"
+    abs(length(m90.piston - m90.pin) - 1.15) < 0.0001;
+  assert "piston on axis line" abs(m90.piston.y - 0.91) < 0.0001
+    && abs(m90.piston.z) < 0.0001;
+  assert "stroke is 2r between dead centers"
+    abs((m0.piston_x - m180.piston_x) - 0.84) < 0.0001;
+  assert "part paths" instances_count(m0.parts) == 8.0
+    && instances_count_path(m0.parts, "crank") == 4.0
+    && instances_count_path(m0.parts, "rod") == 1.0;
+  output m0.piston_x;
+  output m90.piston_x;
+  output m180.piston_x;
+  output m270.piston_x;
+  output m90.pin;
+  output m90.piston;
+}

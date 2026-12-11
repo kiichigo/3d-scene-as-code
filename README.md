@@ -63,6 +63,12 @@ python3 tools/diff_scenes.py examples/override_base.scene \
 python3 tools/diff_scenes.py examples/override_base.scene \
   examples/override.scene --by-name
 
+# クランク機構（v0.22）: スライダクランクを閉形式で解き、拘束を
+# 全フレームでassert検証。部品は由来パス付き
+python3 dcc.py run examples/crank.scene --frames 96 --dt 0.0416667
+python3 tools/preview_gif.py examples/crank.scene --frames 96 --dt 0.0416667
+python3 tools/render.py examples/crank.scene --time 0.35
+
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03

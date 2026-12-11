@@ -1,0 +1,90 @@
+// Crank + connecting rod + slider (v0.22): a slider-crank engine
+// mechanism rotating under scene(t), with the constraints asserted
+// at every frame -- rod length constant, piston on its axis line,
+// crank pin on its circle, solver err zero. The solver is the
+// closed form in lib/mechanism.scene (circle-vs-line), so every
+// frame is exact, including the dead centers.
+//
+// Animated preview: python3 tools/preview_gif.py examples/crank.scene
+//   --frames 96 --dt 0.0416667
+// Still render:     python3 tools/render.py examples/crank.scene
+//   --time 0.35
+import "../lib/mechanism.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  let center = vec3(-0.85, 0.85, 0.0);
+  let crank_r = 0.42;
+  let rod_len = 1.15;
+  let offset = 0.06;
+  // two revolutions over the 4-second frame sequence
+  let angle = tau * t / 2.0;
+
+  let mech = crank_slider(angle: angle, center: center,
+                          axis: vec3(1.0, 0.0, 0.0),
+                          normal: vec3(0.0, 0.0, 1.0),
+                          crank_r: crank_r, rod_len: rod_len,
+                          offset: offset, thickness: 0.09);
+  instance instances_prefix(mech.parts, "engine");
+
+  // flywheel behind the crank plane: rim segments + spokes,
+  // rotating with the crank
+  let wheel_center = center + vec3(0.0, 0.0, -0.22);
+  let rim = collect i in range(16.0) {
+    let a0 = angle + tau * i / 16.0;
+    let a1 = angle + tau * (i + 1.0) / 16.0;
+    let p0 = wheel_center
+      + vec3(0.58 * cos(a0), 0.58 * sin(a0), 0.0);
+    let p1 = wheel_center
+      + vec3(0.58 * cos(a1), 0.58 * sin(a1), 0.0);
+    instances_one("flywheel", segment(p0, p1, 0.09, 0.07, 0.02).m)
+  };
+  let spokes = collect i in range(4.0) {
+    let a = angle + tau * i / 4.0;
+    let p = wheel_center
+      + vec3(0.58 * cos(a), 0.58 * sin(a), 0.0);
+    instances_one("flywheel",
+                  segment(wheel_center, p, 0.06, 0.06, 0.0).m)
+  };
+  instance instances_prefix(rim + spokes, "engine");
+
+  // frame: ground, crank bearing post, guide supports
+  let ground = instances_one("frame",
+    mat4_translation(vec3(0.0, -0.03, 0.0))
+      * mat4_scale(vec3(3.6, 0.06, 1.6)));
+  let post = instances_one("frame",
+    mat4_translation(vec3(center.x, center.y * 0.5, -0.22))
+      * mat4_scale(vec3(0.1, center.y, 0.1)));
+  let guide_y = center.y + offset;
+  let support1 = instances_one("frame",
+    mat4_translation(vec3(0.05, guide_y * 0.5, 0.0))
+      * mat4_scale(vec3(0.08, guide_y, 0.08)));
+  let support2 = instances_one("frame",
+    mat4_translation(vec3(0.75, guide_y * 0.5, 0.0))
+      * mat4_scale(vec3(0.08, guide_y, 0.08)));
+  instance ground + post + support1 + support2;
+
+  // constraints, checked from the returned positions themselves
+  assert "solver err zero" mech.err < 0.0001;
+  assert "rod length constant"
+    abs(length(mech.piston - mech.pin) - rod_len) < 0.0001;
+  assert "pin on crank circle"
+    abs(length(mech.pin - center) - crank_r) < 0.0001;
+  assert "piston on axis line"
+    abs(mech.piston.y - (center.y + offset)) < 0.0001
+    && abs(mech.piston.z - center.z) < 0.0001;
+  assert "piston_x matches position"
+    abs(mech.piston.x - (center.x + mech.piston_x)) < 0.0001;
+  // stroke stays within [mid - r, mid + r] around the dead-center mean
+  let mid_x = sqrt(rod_len * rod_len - offset * offset);
+  assert "stroke bounded"
+    mech.piston_x > mid_x - crank_r - 0.05
+    && mech.piston_x < mid_x + crank_r + 0.05;
+  assert "part count"
+    instances_count(mech.parts) == 8.0
+    && instances_count_path(mech.parts, "crank") == 4.0
+    && instances_count_path(mech.parts, "guide") == 2.0;
+
+  output mech.piston_x;
+  output mech.err;
+}

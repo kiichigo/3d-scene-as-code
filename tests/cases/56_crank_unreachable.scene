@@ -1,0 +1,30 @@
+// No-solution and tangent cases: rod shorter than crank_r+|offset|
+// cannot reach the slider line near the top of the stroke; err
+// reports the shortfall numerically instead of NaN. The tangent
+// case (rod_len == crank_r + offset at the bottom) is exact.
+import "../../lib/mechanism.scene";
+scene {
+  // r=0.8, L=0.5, offset=0.1: at angle pi/2, dy = 0.1-0.8 = -0.7,
+  // |dy| > L, shortfall err = 0.7 - 0.5 = 0.2
+  let bad = crank_slider(pi / 2.0, vec3(0.0, 0.0, 0.0),
+                         vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0),
+                         0.8, 0.5, 0.1, 0.09);
+  assert "unreachable err reported" abs(bad.err - 0.2) < 0.0001;
+  assert "piston clamped to pin axis coordinate"
+    abs(bad.piston_x) < 0.0001;
+  // same geometry at angle 0 is reachable: dy=0.1 < L
+  let ok = crank_slider(0.0, vec3(0.0, 0.0, 0.0),
+                        vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0),
+                        0.8, 0.5, 0.1, 0.09);
+  assert "reachable angle err zero" ok.err < 0.0001;
+  // tangent: L == r + offset, at angle 3pi/2 dy = offset + r = L,
+  // disc = 0 exactly, piston_x = 0, err = 0 (singular derivative,
+  // finite exact position)
+  let tan = crank_slider(pi * 1.5, vec3(0.0, 0.0, 0.0),
+                         vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0),
+                         0.42, 0.48, 0.06, 0.09);
+  assert "tangent exact" tan.err < 0.0001
+    && abs(tan.piston_x) < 0.0001;
+  output bad.err;
+  output tan.piston_x;
+}

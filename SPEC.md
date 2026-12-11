@@ -790,6 +790,19 @@ compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
     // 先端と目標の距離、bend_max は最終姿勢の最大の曲がり角。
     // チェーン長は6固定（配列型が無いため。関節位置はポートの束）
 
+// lib/mechanism.scene — クランク＋連接棒＋スライダ機構（v0.22）。
+// 閉形式解（円と直線の交点）。axis がスライダ方向、normal は
+// クランク平面の法線（axisと直交化される）。offset はスライダ軸の
+// 横ずれ。全回転の条件は rod_len >= crank_r + |offset|。到達不能な
+// 角度では err > 0 で不足量を報告（NaNにはならない）。部品は
+// crank/*, rod/, piston/, guide/ の由来パス付き（8部品）
+compound crank_slider(angle: f32, center: vec3,
+                      axis: vec3, normal: vec3,
+                      crank_r: f32, rod_len: f32, offset: f32,
+                      thickness: f32)
+    -> (parts: instances, pin: vec3, piston: vec3,
+        piston_x: f32, err: f32)
+
 // lib/room.scene — 部屋と家具（v0.17、干渉チェックの実例用）。
 // bookshelf は原点が床中心・前面 +Z。room は床・壁・机・椅子2脚・
 // 本棚を配置し、家具集合をポートごとに分けて返す（干渉assert用）。

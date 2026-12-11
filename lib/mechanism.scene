@@ -1,0 +1,111 @@
+// Library: crank + connecting rod + slider mechanism (v0.22).
+//
+// A slider-crank: a crank pin circles `center` at radius crank_r in
+// the plane spanned by `axis` (the slider direction u) and
+// v = cross(n, u), where n is `normal` orthogonalized against u.
+// The piston pin is constrained to the line
+//   center + offset * v + x * u
+// and joined to the crank pin by a connecting rod of length rod_len.
+//
+// Solver choice: the constraint is circle-vs-line, which has an
+// exact closed form, so this is analytic rather than iterative.
+// (ik_two_bone solves circle-vs-circle -- a target point, not a
+// slider line -- so reusing it would mean inventing a fake target
+// and iterating; the closed form is exact and cheaper.)
+// With pin = center + r*cos(a)*u + r*sin(a)*v, the rod constraint
+//   (x - r*cos(a))^2 + (offset - r*sin(a))^2 = rod_len^2
+// gives x = r*cos(a) + sqrt(rod_len^2 - (offset - r*sin(a))^2),
+// taking the +u branch (piston on the +axis side of the crank).
+//
+// No-solution condition: when |offset - r*sin(a)| > rod_len the rod
+// cannot reach the slider line at that angle. Full rotation is
+// possible iff rod_len >= crank_r + |offset|. When unreachable the
+// sqrt term is clamped to 0 (piston above/below the pin's axis
+// coordinate) and `err` reports |actual rod span - rod_len| > 0,
+// following the ik_two_bone err convention: numeric report, never
+// silent failure, never NaN. Dead centers (a = 0, pi) are regular
+// points of the closed form; the only singularity is the tangent
+// case rod_len == |offset - r*sin(a)|, where dx/da diverges but
+// the position itself stays finite and exact.
+//
+// Parts carry provenance paths: crank/* (arm, counterweight, hub,
+// pin), rod/connecting_rod, piston/piston, guide/guide_rail x2.
+// The crank arm runs in a plane offset -thickness along n so it
+// passes beside the rod instead of intersecting it. Argument
+// validity (crank_r, rod_len, thickness > 0; axis nonzero; normal
+// not parallel to axis) is the caller's job, as elsewhere in lib/;
+// a parallel normal falls back to a deterministic perpendicular.
+import "segment.scene";
+
+compound crank_slider(angle: f32, center: vec3,
+                      axis: vec3, normal: vec3,
+                      crank_r: f32, rod_len: f32, offset: f32,
+                      thickness: f32)
+    -> (parts: instances, pin: vec3, piston: vec3,
+        piston_x: f32, err: f32) {
+  let u = normalize(axis);
+  let n_raw = normal - u * dot(normal, u);
+  let helper = if abs(u.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let n = normalize(if length(n_raw) > 0.000001 { n_raw }
+                    else { helper - u * dot(helper, u) });
+  let v = cross(n, u);
+
+  let ca = cos(angle);
+  let sa = sin(angle);
+  let pin = center + u * (crank_r * ca) + v * (crank_r * sa);
+  let dy = offset - crank_r * sa;
+  let disc = rod_len * rod_len - dy * dy;
+  let reach = sqrt(max(disc, 0.0));
+  let piston_x = crank_r * ca + reach;
+  let piston = center + v * offset + u * piston_x;
+  let err = abs(length(piston - pin) - rod_len);
+
+  let t = thickness;
+  // crank group, in the plane shifted -t along n
+  let crank_plane = n * (0.0 - t);
+  let arm = segment(center + crank_plane, pin + crank_plane,
+                    t * 1.4, t, t);
+  let counter_end = center - u * (crank_r * 0.72 * ca)
+                    - v * (crank_r * 0.72 * sa) + crank_plane;
+  let counter = segment(center + crank_plane, counter_end,
+                        t * 2.2, t, t);
+  let basis = mat4_basis(u, v, n, center);
+  let crank_parts = instances_prefix(
+      instances_one("crank_arm", arm.m)
+      + instances_one("counterweight", counter.m)
+      + instances_one("hub", basis * mat4_scale(vec3(t * 2.0, t * 2.0, t * 2.6)))
+      + instances_one("crank_pin",
+          mat4_basis(u, v, n, pin)
+            * mat4_scale(vec3(t * 1.5, t * 1.5, t * 2.8))),
+      "crank");
+
+  let rod = segment(pin, piston, t, t * 0.7, t);
+  let rod_parts = instances_prefix(
+      instances_one("connecting_rod", rod.m), "rod");
+
+  let piston_parts = instances_prefix(
+      instances_one("piston",
+        mat4_basis(u, v, n, piston)
+          * mat4_scale(vec3(t * 3.2, t * 2.6, t * 2.2))),
+      "piston");
+
+  // guide rails flanking the piston along the stroke. Mid-stroke
+  // axis coordinate is sqrt(rod_len^2 - offset^2) (the x at both
+  // dead centers averages to it); rails span the full stroke plus
+  // the piston length.
+  let mid_x = sqrt(max(rod_len * rod_len - offset * offset, 0.0));
+  let guide_len = crank_r * 2.0 + t * 4.0;
+  let rail_center = center + v * offset + u * mid_x;
+  let guide_parts = instances_prefix(
+      instances_one("guide_rail",
+        mat4_basis(u, v, n, rail_center + n * (t * 1.45))
+          * mat4_scale(vec3(guide_len, t * 0.5, t * 0.5)))
+      + instances_one("guide_rail",
+        mat4_basis(u, v, n, rail_center - n * (t * 1.45))
+          * mat4_scale(vec3(guide_len, t * 0.5, t * 0.5))),
+      "guide");
+
+  return (crank_parts + rod_parts + piston_parts + guide_parts,
+          pin, piston, piston_x, err);
+}

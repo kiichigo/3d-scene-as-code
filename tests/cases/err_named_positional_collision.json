@@ -1,0 +1,3 @@
+{
+ "error_contains": "input port 'seat_w' of compound 'chair' is already given by a positional argument"
+}

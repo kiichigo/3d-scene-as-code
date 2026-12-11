@@ -32,6 +32,11 @@ Grammar (v0.6):
   postfix    := primary ('.' IDENT)*
   primary    := NUMBER | 'true' | 'false'
               | IDENT ('(' args? ')')?
+  args       := arg (',' arg)*
+  arg        := expr | IDENT ':' expr
+                -- named argument (v0.18): binds to the compound input
+                   port of that name; positional arguments come first
+                   and fill ports in declaration order
               | '(' expr ')'
               | 'if' expr '{' expr '}' 'else' '{' expr '}'
               | 'collect' IDENT 'in' 'range' '(' expr ')' '{' block_body '}'
@@ -415,13 +420,9 @@ class Parser:
                 self.error(f"unexpected keyword '{t.text}' in expression", t)
             if self.peek().kind == "sym" and self.peek().text == "(":
                 self.next()
-                args = []
-                if not (self.peek().kind == "sym" and self.peek().text == ")"):
-                    args.append(self.parse_expr())
-                    while self.accept_sym(","):
-                        args.append(self.parse_expr())
+                args, arg_names = self.parse_args(t)
                 self.expect_sym(")")
-                return A.Call(t.line, t.col, None, t.text, args)
+                return A.Call(t.line, t.col, None, t.text, args, arg_names)
             return A.Var(t.line, t.col, None, t.text)
         if t.kind == "sym" and t.text == "(":
             expr = self.parse_expr()
@@ -432,6 +433,41 @@ class Parser:
             self.expect_sym("}")
             return body
         self.error(f"expected an expression, got '{t.text or 'end of file'}'", t)
+
+    def parse_args(self, callee_tok):
+        """Call arguments: positional exprs, then named `port: expr`
+        (v0.18). A positional argument after a named one is an error:
+        positional arguments fill input ports in declaration order, so
+        allowing them after named ones would make the binding depend
+        on counting. Returns (args, arg_names) with arg_names parallel
+        to args (None, or (port_name, line, col))."""
+        args = []
+        arg_names = []
+        seen_named = False
+        if self.peek().kind == "sym" and self.peek().text == ")":
+            return args, arg_names
+        while True:
+            t = self.peek()
+            nxt = self.toks[self.i + 1] if self.i + 1 < len(self.toks) else t
+            if (t.kind == "ident" and t.text not in KEYWORDS
+                    and nxt.kind == "sym" and nxt.text == ":"):
+                self.next()
+                self.next()
+                seen_named = True
+                arg_names.append((t.text, t.line, t.col))
+                args.append(self.parse_expr())
+            else:
+                if seen_named:
+                    self.error(
+                        "positional argument after a named argument in "
+                        f"call to '{callee_tok.text}'; once an argument "
+                        "is named (port: value), the rest must be named "
+                        "too", t)
+                arg_names.append(None)
+                args.append(self.parse_expr())
+            if not self.accept_sym(","):
+                break
+        return args, arg_names
 
     def parse_block_body(self, open_tok):
         """let* expr -- returns expr, or A.Block if there were lets."""

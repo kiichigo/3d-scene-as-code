@@ -758,7 +758,69 @@ class Checker:
                 arg.line, arg.col)
         arg.ty = "shape"
 
+    def _reject_named_args(self, expr):
+        """Builtins have no input ports, so named arguments (v0.18)
+        cannot apply to them; only compound calls take `port: value`."""
+        for entry in expr.arg_names:
+            if entry is not None:
+                raise CompileError(
+                    f"builtin '{expr.name}' has no input ports; named "
+                    f"arguments ('{entry[0]}: ...') are only for "
+                    "compound calls -- use positional arguments",
+                    entry[1], entry[2])
+
+    def _resolve_named_args(self, expr, comp):
+        """Bind positional + named arguments to comp's input ports.
+        Positional arguments fill ports in declaration order (the
+        parser has already forbidden positional after named); named
+        arguments bind by port name in any order. Returns the
+        argument expressions reordered into port order. Every port
+        must be given exactly once -- there are no default values."""
+        bound = {}  # port name -> arg expr
+        positional = 0
+        for arg, entry in zip(expr.args, expr.arg_names):
+            if entry is None:
+                if positional >= len(comp.inputs):
+                    raise CompileError(
+                        f"compound '{expr.name}' takes "
+                        f"{len(comp.inputs)} argument(s) "
+                        f"({', '.join(p.name for p in comp.inputs)}), "
+                        f"got more", expr.line, expr.col)
+                bound[comp.inputs[positional].name] = arg
+                positional += 1
+                continue
+            name, line, col = entry
+            if name not in {p.name for p in comp.inputs}:
+                ports = (", ".join(p.name for p in comp.inputs)
+                         or "none")
+                raise CompileError(
+                    f"compound '{expr.name}' has no input port "
+                    f"'{name}'"
+                    + _suggest(name, [p.name for p in comp.inputs])
+                    + f"; input ports are {ports}", line, col)
+            if name in bound:
+                how = ("already given by a positional argument"
+                       if comp.inputs.index(
+                           next(p for p in comp.inputs
+                                if p.name == name)) < positional
+                       else "given twice")
+                raise CompileError(
+                    f"input port '{name}' of compound '{expr.name}' "
+                    f"is {how}", line, col)
+            bound[name] = arg
+        missing = [p.name for p in comp.inputs if p.name not in bound]
+        if missing:
+            raise CompileError(
+                f"call to compound '{expr.name}' is missing "
+                f"argument(s) for input port(s): "
+                f"{', '.join(missing)} (all input ports must be "
+                "given; there are no default values)",
+                expr.line, expr.col)
+        return [bound[p.name] for p in comp.inputs]
+
     def _check_call(self, expr, env):
+        if expr.name in SPECIAL_BUILTINS:
+            self._reject_named_args(expr)
         if expr.name == "instances_one":
             if len(expr.args) != 2:
                 raise CompileError(
@@ -797,6 +859,7 @@ class Checker:
             return "instances" if expr.name == "instances_filter" else "f32"
         arg_tys = [self._check_expr(a, env) for a in expr.args]
         if expr.name in BUILTINS:
+            self._reject_named_args(expr)
             for params, ret in BUILTINS[expr.name]:
                 if arg_tys == params:
                     return ret
@@ -808,6 +871,12 @@ class Checker:
                 f"{expr.name}({got})", expr.line, expr.col)
         if expr.name in self.compounds:
             comp = self.compounds[expr.name]
+            if any(e is not None for e in expr.arg_names):
+                ordered = self._resolve_named_args(expr, comp)
+                ty_of = {id(a): t for a, t in zip(expr.args, arg_tys)}
+                expr.args = ordered
+                arg_tys = [ty_of[id(a)] for a in ordered]
+                expr.arg_names = [None] * len(ordered)
             if len(arg_tys) != len(comp.inputs):
                 raise CompileError(
                     f"compound '{expr.name}' takes {len(comp.inputs)} "

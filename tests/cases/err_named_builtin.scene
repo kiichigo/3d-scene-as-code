@@ -1,0 +1,1 @@
+scene { output sin(x: 1.0); }

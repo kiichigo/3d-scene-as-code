@@ -44,6 +44,9 @@ python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 python3 dcc.py run examples/stairs_connect.scene --summary
 python3 tools/render.py examples/stairs_connect.scene --azimuth 200 --elevation 30
 
+# 名前付き引数（v0.18）: chair(seat_w: 0.45, seat_h: 0.45, ...) の形で
+# 入力ポート名を指定できる（examples/chair.scene / stairs.scene 参照）
+
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03

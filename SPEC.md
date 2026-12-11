@@ -46,6 +46,10 @@ expr       := or_expr
               // 後置: '.' IDENT（ポート参照・vec3成分）
 primary    := NUMBER | 'true' | 'false'
               | IDENT ('(' args? ')')?
+args       := arg (',' arg)*
+arg        := expr | IDENT ':' expr
+              // 名前付き引数（v0.18）：コンパウンド入力ポート名で束縛。
+              // 位置引数は先に置き、ポート宣言順に埋まる
               | '(' expr ')'
               | 'if' expr '{' expr '}' 'else' '{' expr '}'
               | 'collect' IDENT 'in' 'range' '(' expr ')' '{' block_body '}'
@@ -62,6 +66,15 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 
 - **シャドウイング禁止**：既存の名前を let / collect / for 変数で
   再束縛できない（エラー）。別名を付けること。
+- **名前付き引数（v0.18）**：コンパウンド呼び出しでは
+  `chair(seat_w: 0.45, seat_h: 0.45, ...)` のように入力ポート名で
+  引数を指定できる。順序は自由。位置引数との混在は「位置引数が先、
+  名前付きが後」だけ許し（位置引数はポート宣言順に埋まる）、
+  名前付きの後の位置引数はエラー。全入力ポートの指定が必須で、
+  デフォルト値は無い（省略は不足ポート名を列挙してエラー）。
+  未知のポート名は近い候補（did you mean）とポート一覧付き、
+  重複指定（位置引数との衝突含む）もエラー。組み込み関数には
+  ポート名が無いため名前付き引数は使えない（位置引数のみ）。
 - コンパウンド呼び出しは DAG 必須（再帰・相互再帰はエラー）。
 - コンパウンド名は組み込み関数名と衝突できない。
 - import は DAG 必須（循環はチェーン付きエラー）。ダイヤモンド import は
@@ -723,8 +736,8 @@ compound room(chair1_shift: f32)
 import "../lib/chair.scene";
 
 scene {
-  let standard = chair(0.45, 0.45, 0.45, 0.45);
-  let counter  = chair(0.42, 0.42, 0.65, 0.30);
+  let standard = chair(seat_w: 0.45, seat_d: 0.45, seat_h: 0.45, back_h: 0.45);
+  let counter  = chair(seat_w: 0.42, seat_d: 0.42, seat_h: 0.65, back_h: 0.30);
   instance standard.parts;
   instance mat4_translation(vec3(1.1, 0.0, 0.0)) * counter.parts;
   output instances_count(standard.parts);
@@ -913,6 +926,14 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - 形状名：`invalid shape name 'my leg': use letters, digits, '_', '.', '-'`
 - シャドウイング：`collect variable 'i' shadows an existing name` 等
 - 循環：コンパウンド呼び出し循環・import循環は経路付きで報告される
+- 名前付き引数：未知ポート
+  `compound 'chair' has no input port 'seat_width' (did you mean
+  'seat_w'?); input ports are seat_w, seat_d, seat_h, back_h`、
+  重複 `input port 'seat_w' of compound 'chair' is given twice`、
+  不足 `call to compound 'chair' is missing argument(s) for input
+  port(s): seat_d, back_h`、名前付きの後の位置引数
+  `positional argument after a named argument in call to 'chair'`、
+  組み込みへの使用 `builtin 'sin' has no input ports; ...`
 
 ## 無いもの（書けないこと）
 

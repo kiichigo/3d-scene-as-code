@@ -1,0 +1,17 @@
+// Named arguments (v0.18): bind by input port name, any order;
+// positional arguments may come first and fill ports in order.
+compound weighted(a: f32, b: f32, c: f32) -> (v: f32) {
+  return a * 100.0 + b * 10.0 + c;
+}
+compound box_at(w: f32, h: f32, at: vec3) -> (parts: instances) {
+  return instances_one("box",
+    mat4_translation(at) * mat4_scale(vec3(w, h, 1.0)));
+}
+scene {
+  output weighted(1.0, 2.0, 3.0).v;            // positional: 123
+  output weighted(c: 3.0, a: 1.0, b: 2.0).v;  // named, reordered: 123
+  output weighted(1.0, c: 3.0, b: 2.0).v;     // mixed: 123
+  let bx = box_at(at: vec3(1.0, 2.0, 3.0), h: 0.5, w: 2.0);
+  instance bx.parts;
+  assert "named box count" instances_count(bx.parts) == 1.0;
+}

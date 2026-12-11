@@ -1,0 +1,2 @@
+compound chair(seat_w: f32, seat_d: f32, seat_h: f32, back_h: f32) -> (parts: instances) { return instances_empty(); }
+scene { let a = chair(seat_w: true, seat_d: 0.45, seat_h: 0.45, back_h: 0.45); instance a.parts; }

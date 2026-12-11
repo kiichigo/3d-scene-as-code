@@ -1,0 +1,3 @@
+{
+ "error_contains": "compound 'chair' has no input port 'seat_width' (did you mean 'seat_w'?)"
+}

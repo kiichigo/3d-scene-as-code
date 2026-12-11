@@ -37,6 +37,12 @@ class Var(Node):
 class Call(Node):
     name: str = ""
     args: list = field(default_factory=list)
+    # Parallel to args: None for a positional argument, or
+    # (port_name, line, col) for a named argument `port: expr`
+    # (v0.18). The checker resolves named arguments against the
+    # compound's input ports and reorders args into port order, so
+    # codegen only ever sees positional order.
+    arg_names: list = field(default_factory=list)
 
 
 @dataclass

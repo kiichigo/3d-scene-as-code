@@ -9,10 +9,10 @@ import "../lib/stairs.scene";
 
 scene {
   // variations: step count / height / derived step count
-  let a = stairs(5.0, 0.90, 0.90, 0.25);    // short flight
-  let b = stairs(12.0, 2.16, 1.00, 0.26);   // one storey, riser 0.18
-  let c = stairs(18.0, 3.06, 1.10, 0.25);   // taller, riser 0.17
-  let d = stairs_by_height(1.44, 0.18, 0.90, 0.25);  // -> 8 steps
+  let a = stairs(steps: 5.0, total_h: 0.90, width: 0.90, tread_d: 0.25);  // short flight
+  let b = stairs(steps: 12.0, total_h: 2.16, width: 1.00, tread_d: 0.26);  // one storey, riser 0.18
+  let c = stairs(steps: 18.0, total_h: 3.06, width: 1.10, tread_d: 0.25);  // taller, riser 0.17
+  let d = stairs_by_height(total_h: 1.44, target_riser: 0.18, width: 0.90, tread_d: 0.25);  // -> 8 steps
 
   // rotated so flights ascend toward +X and sit side by side along Z
   instance mat4_rotation_y(pi * 0.5) * a.parts;

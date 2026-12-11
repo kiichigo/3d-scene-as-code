@@ -370,6 +370,13 @@ vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連�
   `instances_without(parts, "desk_top") +
    instances_material(instances_filter(parts, "desk_top"),
                       vec3(0.23, 0.13, 0.07), 1.0, 0.35)`。
+  由来パスは保持されるが、塗った形状は集合の末尾に移る
+  （without＋filter の合成順序そのまま）。形状名は文字列
+  リテラルのみで引数化できないため、形状ごとの塗り分けは
+  この定型を形状の数だけ書く。色は線形RGBなので、画面で
+  見慣れた sRGB の値より小さい数値になる（ウォールナット
+  0.23/0.13/0.07、葉 0.07/0.35/0.10、ガラス 0.55/0.75/0.85
+  が目安）。
 - `instances_color(a, color)`：色だけを設定。不透明度・粗さは
   既存の材質があれば保持、無ければ既定（1 / 0.6）になる。
 
@@ -960,7 +967,8 @@ note "chairs/chair1" "role" "guest chair";
 ```
 
 - 2文字列の形はシーン全体への注釈、3文字列の形は対象（由来パス）
-  への注釈。対象は `instances_prefix` で付けた由来パスを指すのが
+  への注釈。対象は出力される完全な由来パス（例
+  `"cafe/table1"`。scene 側で付けた prefix を含む形）を書くのが
   定型（実在チェックはしない：注釈は評価に影響せず、対象の
   有無で意味が変わるべきではないため。綴りは著者の責任）。
 - キーと対象はコンパイル時シンボル（文字列型は導入しない）。
@@ -1533,9 +1541,11 @@ compound room(chair1_shift: f32)
 // 壁はX方向（x ∈ [-width/2, width/2]、y ∈ [0, height]）、室内側
 // +Z、厚さは z=0 中心。ブーリアンが無いため開口周りのセグメント
 // 分割（開口間の全高ストリップ＋開口上下）を内部で自動計算し、
-// 寸法変更に追随する。枠（wall_frame）は開口内側に付き、床
-// レベルの開口（入口）には敷居が付かない。枠部品は opening/<i>
-// の由来パス付き。壁自体の命名は呼び出し側（"walls/back" 等）
+// 寸法変更に追随する。枠（wall_frame、幅 min(0.07, 開口幅*0.25)、
+// 奥行き thickness+0.04 で壁面から前後 0.02 ずつ出る）は開口
+// 内側に付き、床レベルの開口（入口）には敷居が付かない。
+// ガラス等を開口に嵌める場合は開口寸法から枠幅の2倍を引く。
+// 枠部品は opening/<i> の由来パス付き。壁自体の命名は呼び出し側（"walls/back" 等）
 compound wall(width: f32, height: f32, thickness: f32,
               openings: f32[])
     -> (parts: instances, opening_frames: mat4[],
@@ -1701,8 +1711,8 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 # 既定カメラは azimuth 35度・elevation 24度・fov 40度で、+X/+Z側の
 # 象限からシーン中心を見る（距離は全体が収まるよう自動決定）。
 # 室内シーンでは +X/+Z 側の壁を省くか、--azimuth で視点を回すこと
-# （実験3で確認）。色は形状名パレット＋未知の名前はハッシュ色で、
-# 材質・色を著者が制御する手段は無い（ガラス等の透明材質も無い）。
+# （実験3で確認）。明示材質（v0.37）があれば色・粗さ・透明を
+# 反映し、無い要素は形状名パレット＋未知の名前はハッシュ色。
 # 既定出力 build/<シーン名>_render.png、800x600。
 # --azimuth/--elevation/--distance/--fov/--width/--height/--ss/--time/
 # --no-ground/--no-shadow で調整。instances（箱）とgeometry（メッシュ、

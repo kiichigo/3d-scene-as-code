@@ -1,0 +1,713 @@
+// Experiment F: cafe interior, renovated from experiment D
+// (exp_d_cafe.scene).  Layout, dimensions and part composition are
+// kept from D; the changes are:
+//   1. both walls rebuilt with lib/wall.scene wall_one (window in
+//      the back wall, entrance in the left wall); the mullions,
+//      interior sill, threshold and open door panel that the
+//      library does not provide stay as local extras, and the
+//      window cells are glazed with transparent glass panes;
+//   2. every shape carries an explicit material (paint_* compounds
+//      below), so no shape-name hash colours remain;
+//   3. design intent recorded with note statements in the scene.
+//
+// Layout (meters, Y-up, floor top at y=0, room x[-4,4] z[-3,3]):
+//   back wall (-Z) with a glazed window, left wall (-X) with the
+//   entrance; the +X/+Z sides are left open so the interior can be
+//   seen.  Counter along the back wall (customer side +Z with
+//   stools, staff side -Z toward the wall), bookshelf reused as
+//   the cafe shelf on the left wall, three cafe tables with two
+//   chairs each.
+//
+// Reuse: lib chair (table chairs + counter stools), lib bookshelf,
+// lib wall_one.  Local compounds: counter, cafe_table,
+// back_wall_extras, side_wall_extras, menu_board, pendant, plant,
+// plus paint_* material compounds.
+
+import "../lib/chair.scene";
+import "../lib/room.scene";
+import "../lib/wall.scene";
+
+// ------------------------------------------------------------------
+// Counter.  Origin at floor center, customer side faces +Z,
+// staff side faces -Z.  Customer side: slatted front panel, foot
+// rail, overhanging top.  Staff side: open upper back with an
+// interior shelf board (visible over/behind the top), low back
+// panel.  On top: a two-tier cake display (left), cups (middle),
+// a register with screen (right).  All joints touch, none overlap.
+compound counter(len: f32, depth: f32, h: f32)
+    -> (parts: instances, top_y: f32, front_z: f32) {
+  let top_t = 0.06;
+  let body_h = h - top_t;
+  let side_t = 0.06;
+  let inner_w = len - 2.0 * side_t;
+
+  let top = instances_one("counter_top",
+    mat4_translation(vec3(0.0, h - top_t * 0.5, 0.03))
+      * mat4_scale(vec3(len + 0.16, top_t, depth + 0.16)));
+  let sides = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("counter_side",
+      mat4_translation(vec3(sx * (len * 0.5 - side_t * 0.5),
+                            body_h * 0.5, -0.02))
+        * mat4_scale(vec3(side_t, body_h, depth - 0.08)))
+  };
+  // customer front panel, between the side panels
+  let front = instances_one("counter_front",
+    mat4_translation(vec3(0.0, body_h * 0.5, depth * 0.5 - 0.085))
+      * mat4_scale(vec3(inner_w, body_h, 0.05)));
+  // vertical slats proud of the front panel (customer side)
+  let slats = collect i in range(9.0) {
+    instances_one("counter_slat",
+      mat4_translation(vec3(-(len * 0.5 - 0.3) + i * (len - 0.6) / 8.0,
+                            0.5, depth * 0.5 - 0.045))
+        * mat4_scale(vec3(0.06, 0.8, 0.03)))
+  };
+  // staff side: low back panel + interior shelf, open above it
+  let back_low = instances_one("counter_back",
+    mat4_translation(vec3(0.0, 0.225, -(depth * 0.5 - 0.085)))
+      * mat4_scale(vec3(inner_w, 0.45, 0.05)));
+  let shelf_board = instances_one("counter_shelf",
+    mat4_translation(vec3(0.0, 0.64, -0.02))
+      * mat4_scale(vec3(inner_w, 0.04, depth - 0.18)));
+  // foot rail on the customer side, on two brackets
+  let rail = instances_one("counter_foot_rail",
+    mat4_translation(vec3(0.0, 0.25, depth * 0.5 + 0.06))
+      * mat4_scale(vec3(len - 0.4, 0.06, 0.06)));
+  let brackets = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("counter_bracket",
+      mat4_translation(vec3(sx * (len * 0.5 - 0.4), 0.25,
+                            depth * 0.5 - 0.015))
+        * mat4_scale(vec3(0.05, 0.05, 0.09)))
+  };
+
+  // cake display stand on the top, left of center
+  let disp_x = -len * 0.5 + 0.65;
+  let disp_base = instances_one("display_base",
+    mat4_translation(vec3(disp_x, h + 0.02, 0.05))
+      * mat4_scale(vec3(0.9, 0.04, 0.4)));
+  let disp_posts = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { 1.0 } else { -1.0 };
+    let sz = if i < 2.0 { 1.0 } else { -1.0 };
+    instances_one("display_post",
+      mat4_translation(vec3(disp_x + sx * 0.43, h + 0.22,
+                            0.05 + sz * 0.18))
+        * mat4_scale(vec3(0.04, 0.36, 0.04)))
+  };
+  let disp_mid = instances_one("display_shelf",
+    mat4_translation(vec3(disp_x, h + 0.245, 0.05))
+      * mat4_scale(vec3(0.82, 0.03, 0.32)));
+  let disp_top = instances_one("display_top",
+    mat4_translation(vec3(disp_x, h + 0.42, 0.05))
+      * mat4_scale(vec3(0.9, 0.04, 0.4)));
+  let cakes_low = collect i in range(3.0) {
+    instances_one("cake",
+      mat4_translation(vec3(disp_x - 0.26 + i * 0.26, h + 0.09, 0.05))
+        * mat4_scale(vec3(0.16, 0.1, 0.16)))
+  };
+  let cakes_mid = collect i in range(3.0) {
+    instances_one("cake",
+      mat4_translation(vec3(disp_x - 0.26 + i * 0.26, h + 0.31, 0.05))
+        * mat4_scale(vec3(0.14, 0.1, 0.14)))
+  };
+
+  // register with screen, right end of the top
+  let reg_x = len * 0.5 - 0.45;
+  let reg_body = instances_one("register",
+    mat4_translation(vec3(reg_x, h + 0.09, 0.0))
+      * mat4_scale(vec3(0.45, 0.18, 0.4)));
+  let reg_keys = instances_one("register_keys",
+    mat4_translation(vec3(reg_x, h + 0.195, 0.13))
+      * mat4_scale(vec3(0.35, 0.03, 0.1)));
+  let reg_screen = instances_one("register_screen",
+    mat4_translation(vec3(reg_x, h + 0.33, -0.16))
+      * mat4_scale(vec3(0.4, 0.3, 0.04)));
+
+  // two cups waiting in the middle of the top
+  let cups = collect i in range(2.0) {
+    instances_one("cup",
+      mat4_translation(vec3(0.15 + i * 0.22, h + 0.045, 0.18))
+        * mat4_scale(vec3(0.08, 0.09, 0.08)))
+  };
+
+  let parts = top + sides + front + slats + back_low + shelf_board
+    + rail + brackets + disp_base + disp_posts + disp_mid + disp_top
+    + cakes_low + cakes_mid + reg_body + reg_keys + reg_screen + cups;
+  return (parts: parts, top_y: h, front_z: 0.03 + (depth + 0.16) * 0.5);
+}
+
+// ------------------------------------------------------------------
+// Cafe table: square top, aprons, four legs, two cups on saucers.
+// Origin at floor center.  Joints touch only.
+compound cafe_table(w: f32, d: f32, h: f32)
+    -> (parts: instances, top_y: f32) {
+  let top_t = 0.04;
+  let top = instances_one("table_top",
+    mat4_translation(vec3(0.0, h - top_t * 0.5, 0.0))
+      * mat4_scale(vec3(w, top_t, d)));
+  let leg_h = h - top_t;
+  let legs = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { 1.0 } else { -1.0 };
+    let sz = if i < 2.0 { 1.0 } else { -1.0 };
+    instances_one("table_leg",
+      mat4_translation(vec3(sx * (w * 0.5 - 0.07), leg_h * 0.5,
+                            sz * (d * 0.5 - 0.07)))
+        * mat4_scale(vec3(0.06, leg_h, 0.06)))
+  };
+  // aprons between the legs, just under the top
+  let apron_fb = collect i in range(2.0) {
+    let sz = if i == 0.0 { 1.0 } else { -1.0 };
+    instances_one("table_apron",
+      mat4_translation(vec3(0.0, leg_h - 0.06, sz * (d * 0.5 - 0.07)))
+        * mat4_scale(vec3(w - 0.2, 0.12, 0.04)))
+  };
+  let apron_lr = collect i in range(2.0) {
+    let sx = if i == 0.0 { 1.0 } else { -1.0 };
+    instances_one("table_apron",
+      mat4_translation(vec3(sx * (w * 0.5 - 0.07), leg_h - 0.06, 0.0))
+        * mat4_scale(vec3(0.04, 0.12, d - 0.2)))
+  };
+  let saucers = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("saucer",
+      mat4_translation(vec3(sx * 0.2, h + 0.0075, sx * 0.12))
+        * mat4_scale(vec3(0.14, 0.015, 0.14)))
+  };
+  let cups = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("cup",
+      mat4_translation(vec3(sx * 0.2, h + 0.015 + 0.045, sx * 0.12))
+        * mat4_scale(vec3(0.08, 0.09, 0.08)))
+  };
+  return (parts: top + legs + apron_fb + apron_lr + saucers + cups,
+          top_y: h);
+}
+
+// ------------------------------------------------------------------
+// Back-wall extras the wall library does not provide: window
+// mullions, interior sill board, and glazing.  Same local frame as
+// lib wall (origin at floor center of the wall plane, interior
+// +Z).  The lib frame inside the opening is 0.07 wide (posts,
+// header, sill), so the glazed area is the opening shrunk by 0.07
+// on each side; the mullions split it into four cells and one
+// glass pane fills each cell exactly, touching frame and mullions
+// (no overlap).  Glass is a transparent material (opacity 0.32).
+compound back_wall_extras(thickness: f32, win_cx: f32, win_w: f32,
+                          win_y0: f32, win_h: f32)
+    -> (parts: instances) {
+  let frame_t = 0.07;
+  // mullions: one vertical, horizontal split around it (no overlap)
+  let mull_v = instances_one("window_mullion",
+    mat4_translation(vec3(win_cx, win_y0 + win_h * 0.5, 0.0))
+      * mat4_scale(vec3(0.05, win_h - 2.0 * frame_t, 0.06)));
+  let pane_w = (win_w - 2.0 * frame_t - 0.05) * 0.5;
+  let pane_h = (win_h - 2.0 * frame_t - 0.05) * 0.5;
+  let mull_h = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("window_mullion",
+      mat4_translation(vec3(win_cx + sx * (0.025 + pane_w * 0.5),
+                            win_y0 + win_h * 0.5, 0.0))
+        * mat4_scale(vec3(pane_w, 0.05, 0.06)))
+  };
+  // four glass panes, one per mullion cell, centered in the wall
+  let glass = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { 1.0 } else { -1.0 };
+    let sy = if i < 2.0 { 1.0 } else { -1.0 };
+    instances_one_material("glass",
+      mat4_translation(vec3(win_cx + sx * (0.025 + pane_w * 0.5),
+                            win_y0 + win_h * 0.5
+                              + sy * (0.025 + pane_h * 0.5), 0.0))
+        * mat4_scale(vec3(pane_w, pane_h, 0.02)),
+      vec3(0.55, 0.75, 0.85), 0.32, 0.05)
+  };
+  // interior sill board under the opening
+  let sill = instances_one("window_sill",
+    mat4_translation(vec3(win_cx, win_y0 - 0.02, thickness * 0.5 + 0.07))
+      * mat4_scale(vec3(win_w + 0.1, 0.04, 0.14)));
+  return mull_v + mull_h + glass + sill;
+}
+
+// ------------------------------------------------------------------
+// Side-wall (entrance) extras: threshold and the open door panel
+// flat against the interior wall beside the opening, hinged at
+// the opening (small gap from the wall, hinges bridge the gap).
+// Same local frame as lib wall; the caller rotates it into place.
+compound side_wall_extras(thickness: f32, door_cx: f32,
+                          door_w: f32, door_h: f32)
+    -> (parts: instances) {
+  let door_r = door_cx + door_w * 0.5;
+  let frame_d = thickness + 0.04;
+  let threshold = instances_one("threshold",
+    mat4_translation(vec3(door_cx, 0.015, 0.0))
+      * mat4_scale(vec3(door_w - 0.16, 0.03, frame_d + 0.08)));
+  let panel_w = door_w - 0.16;
+  let panel = instances_one("door",
+    mat4_translation(vec3(door_r + 0.02 + panel_w * 0.5,
+                          door_h * 0.5 - 0.02,
+                          thickness * 0.5 + 0.055))
+      * mat4_scale(vec3(panel_w, door_h - 0.1, 0.05)));
+  let hinges = collect i in range(2.0) {
+    instances_one("door_hinge",
+      mat4_translation(vec3(door_r + 0.06, 0.5 + i * 1.1,
+                            thickness * 0.5 + 0.015))
+        * mat4_scale(vec3(0.08, 0.12, 0.03)))
+  };
+  let handle = instances_one("door_handle",
+    mat4_translation(vec3(door_r + 0.02 + panel_w - 0.09, 1.0,
+                          thickness * 0.5 + 0.11))
+      * mat4_scale(vec3(0.04, 0.22, 0.06)));
+  return threshold + panel + hinges + handle;
+}
+
+// ------------------------------------------------------------------
+// Materials.  Colours are linear RGB.  Palette: walnut tops, deep
+// green counter/door, sage table-chair seats, terracotta stool
+// seats, brass rails/handles, cream walls, warm wood floor.
+// Each paint_* takes a part set and sets an explicit material on
+// every shape in it (shape-name selection, so provenance paths
+// and transforms are untouched).  Glass already carries its
+// transparent material and is not repainted.
+compound paint_shell(parts: instances) -> (parts: instances) {
+  let s1 = instances_without(parts, "wall")
+    + instances_material(instances_filter(parts, "wall"),
+                         vec3(0.68, 0.60, 0.47), 1.0, 0.95);
+  let s2 = instances_without(s1, "wall_frame")
+    + instances_material(instances_filter(parts, "wall_frame"),
+                         vec3(0.18, 0.10, 0.05), 1.0, 0.55);
+  let s3 = instances_without(s2, "window_mullion")
+    + instances_material(instances_filter(parts, "window_mullion"),
+                         vec3(0.18, 0.10, 0.05), 1.0, 0.55);
+  let s4 = instances_without(s3, "window_sill")
+    + instances_material(instances_filter(parts, "window_sill"),
+                         vec3(0.23, 0.13, 0.07), 1.0, 0.45);
+  let s5 = instances_without(s4, "threshold")
+    + instances_material(instances_filter(parts, "threshold"),
+                         vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+  let s6 = instances_without(s5, "door")
+    + instances_material(instances_filter(parts, "door"),
+                         vec3(0.16, 0.34, 0.24), 1.0, 0.65);
+  let s7 = instances_without(s6, "door_hinge")
+    + instances_material(instances_filter(parts, "door_hinge"),
+                         vec3(0.15, 0.15, 0.16), 1.0, 0.4);
+  let s8 = instances_without(s7, "door_handle")
+    + instances_material(instances_filter(parts, "door_handle"),
+                         vec3(0.55, 0.36, 0.12), 1.0, 0.3);
+  return s8;
+}
+
+compound paint_counter(parts: instances) -> (parts: instances) {
+  let s1 = instances_without(parts, "counter_top")
+    + instances_material(instances_filter(parts, "counter_top"),
+                         vec3(0.23, 0.13, 0.07), 1.0, 0.3);
+  let s2 = instances_without(s1, "counter_front")
+    + instances_material(instances_filter(parts, "counter_front"),
+                         vec3(0.06, 0.22, 0.17), 1.0, 0.7);
+  let s3 = instances_without(s2, "counter_side")
+    + instances_material(instances_filter(parts, "counter_side"),
+                         vec3(0.05, 0.18, 0.14), 1.0, 0.7);
+  let s4 = instances_without(s3, "counter_back")
+    + instances_material(instances_filter(parts, "counter_back"),
+                         vec3(0.05, 0.18, 0.14), 1.0, 0.7);
+  let s5 = instances_without(s4, "counter_shelf")
+    + instances_material(instances_filter(parts, "counter_shelf"),
+                         vec3(0.23, 0.13, 0.07), 1.0, 0.6);
+  let s6 = instances_without(s5, "counter_slat")
+    + instances_material(instances_filter(parts, "counter_slat"),
+                         vec3(0.45, 0.30, 0.16), 1.0, 0.6);
+  let s7 = instances_without(s6, "counter_foot_rail")
+    + instances_material(instances_filter(parts, "counter_foot_rail"),
+                         vec3(0.55, 0.36, 0.12), 1.0, 0.25);
+  let s8 = instances_without(s7, "counter_bracket")
+    + instances_material(instances_filter(parts, "counter_bracket"),
+                         vec3(0.15, 0.15, 0.16), 1.0, 0.4);
+  let s9 = instances_without(s8, "display_base")
+    + instances_material(instances_filter(parts, "display_base"),
+                         vec3(0.23, 0.13, 0.07), 1.0, 0.45);
+  let s10 = instances_without(s9, "display_top")
+    + instances_material(instances_filter(parts, "display_top"),
+                         vec3(0.23, 0.13, 0.07), 1.0, 0.45);
+  let s11 = instances_without(s10, "display_post")
+    + instances_material(instances_filter(parts, "display_post"),
+                         vec3(0.55, 0.36, 0.12), 1.0, 0.3);
+  let s12 = instances_without(s11, "display_shelf")
+    + instances_material(instances_filter(parts, "display_shelf"),
+                         vec3(0.55, 0.75, 0.85), 0.25, 0.05);
+  let s13 = instances_without(s12, "cake")
+    + instances_material(instances_filter(parts, "cake"),
+                         vec3(0.82, 0.52, 0.42), 1.0, 0.6);
+  let s14 = instances_without(s13, "register")
+    + instances_material(instances_filter(parts, "register"),
+                         vec3(0.08, 0.08, 0.09), 1.0, 0.5);
+  let s15 = instances_without(s14, "register_keys")
+    + instances_material(instances_filter(parts, "register_keys"),
+                         vec3(0.65, 0.65, 0.62), 1.0, 0.6);
+  let s16 = instances_without(s15, "register_screen")
+    + instances_material(instances_filter(parts, "register_screen"),
+                         vec3(0.04, 0.16, 0.20), 1.0, 0.12);
+  let s17 = instances_without(s16, "cup")
+    + instances_material(instances_filter(parts, "cup"),
+                         vec3(0.88, 0.85, 0.78), 1.0, 0.25);
+  return s17;
+}
+
+compound paint_table(parts: instances) -> (parts: instances) {
+  let s1 = instances_without(parts, "table_top")
+    + instances_material(instances_filter(parts, "table_top"),
+                         vec3(0.23, 0.13, 0.07), 1.0, 0.3);
+  let s2 = instances_without(s1, "table_leg")
+    + instances_material(instances_filter(parts, "table_leg"),
+                         vec3(0.12, 0.07, 0.04), 1.0, 0.6);
+  let s3 = instances_without(s2, "table_apron")
+    + instances_material(instances_filter(parts, "table_apron"),
+                         vec3(0.12, 0.07, 0.04), 1.0, 0.6);
+  let s4 = instances_without(s3, "saucer")
+    + instances_material(instances_filter(parts, "saucer"),
+                         vec3(0.88, 0.85, 0.78), 1.0, 0.25);
+  let s5 = instances_without(s4, "cup")
+    + instances_material(instances_filter(parts, "cup"),
+                         vec3(0.88, 0.85, 0.78), 1.0, 0.25);
+  return s5;
+}
+
+// Chair/stool: walnut frame, seat in the caller's colour (sage
+// for table chairs, terracotta for counter stools).
+compound paint_chair(parts: instances, seat_color: vec3)
+    -> (parts: instances) {
+  let s1 = instances_material(parts, vec3(0.23, 0.13, 0.07),
+                              1.0, 0.5);
+  let s2 = instances_without(s1, "seat")
+    + instances_material(instances_filter(parts, "seat"),
+                         seat_color, 1.0, 0.8);
+  return s2;
+}
+
+// Bookshelf: walnut frame; books coloured by row (the books carry
+// row/<r> provenance paths from lib bookshelf).
+compound paint_shelf(parts: instances) -> (parts: instances) {
+  let s1 = instances_material(parts, vec3(0.23, 0.13, 0.07),
+                              1.0, 0.55);
+  let s2 = instances_without_path(s1, "row/0")
+    + instances_material(instances_filter_path(s1, "row/0"),
+                         vec3(0.45, 0.14, 0.10), 1.0, 0.8);
+  let s3 = instances_without_path(s2, "row/1")
+    + instances_material(instances_filter_path(s1, "row/1"),
+                         vec3(0.08, 0.30, 0.32), 1.0, 0.8);
+  let s4 = instances_without_path(s3, "row/2")
+    + instances_material(instances_filter_path(s1, "row/2"),
+                         vec3(0.62, 0.42, 0.12), 1.0, 0.8);
+  return s4;
+}
+
+compound paint_decor(parts: instances) -> (parts: instances) {
+  let s1 = instances_without(parts, "menu_board")
+    + instances_material(instances_filter(parts, "menu_board"),
+                         vec3(0.05, 0.14, 0.11), 1.0, 0.9);
+  let s2 = instances_without(s1, "menu_line")
+    + instances_material(instances_filter(parts, "menu_line"),
+                         vec3(0.85, 0.82, 0.70), 1.0, 0.9);
+  let s3 = instances_without(s2, "lamp_shade")
+    + instances_material(instances_filter(parts, "lamp_shade"),
+                         vec3(0.48, 0.22, 0.10), 1.0, 0.35);
+  let s4 = instances_without(s3, "lamp_cord")
+    + instances_material(instances_filter(parts, "lamp_cord"),
+                         vec3(0.05, 0.05, 0.05), 1.0, 0.8);
+  let s5 = instances_without(s4, "lamp_bulb")
+    + instances_material(instances_filter(parts, "lamp_bulb"),
+                         vec3(0.95, 0.78, 0.42), 1.0, 0.4);
+  let s6 = instances_without(s5, "plant_pot")
+    + instances_material(instances_filter(parts, "plant_pot"),
+                         vec3(0.52, 0.24, 0.14), 1.0, 0.85);
+  let s7 = instances_without(s6, "plant_trunk")
+    + instances_material(instances_filter(parts, "plant_trunk"),
+                         vec3(0.20, 0.12, 0.07), 1.0, 0.9);
+  let s8 = instances_without(s7, "plant_leaf")
+    + instances_material(instances_filter(parts, "plant_leaf"),
+                         vec3(0.07, 0.35, 0.10), 1.0, 0.85);
+  return s8;
+}
+
+// Menu board on the back wall above the counter (local origin at
+// board center, front faces +Z).
+compound menu_board(w: f32, h: f32) -> (parts: instances) {
+  let board = instances_one("menu_board",
+    mat4_translation(vec3(0.0, 0.0, 0.0))
+      * mat4_scale(vec3(w, h, 0.04)));
+  let lines = collect i in range(4.0) {
+    instances_one("menu_line",
+      mat4_translation(vec3(-w * 0.25 + mod(i, 2.0) * (w * 0.5),
+                            h * 0.5 - 0.18 - floor(i * 0.5) * 0.3,
+                            0.03))
+        * mat4_scale(vec3(w * 0.36, 0.05, 0.02)))
+  };
+  return board + lines;
+}
+
+// Pendant lamp: cord from y=3.0 (wall-top height; no ceiling),
+// box shade, bulb cube under it.  Origin below the lamp at floor.
+compound pendant(shade_y: f32) -> (parts: instances) {
+  let shade = instances_one("lamp_shade",
+    mat4_translation(vec3(0.0, shade_y + 0.09, 0.0))
+      * mat4_scale(vec3(0.34, 0.18, 0.34)));
+  let cord_top = 3.0;
+  let cord = instances_one("lamp_cord",
+    mat4_translation(vec3(0.0, (shade_y + 0.18 + cord_top) * 0.5, 0.0))
+      * mat4_scale(vec3(0.02, cord_top - shade_y - 0.18, 0.02)));
+  let bulb = instances_one("lamp_bulb",
+    mat4_translation(vec3(0.0, shade_y - 0.05, 0.0))
+      * mat4_scale(vec3(0.1, 0.1, 0.1)));
+  return shade + cord + bulb;
+}
+
+// Potted plant: pot, trunk, three stacked foliage boxes.
+compound plant() -> (parts: instances) {
+  let pot = instances_one("plant_pot",
+    mat4_translation(vec3(0.0, 0.2, 0.0))
+      * mat4_scale(vec3(0.36, 0.4, 0.36)));
+  let trunk = instances_one("plant_trunk",
+    mat4_translation(vec3(0.0, 0.55, 0.0))
+      * mat4_scale(vec3(0.06, 0.3, 0.06)));
+  let leaf1 = instances_one("plant_leaf",
+    mat4_translation(vec3(0.0, 0.9, 0.0))
+      * mat4_scale(vec3(0.55, 0.4, 0.55)));
+  let leaf2 = instances_one("plant_leaf",
+    mat4_translation(vec3(0.08, 1.25, -0.05))
+      * mat4_scale(vec3(0.42, 0.3, 0.42)));
+  let leaf3 = instances_one("plant_leaf",
+    mat4_translation(vec3(-0.05, 1.52, 0.06))
+      * mat4_scale(vec3(0.3, 0.24, 0.3)));
+  return pot + trunk + leaf1 + leaf2 + leaf3;
+}
+
+scene {
+  // ---- shell: floor + two walls (back with window, left with door)
+  let floor_g = instances_prefix(
+    instances_one_material("floor",
+      mat4_translation(vec3(0.0, -0.05, 0.0))
+        * mat4_scale(vec3(8.0, 0.1, 6.0)),
+      vec3(0.42, 0.30, 0.18), 1.0, 0.8),
+    "floor");
+  let back = wall_one(width: 8.0, height: 3.0, thickness: 0.12,
+                      open_cx: 2.2, open_w: 2.0, open_y0: 1.1,
+                      open_h: 1.2);
+  let back_extras = back_wall_extras(thickness: 0.12, win_cx: 2.2,
+                                     win_w: 2.0, win_y0: 1.1,
+                                     win_h: 1.2);
+  let back_g = instances_prefix(
+    mat4_translation(vec3(0.0, 0.0, -3.06))
+      * paint_shell(back.parts + back_extras.parts).parts,
+    "walls/back");
+  // side wall rotated so local +Z (interior) faces +X and local
+  // +X runs toward -Z; door center local x=-1.7 lands at world
+  // z=+1.7, near the open front corner.
+  let side = wall_one(width: 6.0, height: 3.0, thickness: 0.12,
+                      open_cx: -1.7, open_w: 1.0, open_y0: 0.0,
+                      open_h: 2.1);
+  let side_extras = side_wall_extras(thickness: 0.12, door_cx: -1.7,
+                                     door_w: 1.0, door_h: 2.1);
+  let side_g = instances_prefix(
+    mat4_translation(vec3(-4.06, 0.0, 0.0))
+      * mat4_rotation_y(pi * 0.5)
+      * paint_shell(side.parts + side_extras.parts).parts,
+    "walls/side");
+  let walls_g = back_g + side_g;
+
+  // ---- counter along the back wall, stools on the customer side
+  let counter_c = counter(len: 3.4, depth: 0.7, h: 1.05);
+  let counter_g = instances_prefix(
+    mat4_translation(vec3(-1.5, 0.0, -2.05))
+      * paint_counter(counter_c.parts).parts,
+    "counter");
+  let stool_c = chair(seat_w: 0.42, seat_d: 0.42, seat_h: 0.65,
+                      back_h: 0.3);
+  let stool_painted = paint_chair(stool_c.parts,
+                                  vec3(0.55, 0.24, 0.13));
+  let stool1 = instances_prefix(
+    mat4_translation(vec3(-2.5, 0.0, -1.02)) * mat4_rotation_y(pi)
+      * stool_painted.parts, "stools/stool1");
+  let stool2 = instances_prefix(
+    mat4_translation(vec3(-1.5, 0.0, -1.02)) * mat4_rotation_y(pi)
+      * stool_painted.parts, "stools/stool2");
+  let stool3 = instances_prefix(
+    mat4_translation(vec3(-0.5, 0.0, -1.02)) * mat4_rotation_y(pi)
+      * stool_painted.parts, "stools/stool3");
+  let stools_g = stool1 + stool2 + stool3;
+
+  // ---- shelf: lib bookshelf against the left wall, facing +X
+  let shelf_c = bookshelf(w: 1.8, d: 0.32, h: 1.8, rows: 3.0);
+  let shelf_g = instances_prefix(
+    mat4_translation(vec3(-3.84, 0.0, -1.6))
+      * mat4_rotation_y(pi * 0.5) * paint_shelf(shelf_c.parts).parts,
+    "shelf");
+
+  // ---- three tables, two chairs each (facing across the table)
+  let table_c = cafe_table(w: 0.9, d: 0.9, h: 0.74);
+  let table_painted = paint_table(table_c.parts);
+  let table1_g = instances_prefix(
+    mat4_translation(vec3(2.1, 0.0, -1.5)) * table_painted.parts, "table1");
+  let table2_g = instances_prefix(
+    mat4_translation(vec3(2.7, 0.0, 0.9)) * table_painted.parts, "table2");
+  let table3_g = instances_prefix(
+    mat4_translation(vec3(-1.5, 0.0, 0.7)) * table_painted.parts, "table3");
+  let tables_g = table1_g + table2_g + table3_g;
+
+  let chair_c = chair(seat_w: 0.45, seat_d: 0.45, seat_h: 0.45,
+                      back_h: 0.45);
+  let chair_painted = paint_chair(chair_c.parts,
+                                  vec3(0.20, 0.38, 0.26));
+  // north chairs face +Z (toward their table), south chairs -Z
+  let chair1 = instances_prefix(
+    mat4_translation(vec3(2.1, 0.0, -2.25)) * chair_painted.parts,
+    "chairs/chair1");
+  let chair2 = instances_prefix(
+    mat4_translation(vec3(2.1, 0.0, -0.75)) * mat4_rotation_y(pi)
+      * chair_painted.parts, "chairs/chair2");
+  let chair3 = instances_prefix(
+    mat4_translation(vec3(2.7, 0.0, 0.15)) * chair_painted.parts,
+    "chairs/chair3");
+  let chair4 = instances_prefix(
+    mat4_translation(vec3(2.7, 0.0, 1.65)) * mat4_rotation_y(pi)
+      * chair_painted.parts, "chairs/chair4");
+  let chair5 = instances_prefix(
+    mat4_translation(vec3(-1.5, 0.0, -0.05)) * chair_painted.parts,
+    "chairs/chair5");
+  let chair6 = instances_prefix(
+    mat4_translation(vec3(-1.5, 0.0, 1.45)) * mat4_rotation_y(pi)
+      * chair_painted.parts, "chairs/chair6");
+  let chairs_g = chair1 + chair2 + chair3 + chair4 + chair5 + chair6;
+
+  // ---- decor: menu board, pendants over the counter, plants
+  let menu_g = instances_prefix(
+    mat4_translation(vec3(-1.5, 2.3, -2.98)) * menu_board(2.2, 0.7).parts,
+    "decor/menu");
+  let pendant_c = pendant(2.05);
+  let pendant1 = instances_prefix(
+    mat4_translation(vec3(-2.4, 0.0, -2.05)) * pendant_c.parts,
+    "decor/pendant1");
+  let pendant2 = instances_prefix(
+    mat4_translation(vec3(-0.6, 0.0, -2.05)) * pendant_c.parts,
+    "decor/pendant2");
+  let plant_c = plant();
+  let plant1 = instances_prefix(
+    mat4_translation(vec3(3.55, 0.0, -2.45)) * plant_c.parts,
+    "decor/plant1");
+  let plant2 = instances_prefix(
+    mat4_translation(vec3(-3.5, 0.0, 2.55)) * plant_c.parts,
+    "decor/plant2");
+  let decor_g = paint_decor(menu_g + pendant1 + pendant2
+    + plant1 + plant2).parts;
+
+  // ---- design intent (note: unverifiable intent, kept with the
+  // scene; assert below covers the verifiable part)
+  note "window_side"
+    "back -Z wall is the window side; table1 is the window seat";
+  note "entrance_side"
+    "left -X wall has the entrance near the open +Z front corner";
+  note "open_sides"
+    "+X and +Z sides stay open so the interior can be viewed";
+  note "staff_passage"
+    "gap behind the counter to the back wall is the staff passage; keep it clear";
+  note "customer_side"
+    "stools and foot rail face +Z, the customer side of the counter";
+  note "palette"
+    "walnut tops, deep-green counter and door, sage chair seats, terracotta stool seats, brass rails";
+  note "cafe/walls/back" "glazing"
+    "four glass panes fill the mullion cells; frame and mullions stay opaque";
+  note "cafe/table1" "role" "window seat by the glazed back-wall window";
+  note "cafe/stools" "role" "counter seating on the customer side";
+  note "cafe/shelf" "role"
+    "cafe shelf (reused bookshelf) against the entrance wall";
+
+  // ---- assemble under one provenance root and emit
+  let cafe = instances_prefix(
+    floor_g + walls_g + counter_g + stools_g + shelf_g + tables_g
+      + chairs_g + decor_g,
+    "cafe");
+  instance cafe;
+  output instances_count(cafe);
+
+  // ---- verification, re-derived from the emitted set by path
+  let furniture = counter_g + stools_g + shelf_g + tables_g + chairs_g;
+  assert "three tables"
+    instances_count_shape(cafe, "table_top") == 3.0;
+  assert "table1 parts" instances_count_path(cafe, "cafe/table1") == 13.0;
+  assert "six table chairs, 13 parts each"
+    instances_count_path(cafe, "cafe/chairs") == 78.0;
+  assert "table chair legs"
+    instances_count_shape(instances_filter_path(cafe, "cafe/chairs"),
+                          "leg") == 24.0;
+  assert "three counter stools"
+    instances_count_path(cafe, "cafe/stools") == 39.0;
+  assert "counter top height"
+    abs(instances_bounds_max(
+          instances_filter(instances_filter_path(cafe, "cafe/counter"),
+                           "counter_top")).y - 1.05) < 0.0001;
+  assert "counter height port" abs(counter_c.top_y - 1.05) < 0.0001;
+  assert "table top height"
+    abs(instances_bounds_max(
+          instances_filter(instances_filter_path(cafe, "cafe/table1"),
+                           "table_top")).y - 0.74) < 0.0001;
+  assert "shelf books: 3 rows of 6"
+    instances_count_shape(instances_filter_path(cafe, "cafe/shelf"),
+                          "book") == 18.0;
+  assert "shelf height"
+    abs(instances_bounds_max(
+          instances_filter_path(cafe, "cafe/shelf")).y - 1.8) < 0.0001;
+  assert "back wall opening valid (not clamped)" back.valid;
+  assert "side wall opening valid (not clamped)" side.valid;
+  assert "lib wall frames: 4 back + 3 entrance"
+    instances_count_shape(cafe, "wall_frame") == 7.0;
+  assert "four glass panes"
+    instances_count_shape(cafe, "glass") == 4.0;
+  let glass_parts = instances_filter(cafe, "glass");
+  assert "glass span inside frame: 1.86 x 1.06"
+    abs((instances_bounds_max(glass_parts).x
+         - instances_bounds_min(glass_parts).x) - 1.86) < 0.001
+      && abs((instances_bounds_max(glass_parts).y
+              - instances_bounds_min(glass_parts).y) - 1.06) < 0.001;
+  assert "total parts (262 in D + 4 glass panes)"
+    instances_count(cafe) == 266.0;
+  assert "window opening 2.0 x 1.2"
+    abs(back.opening_w - 2.0) < 0.0001
+      && abs(back.opening_h - 1.2) < 0.0001;
+  assert "entrance opening 1.0 x 2.1"
+    abs(side.opening_w - 1.0) < 0.0001
+      && abs(side.opening_h - 2.1) < 0.0001;
+  assert "overall width incl. side wall"
+    abs((instances_bounds_max(cafe).x
+         - instances_bounds_min(cafe).x) - 8.18) < 0.001;  // threshold proud of side wall
+  assert "overall depth incl. back wall"
+    abs((instances_bounds_max(cafe).z
+         - instances_bounds_min(cafe).z) - 6.14) < 0.001;  // window frame proud of back wall
+  assert "overall height floor bottom to wall top"
+    abs((instances_bounds_max(cafe).y
+         - instances_bounds_min(cafe).y) - 3.1) < 0.001;
+
+  // interference: contact (penetration 0) is allowed, overlap is not
+  assert "counter vs stools: no interference"
+    instances_penetration(counter_g, stools_g) <= 0.0;
+  assert "tables vs chairs: no interference"
+    instances_penetration(tables_g, chairs_g) <= 0.0;
+  assert "counter vs shelf: no interference"
+    instances_penetration(counter_g, shelf_g) <= 0.0;
+  assert "furniture vs floor: contact only"
+    instances_penetration(furniture, floor_g) <= 0.0;
+  assert "furniture vs walls: contact only"
+    instances_penetration(furniture, walls_g) <= 0.0;
+  assert "decor vs walls: contact only"
+    instances_penetration(decor_g, walls_g) <= 0.0;
+  assert "glass vs furniture: no interference"
+    instances_penetration(glass_parts, furniture) <= 0.0;
+
+  // clear-space probes (values only, never emitted): the entrance
+  // approach and the staff gap behind the counter stay empty
+  let door_probe = instances_one("probe",
+    mat4_translation(vec3(-3.3, 1.05, 1.7))
+      * mat4_scale(vec3(1.4, 2.1, 0.9)));
+  assert "entrance approach clear of furniture"
+    instances_penetration(furniture + decor_g, door_probe) <= 0.0;
+  let staff_probe = instances_one("probe",
+    mat4_translation(vec3(-1.5, 0.5, -2.72))
+      * mat4_scale(vec3(3.4, 1.0, 0.52)));
+  assert "staff gap behind counter clear"
+    instances_penetration(furniture, staff_probe) <= 0.0;
+}

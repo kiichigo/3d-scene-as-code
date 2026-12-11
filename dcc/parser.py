@@ -6,8 +6,14 @@ Grammar (v0.6):
   import     := 'import' STRING ';'   (path relative to this file)
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
-  type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
-              | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
+  type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
+              | 'instances' | 'splats' | 'geometry' | 'field'
+              | 'shape' | 'path'
+                -- frame (v0.60): a rigid connection frame (origin
+                   + orthonormal axes, +Z front / +Y up), a type
+                   distinct from the general mat4 transform so a
+                   scaled/sheared part transform cannot be wired
+                   into a connection port
                 -- shape (v0.51) / path (v0.52): a shape name /
                    provenance path as a value; built only from a
                    string literal, passed through ports, compared
@@ -84,8 +90,8 @@ Grammar (v0.6):
 from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
-TYPES = {"f32", "i32", "bool", "vec3", "mat4", "instances", "splats",
-         "geometry", "field", "shape", "path"}
+TYPES = {"f32", "i32", "bool", "vec3", "mat4", "frame", "instances",
+         "splats", "geometry", "field", "shape", "path"}
 ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4"}
 
 
@@ -184,8 +190,9 @@ class Parser:
             tt = self.next()
             if tt.kind != "ident" or tt.text not in TYPES:
                 self.error(
-                    f"expected a type (f32, i32, bool, vec3, mat4, instances, "
-                    "splats, geometry, field, shape, path, or f32[] / i32[] / "
+                    f"expected a type (f32, i32, bool, vec3, mat4, frame, "
+                    "instances, splats, geometry, field, shape, path, "
+                    "or f32[] / i32[] / "
                     "vec3[] / mat4[]), "
                     f"got '{tt.text}'", tt)
             ty = tt.text

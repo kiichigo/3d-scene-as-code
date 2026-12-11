@@ -1,0 +1,4 @@
+// A frame alone is not a part transform (v0.60).
+scene {
+  instance frame_identity();
+}

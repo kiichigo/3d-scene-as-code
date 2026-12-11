@@ -12,7 +12,9 @@
 - **scene** は配線と出力の場：let束縛、`instance` / `splats` /
   `geometry` 文（出力）、`output`（数値出力）、`assert`（検証）、
   `note`（意味的注釈）、`for` ループ。
-- 座標系：Y-up、右手系。単位は任意（実例はメートル想定）。
+- 座標系：Y-up、右手系。長さの単位はメートル、角度はラジアン
+  （慣習として固定。USD/glTF 出口もメートル前提。単位は型では
+  区別しない——寸法の妥当範囲は require で守る）。
   角度はラジアン。部品は「単位箱をトランスフォームでスケールしたもの」
   として扱う（形状名＋mat4）。**単位箱は中心原点で各軸 -0.5〜0.5**。
   つまり `mat4_translation(c) * mat4_scale(vec3(w, h, d))` は
@@ -31,8 +33,9 @@ program    := (import | compound)* scene?
 import     := 'import' STRING ';'        // パスはこのファイル基準の相対パス
 compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
 ports      := IDENT ':' type (',' IDENT ':' type)*
-type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
-              | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
+type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
+              | 'instances' | 'splats' | 'geometry' | 'field'
+              | 'shape' | 'path'
               | ('f32' | 'i32' | 'vec3' | 'mat4') '[]'  // 配列型（v0.27）
 scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
               // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
@@ -169,7 +172,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `i32` | 32ビット符号付き整数（個数・段数・添字。v0.34） |
 | `bool` | `true` / `false` |
 | `vec3` | 3成分ベクトル。成分は `.x` `.y` `.z` |
-| `mat4` | 4x4行列（列優先）。トランスフォーム |
+| `mat4` | 4x4行列（列優先）。一般のトランスフォーム（スケール・シア可） |
+| `frame` | 剛体接続フレーム（v0.60）。原点＋正規直交軸（+Z 正面・+Y 上）。`mat4` とは別型で暗黙には混ざらない |
 | `instances` | 形状名＋mat4 の不変リスト（部品集合） |
 | `splats` | 3Dガウシアン（位置・共分散・不透明度・色）の不変リスト |
 | `geometry` | インデックス付き三角形メッシュの不変値（頂点位置＋面。法線は保持せず導出） |
@@ -192,6 +196,9 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   `/`（f32で割る）、単項 `-`
 - `mat4`: `*`（合成。`A * B` は B を先に適用してから A）、
   `mat4 * vec3`（点として変換）
+- `frame`: `*`（フレーム同士の合成）、`frame * vec3`（点として
+  変換）、`frame * instances` 等（集合の配置）。`frame * mat4` /
+  `mat4 * frame` は型エラー（変換は `frame_of` / `mat4_of` で明示）
 - `instances`: `+`（マージ＝連結）、`mat4 * instances`（全体変換）
 - `splats`: `+`（マージ＝連結）、`mat4 * splats`（全体変換。
   位置は点として、共分散は Σ' = A Σ A^T で正確に変換される）
@@ -1260,6 +1267,36 @@ assert "exit meets upper floor"
 床に階段を接続し、床の高さパラメータ変更に段数と配置が追従
 することを assert で検証）。
 
+**接続フレーム型 `frame`（v0.60）**：接続口を型で守る最小形。
+`frame` は剛体変換（原点＋正規直交軸、+Z 正面・+Y 上、メートル）
+専用の型で、スケール・シアを含みうる一般の `mat4` とは暗黙に
+混ざらない。スケール付き部品変換を接続ポートへ配線したり、
+接続フレームを一般変換のスロットへ入れたりするとコンパイル
+エラーになる（変換方法の案内付き）。
+
+- 構築は `frame_identity()` / `frame_translation(v)` /
+  `frame_rotation_x/y/z(angle)` / `frame_look_at(eye, target, up)` /
+  `frame_facing(dir, up)` のみ。`frame_scale` や軸をそのまま
+  置く `frame_basis` は無い（剛体でない値が作れてしまうため）。
+- 合成は `frame * frame`、配置は `frame * parts`（instances /
+  splats / geometry / field）、点変換は `frame * vec3`。
+  接続は `frame_align(target, local) -> frame`
+  （`M * local == target` となる剛体配置 M）。
+- 読み出しは `frame_origin(f)` / `frame_axis_x/y/z(f)`。
+  `translation_of(f)` / `transform_point(f, v)` /
+  `transform_dir(f, v)` も frame を受ける。
+- 変換は明示のみ：`frame_of(m: mat4) -> frame` は正規直交化する
+  （正面 +Z 軸が勝ち、+Y は再導出。スケール・シアは捨てる。
+  退化軸は look_at と同じ決定的フォールバック）。
+  `mat4_of(f: frame) -> mat4` は行列を取り出す。
+- 既存 lib の接続ポート（階段の `entry_frame` / `exit_frame` 等）
+  は互換のため `mat4` のまま。新規コンパウンドの接続ポートは
+  `frame` で宣言し、既存 lib との境界では `frame_of(...)` で
+  包むのが定型（実例 `examples/frames.scene`）。
+- `frame[]`、fold 状態、キーフレームの frame 版は無い。
+  どの空間（局所／ワールド）に属するかも型には入っていない。
+  長さはメートル・角度はラジアンの慣習で、単位の型付けは無い。
+
 ### 時間（アニメーション）
 
 `scene(t: f32) { ... }` と書くと t が評価時刻（秒想定）。
@@ -1325,6 +1362,21 @@ mat4_facing(dir, up) -> mat4
 mat4_align(target_frame, local_frame) -> mat4
     // M * local_frame == target_frame となる M。局所の接続口を
     // 目標の接続口に一致させる変換
+frame_identity() -> frame
+frame_translation(v: vec3) -> frame
+frame_rotation_x(angle) / frame_rotation_y(angle) / frame_rotation_z(angle) -> frame
+frame_look_at(eye, target, up) -> frame   // mat4_look_at の frame 版
+frame_facing(dir, up) -> frame            // mat4_facing の frame 版
+frame_align(target: frame, local: frame) -> frame
+    // M * local == target となる剛体配置 M（v0.60）
+frame_origin(f: frame) -> vec3
+frame_axis_x(f) / frame_axis_y(f) / frame_axis_z(f) -> vec3
+frame_of(m: mat4) -> frame
+    // 正規直交化して接続フレームとして主張する（+Z が勝ち、
+    // スケール・シアは捨てる）
+mat4_of(f: frame) -> mat4
+    // transform_point / transform_dir / translation_of は
+    // frame も受ける
 mat4_transpose(m) -> mat4      mat4_inverse(m) -> mat4
 transform_point(m, v) -> vec3  // 平行移動あり
 transform_dir(m, v) -> vec3    // 平行移動なし（方向用）
@@ -2111,6 +2163,7 @@ splat <px py pz> <cxx cxy cxz cyy cyz czz> <opacity> <r g b>
 output f32 <v>  /  output i32 <v>  /  output bool <0|1>
 output vec3 <x> <y> <z>
 output mat4 <16 floats>
+output frame <16 floats>            // 接続フレーム（v0.60）
 output shape <name>             // 形状名の値（v0.51）
 output path <path>              // 由来パスの値（v0.52）
 assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺> is false

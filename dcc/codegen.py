@@ -7,6 +7,10 @@ Representation:
   bool -> i1
   vec3 -> <3 x float>
   mat4 -> <16 x float>, column-major (element col*4+row)
+  frame -> same <16 x float> representation (v0.60); rigid by
+               construction (frame_* constructors, frame_of
+               orthonormalizes), distinct from mat4 only in the
+               checker, like shape vs path
   instances -> ptr to an immutable runtime list of (shape name, mat4);
                merge/transform allocate new lists in the arena
                (generation-managed v0.45: fold-step and frame resets)
@@ -57,6 +61,7 @@ IR_TYPE = {
     "bool": "i1",
     "vec3": "<3 x float>",
     "mat4": "<16 x float>",
+    "frame": "<16 x float>",
     "instances": "ptr",
     "splats": "ptr",
     "geometry": "ptr",
@@ -175,6 +180,7 @@ class Codegen:
             "declare void @rt_output_bool(i32)",
             "declare void @rt_output_vec3(float, float, float)",
             "declare void @rt_output_mat4(ptr)",
+            "declare void @rt_output_frame(ptr)",
             "declare void @rt_output_shape(ptr)",
             "declare i32 @rt_shape_equal(ptr, ptr)",
             "declare void @rt_output_path(ptr)",
@@ -438,6 +444,9 @@ class Codegen:
                 elif ty == "mat4":
                     ptr = self.store_mat4(fb, v)
                     fb.emit(f"call void @rt_output_mat4(ptr {ptr})")
+                elif ty == "frame":
+                    ptr = self.store_mat4(fb, v)
+                    fb.emit(f"call void @rt_output_frame(ptr {ptr})")
                 elif ty == "shape":
                     fb.emit(f"call void @rt_output_shape(ptr {v})")
                 elif ty == "path":
@@ -1267,12 +1276,12 @@ class Codegen:
                 return self.binop(fb, "fmul", "<3 x float>", a, self.splat3(fb, b))
             if lt == "f32" and rt == "vec3":
                 return self.binop(fb, "fmul", "<3 x float>", self.splat3(fb, a), b)
-            if lt == "mat4" and rt == "mat4":
+            if lt in ("mat4", "frame") and rt == lt:
                 return self.mat4_mul(fb, a, b)
-            if lt == "mat4" and rt == "vec3":
+            if lt in ("mat4", "frame") and rt == "vec3":
                 return self.transform(fb, a, b, point=True)
-            if lt == "mat4" and rt in ("instances", "splats", "geometry",
-                                       "field"):
+            if lt in ("mat4", "frame") and rt in (
+                    "instances", "splats", "geometry", "field"):
                 ptr = self.store_mat4(fb, a)
                 t = fb.fresh("xformed")
                 fb.emit(f"{t} = call ptr @rt_{rt}_transform(ptr {ptr}, "
@@ -1683,6 +1692,39 @@ class Codegen:
             fb.emit(f"{t} = call float @{name}f(float {args[0]}, "
                     f"float {args[1]})")
             return t
+        if name in ("frame_identity", "frame_translation",
+                    "frame_rotation_x", "frame_rotation_y",
+                    "frame_rotation_z", "frame_look_at",
+                    "frame_facing", "frame_align"):
+            # Same construction as the mat4 mirrors; rigidity is
+            # by construction, the type tag is the checker's.
+            return self.gen_builtin(
+                fb, "mat4_" + name[len("frame_"):], args, expr)
+        if name == "frame_of":
+            # Orthonormalize a general transform into a frame:
+            # the front (+Z) column wins, +Y is re-derived, scale
+            # and shear are discarded. _facing's fallbacks keep
+            # degenerate axes (zero front, up parallel to front)
+            # deterministic and NaN-free.
+            z = self.build_vec3(
+                fb, [self.extract_n(fb, args[0], 8 + i, 16)
+                     for i in range(3)])
+            y = self.build_vec3(
+                fb, [self.extract_n(fb, args[0], 4 + i, 16)
+                     for i in range(3)])
+            origin = self.build_vec3(
+                fb, [self.extract_n(fb, args[0], 12 + i, 16)
+                     for i in range(3)])
+            return self._facing(fb, z, y, origin, expr)
+        if name == "mat4_of":
+            return args[0]
+        if name in ("frame_origin", "frame_axis_x",
+                    "frame_axis_y", "frame_axis_z"):
+            col = {"frame_axis_x": 0, "frame_axis_y": 4,
+                   "frame_axis_z": 8, "frame_origin": 12}[name]
+            comps = [self.extract_n(fb, args[0], col + i, 16)
+                     for i in range(3)]
+            return self.build_vec3(fb, comps)
         if name == "mat4_transpose":
             elems = [self.extract_n(fb, args[0], (i % 4) * 4 + i // 4, 16)
                      for i in range(16)]

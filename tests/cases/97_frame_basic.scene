@@ -1,0 +1,44 @@
+// Connection frame type (v0.60): rigid frames as a type distinct
+// from mat4. Constructors, composition, placement, align, axes,
+// explicit conversions, frame_of orthonormalization.
+compound dock(at: frame) -> (parts: instances, front: vec3) {
+  let box = instances_one("crate",
+    mat4_translation(vec3(0.0, 0.25, 0.0))
+      * mat4_scale(vec3(0.5, 0.5, 0.5)));
+  return (parts: at * box, front: frame_axis_z(at));
+}
+
+scene {
+  let upper = frame_translation(vec3(0.0, 2.0, 4.0))
+              * frame_rotation_y(0.0);
+  let d = dock(upper);
+  instance d.parts;
+  output frame_origin(upper);
+  output d.front;
+  output upper;
+  // frame_of discards scale/shear, keeps origin and front axis
+  let scaled = mat4_translation(vec3(1.0, 2.0, 3.0))
+               * mat4_scale(vec3(2.0, 3.0, 4.0));
+  let f = frame_of(scaled);
+  output frame_axis_x(f);
+  output frame_axis_y(f);
+  output frame_axis_z(f);
+  output frame_origin(f);
+  // align mates a local frame onto a target frame
+  let local = frame_translation(vec3(0.0, 0.0, 1.0));
+  let place = frame_align(upper, local);
+  assert "align mates origin"
+    length(frame_origin(place * local) - frame_origin(upper)) < 0.0001;
+  assert "align mates front"
+    length(frame_axis_z(place * local) - frame_axis_z(upper)) < 0.0001;
+  output frame_origin(place);
+  // look_at / facing agree with the mat4 mirrors
+  let look = frame_look_at(vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 5.0),
+                           vec3(0.0, 1.0, 0.0));
+  output frame_axis_z(look);
+  output mat4_of(frame_identity());
+  // point transform through a frame
+  output upper * vec3(0.0, 0.0, 1.0);
+  output transform_dir(upper, vec3(0.0, 0.0, 1.0));
+  output translation_of(upper);
+}

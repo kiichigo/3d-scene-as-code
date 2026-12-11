@@ -1,0 +1,6 @@
+// frame and mat4 do not compose implicitly (v0.60).
+scene {
+  let f = frame_translation(vec3(0.0, 1.0, 0.0));
+  let m = mat4_scale(vec3(2.0, 2.0, 2.0));
+  output f * m;
+}

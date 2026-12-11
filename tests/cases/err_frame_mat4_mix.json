@@ -1,0 +1,1 @@
+{"error_contains": "operator '*' does not apply to frame and mat4; a frame is a rigid connection frame"}

@@ -441,6 +441,15 @@ void rt_output_mat4(const float *m) {
     printf("\n");
 }
 
+/* Connection frame (v0.60): rigid transform, same 16-float
+ * column-major layout as mat4; the distinct output kind keeps
+ * the type visible in the numeric output. */
+void rt_output_frame(const float *m) {
+    printf("output frame ");
+    print_mat(m);
+    printf("\n");
+}
+
 /* Shape values (v0.51) and path values (v0.52): a shape name /
  * provenance path passed as a value. The pointer is an interned
  * name string (a string global), so it outlives arena

@@ -1,0 +1,60 @@
+import "../lib/stairs.scene";
+import "../lib/chair.scene";
+
+// Connection frames as a type (v0.60). The stairs lib still
+// declares entry_frame / exit_frame as mat4 (existing code is
+// unchanged); this example wraps it at the boundary with
+// frame_of(...) and does all mating in frame-typed code, so a
+// scaled part transform wired into a connection port would be
+// a compile error instead of a silent wrong placement.
+//
+// Lengths are metres and angles radians throughout (the unit
+// convention; see SPEC). Frames are rigid by construction:
+// there is no frame_scale, and frame_of orthonormalizes.
+
+compound connected_stairs_f(upper: frame, height_diff: f32,
+                            width: f32)
+    -> (parts: instances, entry_world: frame, steps: f32) {
+  require "height_diff > 0" height_diff > 0.0;
+  let s = stairs_by_height(height_diff, 0.18, width, 0.26);
+  let exit_local = frame_of(s.exit_frame);
+  let entry_local = frame_of(s.entry_frame);
+  let place = frame_align(upper, exit_local);
+  // upper floor slab: extends +Z from its frame, top at frame level
+  let upper_floor = instances_one("floor",
+    mat4_of(upper) * mat4_translation(vec3(0.0, -0.1, 1.5))
+      * mat4_scale(vec3(4.0, 0.2, 3.0)));
+  let entry_world = place * entry_local;
+  let lower_floor = instances_one("floor",
+    mat4_of(entry_world) * mat4_translation(vec3(0.0, -0.1, -1.5))
+      * mat4_scale(vec3(4.0, 0.2, 3.0)));
+  // mating verified from the frames themselves
+  require "exit meets upper"
+    length(frame_origin(place * exit_local)
+           - frame_origin(upper)) < 0.0001;
+  return (parts: place * s.parts + upper_floor + lower_floor,
+          entry_world: entry_world, steps: s.steps);
+}
+
+scene {
+  let upper = frame_translation(vec3(0.0, 2.16, 4.0))
+              * frame_rotation_y(0.6);
+  let a = connected_stairs_f(upper, 2.16, 1.0);
+  instance a.parts;
+
+  // a chair placed by a look_at frame, facing the stairs entry
+  let seat = frame_look_at(vec3(2.5, 0.0, -1.0),
+                           frame_origin(a.entry_world),
+                           vec3(0.0, 1.0, 0.0));
+  let c = chair(0.45, 0.45, 0.45, 0.45);
+  instance seat * c.parts;
+
+  assert "entry at ground level"
+    abs(frame_origin(a.entry_world).y) < 0.0001;
+  assert "chair faces entry"
+    dot(frame_axis_z(seat),
+        normalize(frame_origin(a.entry_world)
+                  - frame_origin(seat))) > 0.99;
+  output a.steps;
+  output upper;
+}

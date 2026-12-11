@@ -1,7 +1,7 @@
 """Type checker. Annotates every expression node with .ty.
 
-Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'instances'
-| 'splats' | 'geometry' | 'field' | 'shape' | 'path'
+Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
+| 'instances' | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
 | ('struct', compound_name) | ('array', elem) with elem in
 'f32' | 'i32' | 'vec3' | 'mat4'.
 'shape' (v0.51) is a shape name as a value and 'path' (v0.52) a
@@ -25,6 +25,23 @@ helpers can take the name as a parameter instead of the
 without+filter idiom being rewritten per shape or per path
 (experiment 5: ~185 lines for six compounds, and the shelf-row
 painting that stayed hand-written).
+'frame' (v0.60) is a rigid connection frame -- an origin plus
+orthonormal axes in the part convention (+Z front, +Y up, metres)
+-- as a type distinct from the general 'mat4' transform, which
+may carry scale and shear. The distinction is the minimal form
+of coordinate-space typing: a scaled part transform wired into
+a connection port (or a connection frame fed to a general
+transform slot) is a compile error instead of a silent wrong
+placement. Frames are built only by the frame_* constructors
+(identity / translation / rotation / look_at / facing / align),
+composed with frame * frame, applied with frame * parts (and
+frame * vec3 for a point), and converted explicitly:
+frame_of(mat4) orthonormalizes (front axis wins, scale/shear
+discarded -- the one auditable place a general transform is
+claimed to be a frame) and mat4_of(frame) extracts the matrix.
+Which space a frame lives in (local vs world) is still not in
+the type; see DESIGN.md for why nominal spaces and unit types
+were not adopted and what would change that.
 'i32' (v0.34) is the integer type for counts, step numbers and
 indices -- the values that used to be f32 with round() bridging.
 Integer-form literals (`4`) are contextually typed: i32 where an
@@ -95,9 +112,33 @@ BUILTINS = {
     "mat4_look_at": [(["vec3", "vec3", "vec3"], "mat4")],
     "mat4_facing": [(["vec3", "vec3"], "mat4")],
     "mat4_align": [(["mat4", "mat4"], "mat4")],
-    "transform_point": [(["mat4", "vec3"], "vec3")],
-    "transform_dir": [(["mat4", "vec3"], "vec3")],
-    "translation_of": [(["mat4"], "vec3")],
+    "transform_point": [(["mat4", "vec3"], "vec3"),
+                        (["frame", "vec3"], "vec3")],
+    "transform_dir": [(["mat4", "vec3"], "vec3"),
+                      (["frame", "vec3"], "vec3")],
+    "translation_of": [(["mat4"], "vec3"), (["frame"], "vec3")],
+    # Connection frames (v0.60): rigid transforms as their own
+    # type. The constructors mirror the mat4 ones that produce
+    # rigid results; there is deliberately no frame_scale or
+    # frame_basis (axes verbatim could be non-orthonormal -- go
+    # through frame_of, which orthonormalizes, instead).
+    "frame_identity": [([], "frame")],
+    "frame_translation": [(["vec3"], "frame")],
+    "frame_rotation_x": [(["f32"], "frame")],
+    "frame_rotation_y": [(["f32"], "frame")],
+    "frame_rotation_z": [(["f32"], "frame")],
+    "frame_look_at": [(["vec3", "vec3", "vec3"], "frame")],
+    "frame_facing": [(["vec3", "vec3"], "frame")],
+    # frame_align(target, local): the rigid placement M with
+    # M * local == target (mat4_align for frames).
+    "frame_align": [(["frame", "frame"], "frame")],
+    "frame_origin": [(["frame"], "vec3")],
+    "frame_axis_x": [(["frame"], "vec3")],
+    "frame_axis_y": [(["frame"], "vec3")],
+    "frame_axis_z": [(["frame"], "vec3")],
+    # Explicit conversions; no implicit frame <-> mat4 mixing.
+    "frame_of": [(["mat4"], "frame")],
+    "mat4_of": [(["frame"], "mat4")],
     "sin": [(["f32"], "f32")],
     "cos": [(["f32"], "f32")],
     "tan": [(["f32"], "f32")],
@@ -447,6 +488,22 @@ def type_name(ty):
     return ty
 
 
+def _mix_hint(ty, expected):
+    """Hint for the classic miswirings between look-alike types."""
+    if {ty, expected} == {"shape", "path"}:
+        return ("; a shape name and a provenance path are "
+                "different types and do not mix (a one-segment "
+                "literal is a shape unless the context expects "
+                "a path)")
+    if {ty, expected} == {"frame", "mat4"}:
+        return ("; a frame is a rigid connection frame and a "
+                "mat4 is a general transform (scale/shear "
+                "allowed) -- they do not mix implicitly; convert "
+                "explicitly with frame_of(...) / mat4_of(...), "
+                "or build the frame with a frame_* constructor")
+    return ""
+
+
 def _suggest(name, candidates):
     m = difflib.get_close_matches(name, list(candidates), n=1, cutoff=0.6)
     return f" (did you mean '{m[0]}'?)" if m else ""
@@ -590,13 +647,7 @@ class Checker:
                 for expr, port in zip(stmt.exprs, c.outputs):
                     ty = self._check_expr(expr, env, expected=port.ty)
                     if ty != port.ty:
-                        hint = ("; a shape name and a provenance "
-                                "path are different types and do "
-                                "not mix (a one-segment literal "
-                                "is a shape unless the context "
-                                "expects a path)"
-                                if {ty, port.ty} == {"shape", "path"}
-                                else "")
+                        hint = _mix_hint(ty, port.ty)
                         raise CompileError(
                             f"return value for output port '{port.name}' of "
                             f"compound '{c.name}': expected {type_name(port.ty)}, "
@@ -805,6 +856,11 @@ class Checker:
                             stmt.line, stmt.col)
                 elif ty != "mat4":
                     hint = ""
+                    if ty == "frame":
+                        hint = ("; a frame is not a part transform "
+                                "-- emit frame * parts, or convert "
+                                "with mat4_of(...) if a single "
+                                "scaled part is really meant")
                     if is_array(ty):
                         hint = ("; index it (<expr>[i]) or collect "
                                 "over its elements first")
@@ -1540,12 +1596,8 @@ class Checker:
                         hint = ("; convert explicitly with "
                                 + ("f32(...)" if port.ty == "f32"
                                    else "i32(...)"))
-                    elif {ty, port.ty} == {"shape", "path"}:
-                        hint = ("; a shape name and a provenance "
-                                "path are different types and do "
-                                "not mix (a one-segment literal "
-                                "is a shape unless the context "
-                                "expects a path)")
+                    else:
+                        hint = _mix_hint(ty, port.ty)
                     raise CompileError(
                         f"argument for input port '{port.name}' of compound "
                         f"'{expr.name}': expected {type_name(port.ty)}, "
@@ -1641,6 +1693,13 @@ class Checker:
                 result = "geometry"  # transform whole mesh
             elif lt == "mat4" and rt == "field":
                 result = "field"  # transform the domain
+            elif lt == rt == "frame":
+                result = "frame"  # compose connection frames
+            elif lt == "frame" and rt == "vec3":
+                result = "vec3"  # transform a point
+            elif lt == "frame" and rt in ("instances", "splats",
+                                          "geometry", "field"):
+                result = rt  # place a set by a connection frame
         elif op in ("/", "%"):
             if lt == rt and lt in ("f32", "i32") and \
                     not (op == "%" and lt == "f32"):
@@ -1654,9 +1713,8 @@ class Checker:
                         "convert explicitly with f32(...) or i32(...) "
                         "(an integer literal is i32 next to an i32 "
                         "operand and f32 otherwise; write 4.0 for f32)")
-            elif {lt, rt} == {"shape", "path"}:
-                hint = ("; a shape name and a provenance path "
-                        "are different types and do not mix")
+            elif {lt, rt} in ({"shape", "path"}, {"frame", "mat4"}):
+                hint = _mix_hint(lt, rt)
             elif op == "%" and lt == rt == "f32":
                 hint = "; for float remainder use mod(a, b)"
             elif "i32" in (lt, rt):

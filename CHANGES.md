@@ -1635,9 +1635,37 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
 - テスト2ケース追加（96_instances_to_geometry、
   err_instances_to_geometry_type）、計239ケース。
 
+## 2026-12-11 v0.60 座標空間／単位の型付け（最小形）
+
+- 残候補6への手当て。全面導入（空間タグ・単位型）は見送り、
+  剛体接続フレーム専用の `frame` 型を追加（組み込み151本）。
+  表現は mat4 と同じ 16 float で、区別はチェッカのみ
+  （shape/path と同じ流儀）。スケール付き部品変換の接続
+  ポートへの誤配線、`frame * mat4` の混在等が、変換方法の
+  案内付きコンパイルエラーになる。
+- 構築は frame_identity / translation / rotation_x/y/z /
+  look_at / facing / align のみ（frame_scale / frame_basis は
+  作らない）。変換は明示のみで、`frame_of(mat4)` は
+  正規直交化（+Z が勝ち、スケール・シア破棄）、
+  `mat4_of(frame)` は行列抽出。合成・配置・点変換は `*`、
+  読み出しは frame_origin / frame_axis_x/y/z、
+  translation_of / transform_point / transform_dir も
+  frame を受ける。数値出力は `output frame <16 floats>`。
+- 既存 lib の接続ポートは互換のため mat4 のまま。新規
+  コンパウンドは frame で宣言し境界で frame_of で包む定型を
+  SPEC に明記。単位は「長さメートル・角度ラジアン」を慣習
+  として SPEC に固定（従来の「単位は任意」を改めた）。
+  名前付き座標空間・単位型・点／方向区別を見送った理由と
+  導入条件は DESIGN v0.60 節に記録。
+- 実例 `examples/frames.scene`（階段接続を frame 型で包み
+  直し＋look_at フレームで椅子配置、assert 全合格）。
+  レンダ／等角投影プレビュー目視確認済み。
+- テスト4ケース追加（97_frame_basic、err_frame_mat4_port、
+  err_frame_mat4_mix、err_frame_instance）、計243ケース。
+
 ## 現在の状態
 
-- テスト239ケース全合格＋プレビューZバッファの単体確認
+- テスト243ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証12件＋実USD（pxr）検証9件＋PLYエクスポート検証6件
   ＋glTFエクスポート検証7件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証

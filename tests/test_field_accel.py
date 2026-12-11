@@ -109,6 +109,12 @@ scene {
   geometry "complex_adaptive" amesh;
   output geometry_face_count(amesh);
   output geometry_volume(amesh);
+  // Face estimation (v1.10) probes through the same evaluation,
+  // so estimates must agree accelerated or not too.
+  output field_to_geometry_face_estimate(shape,
+    vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 96.0);
+  output field_to_geometry_adaptive_face_estimate(shape,
+    vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 96.0, 0.005);
   for i in range(500) {
     let x = -1.2 + 2.4 * mod(f32(i), 10.0) / 9.0;
     let y = -1.2 + 2.4 * mod(f32(i / 10), 10.0) / 9.0;

@@ -3067,9 +3067,54 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   全合格＋ツール検証群18本全合格（実USD pxr は検証venv）。
   詳細は EXPERIMENTS.md 実験11と DESIGN v1.09節。
 
+## 2026-12-12 v1.10 field制作の診断
+
+- 実験11の摩擦2件（DESIGN残候補11）への手当て。組み込み
+  205→214本。
+- 開いたメッシュの局所化クエリ7本：
+  `geometry_component_count` /
+  `geometry_open_component_count` /
+  `geometry_open_edge_count` /
+  `geometry_nonmanifold_edge_count` /
+  `geometry_open_bounds_min/max` /
+  `geometry_open_axis_mask`。判定は `geometry_closed` と
+  同じインデックス辺の条件で、成分は辺共有の連結成分、
+  軸マスクは開いた辺が触れる箱の面（1=min.x、2=max.x、
+  4=min.y、8=max.y、16=min.z、32=max.z）を名指しする。
+  部品名は `geometry_filter_path` との合成で読む。
+- 抽出面数の事前見積もりクエリ2本：
+  `field_to_geometry_face_estimate` /
+  `field_to_geometry_adaptive_face_estimate`。抽出器に
+  count-only モード（頂点を作らず面数だけ数える）を足し、
+  cells 32以下の probe 抽出を面積則でスケールする。
+  適応版は tolerance も解像度比の2乗でスケールして
+  細分化の止まり方を揃える。cells 32以下では正確。
+- 実測（見積もり/実際）：球一様 cells 128 で
+  274,560/273,336、球適応 tol 0.005 で17,280/17,160、
+  ブロブ適応 tol 0.005 で36,832/33,876、実験11の崖
+  cells 72 / tol 0.08 で78,945/84,950（-7%）、同
+  cells 160 / tol 0.006 で531,000/約296,000（1.8倍過大）、
+  実例の岩 cells 96 で tol 0.01〜0.09 の範囲で
+  0.51〜1.7倍。マンデルバルブ cells 128 / tol 0.02 は
+  61,408/481,256 と数倍過小（自己相似表面では
+  tolerance をスケールした probe が平坦に見える限界として
+  SPEC/DESIGNに明記）。崖の見積もり2件は0.031秒。
+- 実例 `examples/field_diagnostics.scene`（トンネル付き
+  岩塊の予算反復＝tol 0.03 で実際27,486面・予算30,000
+  以下、抽出箱 max.x クリップの再現を由来パス付き
+  マージ済みワールドに対して部品・軸・開口位置まで
+  名指し assert、レンダ目視確認済み
+  build/field_diagnostics_render.png）。
+- 検証：言語テスト305ケース全合格（新規125
+  field_diagnostics・err_field_diagnostics_type。境界消去
+  維持）＋ツール検証群18本全合格（field加速検証に
+  見積もり2件を追加し加速／非加速バイト一致、Wasm
+  バイト一致対象に実例を追加、実USD pxr は検証venv）。
+  詳細は DESIGN v1.10節。
+
 ## 現在の状態
 
-- テスト303ケース全合格＋プレビューZバッファの単体確認
+- テスト305ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証15件＋実USD（pxr）検証14件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証134件（v0.72/v0.86/v0.87/v0.89/v0.91）
   ＋glTFエクスポート検証11件（v1.02で部分塗り1件追加）

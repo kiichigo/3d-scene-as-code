@@ -1,0 +1,4 @@
+scene {
+  let g = geometry_box(vec3(1.0));
+  output geometry_open_axis_mask(g, vec3(-1.0), 1.0);
+}

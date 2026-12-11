@@ -436,6 +436,26 @@ BUILTINS = {
     #   faces. Collect-built lathes need this before geometry_closed:
     #   merge concatenates, it does not weld seams.
     "geometry_closed": [(["geometry"], "bool")],
+    # Open-mesh diagnostics (v1.10): localize where a mesh is
+    # open instead of geometry_closed's bare boolean (experiment
+    # 11: an extraction box clipped a protruding part and the
+    # boolean did not name the part or the axis). Same index-
+    # edge terms as geometry_closed. Components are face-
+    # connected through shared edges; open bounds are the AABB
+    # of endpoints of edges shared by != 2 faces (empty =
+    # +inf/-inf); the axis mask reports which faces of a given
+    # box the open edges touch (1=min.x 2=max.x 4=min.y
+    # 8=max.y 16=min.z 32=max.z, within 0.1% of the axis
+    # extent). Which named part is open is composition with
+    # geometry_filter_path, as with the other queries.
+    "geometry_component_count": [(["geometry"], "f32")],
+    "geometry_open_component_count": [(["geometry"], "f32")],
+    "geometry_open_edge_count": [(["geometry"], "f32")],
+    "geometry_nonmanifold_edge_count": [(["geometry"], "f32")],
+    "geometry_open_bounds_min": [(["geometry"], "vec3")],
+    "geometry_open_bounds_max": [(["geometry"], "vec3")],
+    "geometry_open_axis_mask": [(["geometry", "vec3", "vec3"],
+                                 "f32")],
     "geometry_box": [(["vec3"], "geometry")],          # size
     "geometry_rounded_box": [(["vec3", "f32", "f32"], "geometry")],
     #   size, corner radius (clamped to [0, min(size)/2]),
@@ -644,6 +664,20 @@ BUILTINS = {
     #   flat regions stop coarser (tangent-plane prediction of the
     #   corner values within tolerance), tolerance <= 0 refines
     #   the whole surface band to the finest level
+    # Extraction face-count estimation (v1.10): predict the
+    # face count of the matching extraction from a coarse
+    # count-only probe (cells capped at 32 along the longest
+    # axis, adaptive tolerance scaled by the squared resolution
+    # ratio so the probe stops refining in the same places),
+    # scaled by the surface-area law. Exact at cells <= 32.
+    # An estimate, not a bound: sub-probe-cell features can be
+    # missed and fractal surfaces outgrow the area law. Iterate
+    # cells/tolerance against the estimate, extract once, keep
+    # the exact geometry_face_count assert as the budget check.
+    "field_to_geometry_face_estimate":
+        [(["field", "vec3", "vec3", "f32"], "f32")],
+    "field_to_geometry_adaptive_face_estimate":
+        [(["field", "vec3", "vec3", "f32", "f32"], "f32")],
     "field_to_splats": [(["field", "vec3", "vec3", "f32", "f32",
                           "f32", "vec3"], "splats")],
     #   field, min, max, cells (as field_to_geometry), size (tangent

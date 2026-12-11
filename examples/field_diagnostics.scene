@@ -1,0 +1,126 @@
+// Field authoring diagnostics (v1.10): predict an extraction's
+// face count before extracting, and localize where a mesh is
+// open when it is.
+//
+// Experiment 11 (cave shrine) hit both walls: the first adaptive
+// extraction came out at 3.3x the face budget because tolerance
+// vs face count was not readable in advance, and when the
+// extraction box clipped a protruding boulder, geometry_closed
+// said only "false" -- not which part, not which axis.
+//
+// Face estimation: field_to_geometry_adaptive_face_estimate
+// runs a count-only probe extraction at cells capped to 32
+// (tolerance scaled by the squared resolution ratio, so the
+// probe stops refining in the same places) and scales by the
+// surface-area law. Exact at cells <= 32. Measured on this
+// rock at cells 96 (estimate / actual):
+//   tolerance 0.01:  77,994 / 44,878   (1.7x over)
+//   tolerance 0.03:  41,688 / 27,486   (1.5x over)
+//   tolerance 0.09:   6,444 / 12,634   (0.51x under)
+// Smooth CSG like the experiment-11 cliff lands within ~10%
+// (78,945 estimated vs 84,950 actual at cells 72 / tol 0.08);
+// fractal surfaces break the area law and can read several
+// times low (mandelbulb cells 128 / tol 0.02: 61k estimated
+// vs 481k actual). It is a budget-iteration guide, not a
+// bound: iterate tolerance against the estimate, extract
+// once, keep the exact face-count assert as the budget check.
+//
+// Open diagnostics: component / open-component / open-edge /
+// nonmanifold-edge counts, the AABB of the open edges, and an
+// axis mask naming which faces of a box the opening touches
+// (1 = min.x, 2 = max.x, 4 = min.y, 8 = max.y, 16 = min.z,
+// 32 = max.z). Which named part is open is composition with
+// geometry_filter_path.
+
+compound ellipsoid(c: vec3, s: vec3) -> (shape: field) {
+  return mat4_translation(c) * mat4_scale(s) * field_sphere(1.0);
+}
+
+scene {
+  note "field_diagnostics"
+    "face-count estimation before extraction; open-mesh localization";
+
+  // A rock mass with a tunnel through it.
+  let mass = field_smooth_union(
+    field_smooth_union(
+      ellipsoid(vec3(0.0, 1.1, 0.0), vec3(2.2, 1.5, 1.3)).shape,
+      ellipsoid(vec3(-1.7, 0.55, 0.35),
+                vec3(1.0, 0.75, 0.9)).shape, 0.45),
+    ellipsoid(vec3(1.75, 0.7, -0.2),
+              vec3(1.05, 0.95, 1.0)).shape, 0.45);
+  let tunnel = mat4_translation(vec3(0.15, 0.75, 0.0))
+    * field_capsule(vec3(0.0, 0.0, -1.8),
+                    vec3(0.0, 0.0, 1.8), 0.52);
+  let rock = field_smooth_subtract(mass, tunnel, 0.22);
+  let mn = vec3(-3.1, -0.75, -1.85);
+  let mx = vec3(3.1, 2.95, 1.85);
+
+  // Budget iteration against the estimate: tolerance 0.03 is
+  // the first setting whose estimate is in the neighbourhood
+  // of a 30k budget (the estimate reads ~1.5x high here, so
+  // the extraction itself lands under).
+  let est_tight = field_to_geometry_adaptive_face_estimate(
+    rock, mn, mx, 96.0, 0.01);
+  let est_mid = field_to_geometry_adaptive_face_estimate(
+    rock, mn, mx, 96.0, 0.03);
+  let est_loose = field_to_geometry_adaptive_face_estimate(
+    rock, mn, mx, 96.0, 0.09);
+  assert "estimate falls as tolerance rises"
+    est_loose < est_mid && est_mid < est_tight;
+  let rock_geo = field_to_geometry_adaptive(rock, mn, mx,
+                                            96.0, 0.03);
+  assert "rock is closed" geometry_closed(rock_geo);
+  assert "rock face budget" geometry_face_count(rock_geo) <= 30000.0;
+  assert "estimate within 2x of actual"
+    est_mid < 2.0 * geometry_face_count(rock_geo)
+      && geometry_face_count(rock_geo) < 2.0 * est_mid;
+
+  // The experiment-11 failure, reproduced: a box whose max.x
+  // cuts the right lump. Merged with a closed prop under
+  // provenance paths, the diagnostics name the part and the
+  // axis instead of leaving a bare boolean.
+  let clip_mx = vec3(2.45, 2.95, 1.85);
+  let clipped = field_to_geometry_adaptive(rock, mn, clip_mx,
+                                           96.0, 0.03);
+  let prop = geometry_sphere(0.32, 20.0, 14.0);
+  let world = geometry_prefix(clipped, "rock")
+    + geometry_prefix(
+        mat4_translation(vec3(-2.35, 0.32, 1.15)) * prop, "prop");
+  assert "world is open" !geometry_closed(world);
+  assert "two components" geometry_component_count(world) == 2.0;
+  assert "one open component"
+    geometry_open_component_count(world) == 1.0;
+  assert "the rock is the open part"
+    geometry_open_component_count(
+      geometry_filter_path(world, "rock")) == 1.0;
+  assert "the prop is closed"
+    geometry_open_component_count(
+      geometry_filter_path(world, "prop")) == 0.0;
+  assert "cut at max.x only"
+    geometry_open_axis_mask(clipped, mn, clip_mx) == 2.0;
+  assert "opening sits on the clip plane"
+    abs(geometry_open_bounds_min(clipped).x - 2.45) < 0.01
+      && abs(geometry_open_bounds_max(clipped).x - 2.45) < 0.01;
+  assert "no nonmanifold edges"
+    geometry_nonmanifold_edge_count(world) == 0.0;
+
+  // Widening the box past the lump closes the mesh again --
+  // the mask reading is what tells the author which way to
+  // widen.
+  assert "widened box has no opening at its faces"
+    geometry_open_axis_mask(rock_geo, mn, mx) == 0.0
+      && geometry_open_edge_count(rock_geo) == 0.0;
+
+  geometry "rock"
+    geometry_material(geometry_prefix(rock_geo, "rock"),
+                      vec3(0.30, 0.26, 0.22), 1.0, 0.95);
+  geometry "prop"
+    geometry_material(
+      geometry_prefix(
+        mat4_translation(vec3(-2.35, 0.32, 1.15)) * prop, "prop"),
+      vec3(0.55, 0.30, 0.10), 1.0, 0.4, vec3(0.8, 0.35, 0.05));
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.46, 0.0))
+      * mat4_scale(vec3(7.6, 0.12, 4.6)),
+    vec3(0.32, 0.30, 0.28), 1.0, 0.9);
+}

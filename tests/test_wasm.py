@@ -89,7 +89,11 @@ def main():
                 ("examples/mandelbulb.scene", []),
                 # adaptive extraction (v1.08): octree refinement
                 # order and hash/bitset decisions must agree
-                ("examples/field_adaptive.scene", [])]:
+                ("examples/field_adaptive.scene", []),
+                # field diagnostics (v1.10): probe estimation and
+                # open-mesh queries are integer/sort work plus
+                # the same field evaluation
+                ("examples/field_diagnostics.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

@@ -1,0 +1,127 @@
+// Field authoring diagnostics (v1.10): open-mesh localization
+// queries and extraction face-count estimation.
+//
+// Diagnostics share geometry_closed's index-edge terms: an edge
+// shared by 1 face is a boundary (open) edge, by > 2 faces is
+// nonmanifold, and components are faces joined through shared
+// edges. The axis mask names which faces of a given box the
+// open edges touch (1 = min.x, 2 = max.x, 4 = min.y, 8 = max.y,
+// 16 = min.z, 32 = max.z) -- the extraction-box clip case from
+// experiment 11. Which named part is open is composition with
+// geometry_filter_path.
+//
+// Estimation probes extraction count-only at cells capped to
+// 32 (adaptive tolerance scaled by the squared resolution
+// ratio) and scales by the surface-area law; exact at
+// cells <= 32, an estimate (not a bound) above that.
+
+scene {
+  // Closed box: one component, nothing open.
+  let box = geometry_box(vec3(1.0, 2.0, 3.0));
+  output geometry_component_count(box);
+  output geometry_open_component_count(box);
+  output geometry_open_edge_count(box);
+  output geometry_nonmanifold_edge_count(box);
+  output geometry_open_axis_mask(box, vec3(-1.0), vec3(1.0));
+  assert "closed box has empty open bounds"
+    geometry_open_bounds_min(box).x > 1e30
+      && geometry_open_bounds_max(box).x < -1e30;
+
+  // Open disc: boundary is the rim, one open component.
+  let disc = geometry_disc(1.0, 24.0);
+  output geometry_component_count(disc);
+  output geometry_open_component_count(disc);
+  output geometry_open_edge_count(disc);
+  output geometry_open_bounds_min(disc);
+  output geometry_open_bounds_max(disc);
+
+  // Merged closed + open under provenance paths: the filter
+  // composition names the open part.
+  let world = geometry_prefix(box, "crate")
+    + geometry_prefix(
+        mat4_translation(vec3(3.0, 0.0, 0.0)) * disc, "lid");
+  output geometry_component_count(world);
+  output geometry_open_component_count(world);
+  output geometry_open_component_count(
+    geometry_filter_path(world, "crate"));
+  output geometry_open_component_count(
+    geometry_filter_path(world, "lid"));
+
+  // Duplicated box, welded so indices are shared: every edge
+  // is then shared by 4 faces (nonmanifold, one component).
+  // Unwelded, the copies share no indices and stay two closed
+  // components -- diagnostics follow index edges, as
+  // geometry_closed does.
+  assert "unwelded copies stay separate and closed"
+    geometry_component_count(box + box) == 2.0
+      && geometry_open_component_count(box + box) == 0.0;
+  let dup = geometry_weld(box + box, 0.0001);
+  output geometry_component_count(dup);
+  output geometry_open_component_count(dup);
+  output geometry_open_edge_count(dup);
+  output geometry_nonmanifold_edge_count(dup);
+
+  // Empty geometry: no components, nothing open (but not
+  // closed, as before).
+  output geometry_component_count(geometry_empty());
+  output geometry_open_component_count(geometry_empty());
+  assert "empty is not closed" !geometry_closed(geometry_empty());
+
+  // Extraction box clipping a sphere at max.x: mask names the
+  // axis, open bounds sit on the clip plane.
+  let s = field_sphere(1.0);
+  let clipped = field_to_geometry(s, vec3(-1.3),
+                                  vec3(0.5, 1.3, 1.3), 48.0);
+  assert "clipped sphere is open" !geometry_closed(clipped);
+  output geometry_open_component_count(clipped);
+  output geometry_open_axis_mask(clipped, vec3(-1.3),
+                                 vec3(0.5, 1.3, 1.3));
+  assert "opening on clip plane"
+    abs(geometry_open_bounds_min(clipped).x - 0.5) < 0.001
+      && abs(geometry_open_bounds_max(clipped).x - 0.5) < 0.001;
+  // The same sphere extracted whole: no opening anywhere.
+  let whole = field_to_geometry(s, vec3(-1.3), vec3(1.3), 48.0);
+  assert "whole sphere closed" geometry_closed(whole);
+  output geometry_open_axis_mask(whole, vec3(-1.3), vec3(1.3));
+
+  // Estimation is exact at probe resolution.
+  let blob = field_smooth_union(
+    field_sphere(0.85),
+    mat4_translation(vec3(1.1, 0.25, 0.0)) * field_sphere(0.7),
+    0.35);
+  let est_exact = field_to_geometry_adaptive_face_estimate(
+    blob, vec3(-1.8, -1.2, -1.2), vec3(1.8, 1.2, 1.2),
+    24.0, 0.005);
+  let act_exact = geometry_face_count(
+    field_to_geometry_adaptive(blob, vec3(-1.8, -1.2, -1.2),
+                               vec3(1.8, 1.2, 1.2), 24.0, 0.005));
+  assert "estimate exact at cells <= 32" est_exact == act_exact;
+  output est_exact;
+
+  // Above probe resolution it is an area-law estimate: smooth
+  // shapes land close (sphere uniform cells 128 within 1%),
+  // and it falls as tolerance rises.
+  let est_uni = field_to_geometry_face_estimate(
+    s, vec3(-1.3), vec3(1.3), 128.0);
+  output est_uni;
+  assert "uniform sphere estimate near actual"
+    abs(est_uni - 273336.0) < 0.05 * 273336.0;
+  let est_tol = field_to_geometry_adaptive_face_estimate(
+    s, vec3(-1.3), vec3(1.3), 128.0, 0.005);
+  output est_tol;
+  assert "adaptive sphere estimate near actual"
+    abs(est_tol - 17160.0) < 0.05 * 17160.0;
+  assert "estimate falls as tolerance rises"
+    field_to_geometry_adaptive_face_estimate(
+      blob, vec3(-1.8, -1.2, -1.2), vec3(1.8, 1.2, 1.2),
+      128.0, 0.05)
+    < field_to_geometry_adaptive_face_estimate(
+      blob, vec3(-1.8, -1.2, -1.2), vec3(1.8, 1.2, 1.2),
+      128.0, 0.005);
+
+  // Degenerate box and empty field estimate to zero.
+  output field_to_geometry_face_estimate(
+    s, vec3(0.0), vec3(0.0), 128.0);
+  output field_to_geometry_adaptive_face_estimate(
+    field_empty(), vec3(-1.0), vec3(1.0), 128.0, 0.005);
+}

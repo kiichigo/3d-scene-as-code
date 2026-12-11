@@ -5271,6 +5271,198 @@ int rt_geometry_closed(RtGeometry *a) {
     return ok;
 }
 
+/* Open-mesh diagnostics (v1.10): geometry_closed alone does not
+ * say where a mesh is open -- experiment 11 lost rounds to an
+ * extraction box clipping a protruding part, with only the
+ * whole-mesh boolean to go on. These queries localize it, on
+ * the same index-edge terms as rt_geometry_closed (positions
+ * that coincide without shared indices are still a seam):
+ *
+ *   geometry_component_count       face-connected components
+ *                                  (faces joined by a shared
+ *                                  edge; vertex-only contact
+ *                                  does not join)
+ *   geometry_open_component_count  components containing an
+ *                                  edge shared by != 2 faces
+ *   geometry_open_edge_count       edges shared by 1 face
+ *                                  (boundary edges)
+ *   geometry_nonmanifold_edge_count
+ *                                  edges shared by > 2 faces
+ *   geometry_open_bounds_min/max   AABB of the endpoints of
+ *                                  edges shared by != 2 faces
+ *                                  (empty = +inf / -inf, as
+ *                                  geometry_bounds)
+ *   geometry_open_axis_mask(g, min, max)
+ *                                  bitmask of extraction-box
+ *                                  faces the open edges touch:
+ *                                  1 = min.x, 2 = max.x,
+ *                                  4 = min.y, 8 = max.y,
+ *                                  16 = min.z, 32 = max.z. A
+ *                                  vertex counts as touching
+ *                                  when it lies within 0.1% of
+ *                                  the axis extent of the face
+ *                                  (extraction boundary vertices
+ *                                  lie on the plane; the slack
+ *                                  absorbs float rounding, not
+ *                                  a cell). 0 = the opening is
+ *                                  not at the box (a seam, an
+ *                                  open shell, a weld miss).
+ *
+ * Which named part is open is composition, as with the other
+ * queries: geometry_open_component_count(geometry_filter_path
+ * (world, "cave/cliff")). Each query rescans the edge table
+ * (sort of 3 * fcount edges); there is no cached state. */
+typedef struct {
+    int lo, hi, face;
+} DiagEdge;
+
+static int diag_edge_cmp(const void *pa, const void *pb) {
+    const DiagEdge *a = pa, *b = pb;
+    if (a->lo != b->lo) return a->lo < b->lo ? -1 : 1;
+    if (a->hi != b->hi) return a->hi < b->hi ? -1 : 1;
+    if (a->face != b->face) return a->face < b->face ? -1 : 1;
+    return 0;
+}
+
+static int diag_find(int *parent, int x) {
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+typedef struct {
+    long long components, open_components;
+    long long open_edges, nonmanifold_edges;
+    float bmn[3], bmx[3];
+    int has_open;
+} GeomDiag;
+
+static void geometry_diag(RtGeometry *a, GeomDiag *d) {
+    memset(d, 0, sizeof(*d));
+    bounds_init(d->bmn, d->bmx);
+    if (a->fcount == 0) return;
+    int n = 3 * a->fcount;
+    DiagEdge *edges = malloc(sizeof(DiagEdge) * (size_t)n);
+    for (int i = 0; i < a->fcount; i++)
+        for (int k = 0; k < 3; k++) {
+            int x = a->faces[3 * i + k];
+            int y = a->faces[3 * i + (k + 1) % 3];
+            edges[3 * i + k].lo = x < y ? x : y;
+            edges[3 * i + k].hi = x < y ? y : x;
+            edges[3 * i + k].face = i;
+        }
+    qsort(edges, (size_t)n, sizeof(DiagEdge), diag_edge_cmp);
+    int *parent = malloc(sizeof(int) * (size_t)a->fcount);
+    char *face_open = calloc((size_t)a->fcount, 1);
+    for (int i = 0; i < a->fcount; i++) parent[i] = i;
+    for (int i = 0; i < n;) {
+        int j = i;
+        while (j < n && edges[j].lo == edges[i].lo
+               && edges[j].hi == edges[i].hi)
+            j++;
+        int mult = j - i;
+        for (int k = i + 1; k < j; k++) {
+            int ra = diag_find(parent, edges[i].face);
+            int rb = diag_find(parent, edges[k].face);
+            if (ra != rb) parent[rb] = ra;
+        }
+        if (mult == 1) d->open_edges++;
+        else if (mult > 2) d->nonmanifold_edges++;
+        if (mult != 2) {
+            d->has_open = 1;
+            for (int k = i; k < j; k++)
+                face_open[edges[k].face] = 1;
+            int vs[2] = {edges[i].lo, edges[i].hi};
+            for (int t = 0; t < 2; t++)
+                for (int axis = 0; axis < 3; axis++) {
+                    float v = a->verts[3 * vs[t] + axis];
+                    if (v < d->bmn[axis]) d->bmn[axis] = v;
+                    if (v > d->bmx[axis]) d->bmx[axis] = v;
+                }
+        }
+        i = j;
+    }
+    char *root_seen = calloc((size_t)a->fcount, 1);
+    char *root_open = calloc((size_t)a->fcount, 1);
+    for (int i = 0; i < a->fcount; i++) {
+        int r = diag_find(parent, i);
+        if (!root_seen[r]) {
+            root_seen[r] = 1;
+            d->components++;
+        }
+        if (face_open[i] && !root_open[r]) {
+            root_open[r] = 1;
+            d->open_components++;
+        }
+    }
+    free(edges);
+    free(parent);
+    free(face_open);
+    free(root_seen);
+    free(root_open);
+}
+
+float rt_geometry_component_count(RtGeometry *a) {
+    GeomDiag d;
+    geometry_diag(a, &d);
+    return (float)d.components;
+}
+
+float rt_geometry_open_component_count(RtGeometry *a) {
+    GeomDiag d;
+    geometry_diag(a, &d);
+    return (float)d.open_components;
+}
+
+float rt_geometry_open_edge_count(RtGeometry *a) {
+    GeomDiag d;
+    geometry_diag(a, &d);
+    return (float)d.open_edges;
+}
+
+float rt_geometry_nonmanifold_edge_count(RtGeometry *a) {
+    GeomDiag d;
+    geometry_diag(a, &d);
+    return (float)d.nonmanifold_edges;
+}
+
+void rt_geometry_open_bounds(RtGeometry *a, float *mn, float *mx) {
+    GeomDiag d;
+    geometry_diag(a, &d);
+    for (int axis = 0; axis < 3; axis++) {
+        mn[axis] = d.bmn[axis];
+        mx[axis] = d.bmx[axis];
+    }
+}
+
+float rt_geometry_open_axis_mask(RtGeometry *a,
+                                 float mnx, float mny, float mnz,
+                                 float mxx, float mxy, float mxz) {
+    float mn[3] = {mnx, mny, mnz};
+    float mx[3] = {mxx, mxy, mxz};
+    GeomDiag d;
+    geometry_diag(a, &d);
+    if (!d.has_open) return 0.0f;
+    /* The mask is read off the open-edge AABB: an open edge
+     * touching a box face puts that face's coordinate at the
+     * corresponding AABB extreme. (A boundary loop lying in a
+     * box face but not reaching the AABB extreme on that axis
+     * cannot happen -- the loop's vertices are on the face, so
+     * they are the extreme.) */
+    int mask = 0;
+    for (int axis = 0; axis < 3; axis++) {
+        float extent = fabsf(mx[axis] - mn[axis]);
+        float eps = extent * 0.001f;
+        if (fabsf(d.bmn[axis] - mn[axis]) <= eps)
+            mask |= 1 << (2 * axis);
+        if (fabsf(d.bmx[axis] - mx[axis]) <= eps)
+            mask |= 2 << (2 * axis);
+    }
+    return (float)mask;
+}
+
 typedef struct {
     long long q[3];
     int idx;
@@ -9082,10 +9274,15 @@ static void field_tri(GeomBuilder *b, int v0, int v1, int v2,
         gb_face(b, v0, v1, v2);
 }
 
-RtGeometry *rt_field_to_geometry(RtField *f,
-                                 float mnx, float mny, float mnz,
-                                 float mxx, float mxy, float mxz,
-                                 float cells) {
+/* Count-only mode (face_count != NULL, v1.10 face estimation):
+ * march the same grid and count the triangles extraction would
+ * emit, without building vertices. The count is exact for the
+ * parameters given; estimation probes at a coarser resolution
+ * and scales (see rt_field_to_geometry_face_estimate). */
+static RtGeometry *field_to_geometry_impl(
+        RtField *f, float mnx, float mny, float mnz,
+        float mxx, float mxy, float mxz, float cells,
+        long long *face_count) {
     float mn[3] = {mnx, mny, mnz};
     float mx[3] = {mxx, mxy, mxz};
     float extent[3];
@@ -9094,12 +9291,14 @@ RtGeometry *rt_field_to_geometry(RtField *f,
         extent[axis] = mx[axis] - mn[axis];
         if (extent[axis] > max_extent) max_extent = extent[axis];
     }
-    if (max_extent <= 0.0f) return rt_geometry_empty();
+    if (max_extent <= 0.0f)
+        return face_count ? NULL : rt_geometry_empty();
     int base = seg_count(cells, 1);
     if (base > 192) base = 192;
     int n[3];
     for (int axis = 0; axis < 3; axis++) {
-        if (extent[axis] <= 0.0f) return rt_geometry_empty();
+        if (extent[axis] <= 0.0f)
+            return face_count ? NULL : rt_geometry_empty();
         n[axis] = seg_count((float)base * extent[axis] / max_extent, 1);
     }
     int gx = n[0] + 1, gy = n[1] + 1, gz = n[2] + 1;
@@ -9154,6 +9353,10 @@ RtGeometry *rt_field_to_geometry(RtField *f,
                         n_in += inside[v];
                     }
                     if (n_in == 0 || n_in == 4) continue;
+                    if (face_count) {
+                        *face_count += n_in == 2 ? 2 : 1;
+                        continue;
+                    }
                     for (int axis = 0; axis < 3; axis++) {
                         in_c[axis] /= (float)n_in;
                         out_c[axis] /= (float)(4 - n_in);
@@ -9197,7 +9400,15 @@ RtGeometry *rt_field_to_geometry(RtField *f,
     free(values);
     free(cache.keys);
     free(cache.verts);
-    return gb_finish(&b);
+    return face_count ? NULL : gb_finish(&b);
+}
+
+RtGeometry *rt_field_to_geometry(RtField *f,
+                                 float mnx, float mny, float mnz,
+                                 float mxx, float mxy, float mxz,
+                                 float cells) {
+    return field_to_geometry_impl(f, mnx, mny, mnz, mxx, mxy, mxz,
+                                  cells, NULL);
 }
 
 /* ---- adaptive mesh extraction: octree + conforming tets (v1.08) ----
@@ -9702,6 +9913,8 @@ typedef struct {
     AdaptCtx *c;
     GeomBuilder *b;
     EdgeCache *cache;
+    long long *face_count;  /* count-only mode (v1.10): count
+                             * triangles, build nothing */
 } AdaptMarch;
 
 static void adapt_march_tet(AdaptMarch *am, const int id[4]) {
@@ -9718,6 +9931,10 @@ static void adapt_march_tet(AdaptMarch *am, const int id[4]) {
         n_in += inside[v];
     }
     if (n_in == 0 || n_in == 4) return;
+    if (am->face_count) {
+        *am->face_count += n_in == 2 ? 2 : 1;
+        return;
+    }
     for (int axis = 0; axis < 3; axis++) {
         in_c[axis] /= (float)n_in;
         out_c[axis] /= (float)(4 - n_in);
@@ -9803,10 +10020,10 @@ static void adapt_mid_q(const int o[3], int size, int e, int q[3]) {
     }
 }
 
-RtGeometry *rt_field_to_geometry_adaptive(
+static RtGeometry *field_to_geometry_adaptive_impl(
         RtField *f, float mnx, float mny, float mnz,
         float mxx, float mxy, float mxz, float cells,
-        float tolerance) {
+        float tolerance, long long *face_count) {
     float mn[3] = {mnx, mny, mnz};
     float mx[3] = {mxx, mxy, mxz};
     float extent[3], max_extent = 0.0f;
@@ -9814,9 +10031,11 @@ RtGeometry *rt_field_to_geometry_adaptive(
         extent[axis] = mx[axis] - mn[axis];
         if (extent[axis] > max_extent) max_extent = extent[axis];
     }
-    if (max_extent <= 0.0f) return rt_geometry_empty();
+    if (max_extent <= 0.0f)
+        return face_count ? NULL : rt_geometry_empty();
     for (int axis = 0; axis < 3; axis++)
-        if (extent[axis] <= 0.0f) return rt_geometry_empty();
+        if (extent[axis] <= 0.0f)
+            return face_count ? NULL : rt_geometry_empty();
     int cells_i;
     if (!(cells >= 1.0f)) cells_i = 1;
     else if (cells > 1024.0f) cells_i = 1024;
@@ -9912,7 +10131,7 @@ RtGeometry *rt_field_to_geometry_adaptive(
     GeomBuilder b = {0};
     EdgeCache cache;
     edge_cache_init(&cache);
-    AdaptMarch am = {&c, &b, &cache};
+    AdaptMarch am = {&c, &b, &cache, face_count};
 
     for (int i = 0; i < c.lcount; i++) {
         int level = c.leaves[i].level;
@@ -10035,7 +10254,89 @@ RtGeometry *rt_field_to_geometry_adaptive(
     free(c.pts);
     free(c.pvals);
     free(c.leaves);
-    return gb_finish(&b);
+    return face_count ? NULL : gb_finish(&b);
+}
+
+RtGeometry *rt_field_to_geometry_adaptive(
+        RtField *f, float mnx, float mny, float mnz,
+        float mxx, float mxy, float mxz, float cells,
+        float tolerance) {
+    return field_to_geometry_adaptive_impl(
+        f, mnx, mny, mnz, mxx, mxy, mxz, cells, tolerance, NULL);
+}
+
+/* Extraction face-count estimation (v1.10). Experiment 11's
+ * first adaptive extraction came out at 3.3x the face budget:
+ * tolerance vs face count was not readable in advance, and the
+ * only feedback was a full extraction plus --summary. These
+ * queries predict the count from a coarse probe extraction
+ * (count-only, no geometry built):
+ *
+ *   probe at cells_p = min(cells, 32) along the longest axis,
+ *   with tolerance scaled by (cells / cells_p)^2 for the
+ *   adaptive form, then scale the probe face count by
+ *   (cells / cells_p)^2.
+ *
+ * The scaling is the surface-area law: face count grows with
+ * the square of resolution for a surface of fixed area. The
+ * tolerance scaling keeps the probe in the same refinement
+ * regime as the target -- the flatness test compares tangent-
+ * plane prediction error (~ curvature * h^2) against
+ * tolerance, so scaling tolerance with h^2 makes the probe
+ * stop at the proportionally same places, and its leaf pattern
+ * is a miniature of the target's. Both regimes (finest-level
+ * dominated at small tolerance, tolerance-stopped at large)
+ * then scale by the same area ratio. At cells <= 32 the probe
+ * is the extraction itself and the estimate is exact.
+ *
+ * Cost is the probe's sampling: at most a 32-cell grid for the
+ * uniform form (~1/100 of a cells-160 extraction's samples),
+ * and for the adaptive form the probe's surface band, roughly
+ * (32/cells)^2 of the target's face count in samples.
+ *
+ * It is an estimate, not a bound: features smaller than a
+ * probe cell (extent/32) can be missed entirely, fractal
+ * surfaces grow faster than the area law, and the adaptive
+ * finest-division decomposition makes non-power-of-two cells
+ * approximate. The idiom is to iterate cells/tolerance
+ * against the estimate until it sits under the budget, extract
+ * once, and keep the exact geometry_face_count assert as the
+ * budget check. Deterministic: fixed probe, no randomness. */
+#define FACE_ESTIMATE_PROBE_CELLS 32
+
+float rt_field_to_geometry_face_estimate(
+        RtField *f, float mnx, float mny, float mnz,
+        float mxx, float mxy, float mxz, float cells) {
+    int cells_i = seg_count(cells, 1);
+    if (cells_i > 192) cells_i = 192;
+    int probe = cells_i < FACE_ESTIMATE_PROBE_CELLS
+              ? cells_i : FACE_ESTIMATE_PROBE_CELLS;
+    long long count = 0;
+    field_to_geometry_impl(f, mnx, mny, mnz, mxx, mxy, mxz,
+                           (float)probe, &count);
+    double ratio = (double)cells_i / (double)probe;
+    return (float)((double)count * ratio * ratio);
+}
+
+float rt_field_to_geometry_adaptive_face_estimate(
+        RtField *f, float mnx, float mny, float mnz,
+        float mxx, float mxy, float mxz, float cells,
+        float tolerance) {
+    int cells_i;
+    if (!(cells >= 1.0f)) cells_i = 1;
+    else if (cells > 1024.0f) cells_i = 1024;
+    else cells_i = seg_count(cells, 1);
+    int probe = cells_i < FACE_ESTIMATE_PROBE_CELLS
+              ? cells_i : FACE_ESTIMATE_PROBE_CELLS;
+    double ratio = (double)cells_i / (double)probe;
+    float probe_tol = tolerance > 0.0f
+                    ? (float)((double)tolerance * ratio * ratio)
+                    : tolerance;
+    long long count = 0;
+    field_to_geometry_adaptive_impl(
+        f, mnx, mny, mnz, mxx, mxy, mxz, (float)probe, probe_tol,
+        &count);
+    return (float)((double)count * ratio * ratio);
 }
 
 /* ---- surface sampling: field -> splats (v0.30) ----

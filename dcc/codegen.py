@@ -328,6 +328,13 @@ class Codegen:
             "declare ptr @rt_geometry_uv_transform(ptr, float, "
             "float, float, float)",
             "declare i32 @rt_geometry_closed(ptr)",
+            "declare float @rt_geometry_component_count(ptr)",
+            "declare float @rt_geometry_open_component_count(ptr)",
+            "declare float @rt_geometry_open_edge_count(ptr)",
+            "declare float @rt_geometry_nonmanifold_edge_count(ptr)",
+            "declare void @rt_geometry_open_bounds(ptr, ptr, ptr)",
+            "declare float @rt_geometry_open_axis_mask(ptr, float, "
+            "float, float, float, float, float)",
             "declare ptr @rt_geometry_box(float, float, float)",
             "declare ptr @rt_geometry_rounded_box(float, float, "
             "float, float, float)",
@@ -372,6 +379,12 @@ class Codegen:
             "float, float, float, float, float)",
             "declare ptr @rt_field_to_geometry_adaptive(ptr, float, "
             "float, float, float, float, float, float, float)",
+            "declare float @rt_field_to_geometry_face_estimate(ptr, "
+            "float, float, float, float, float, float, float)",
+            "declare float "
+            "@rt_field_to_geometry_adaptive_face_estimate(ptr, "
+            "float, float, float, float, float, float, float, "
+            "float)",
             "declare ptr @rt_field_to_splats(ptr, float, float, "
             "float, float, float, float, float, float, float, "
             "float, float, float)",
@@ -2279,6 +2292,10 @@ class Codegen:
                     "geometry_min_opacity",
                     "geometry_pathed_face_count",
                     "geometry_unpathed_face_count",
+                    "geometry_component_count",
+                    "geometry_open_component_count",
+                    "geometry_open_edge_count",
+                    "geometry_nonmanifold_edge_count",
                     "geometry_volume",
                     "prototypes_count"):
             t = fb.fresh("count")
@@ -2286,12 +2303,16 @@ class Codegen:
             return t
         if name in ("instances_bounds_min", "instances_bounds_max",
                     "splats_bounds_min", "splats_bounds_max",
-                    "geometry_bounds_min", "geometry_bounds_max"):
+                    "geometry_bounds_min", "geometry_bounds_max",
+                    "geometry_open_bounds_min",
+                    "geometry_open_bounds_max"):
             # one runtime call fills both corners; take the one asked for
             min_slot = fb.alloca("[3 x float]", "bounds_min")
             max_slot = fb.alloca("[3 x float]", "bounds_max")
             rt = ("rt_instances_bounds" if name.startswith("instances")
                   else "rt_splats_bounds" if name.startswith("splats")
+                  else "rt_geometry_open_bounds"
+                  if name.startswith("geometry_open")
                   else "rt_geometry_bounds")
             fb.emit(f"call void @{rt}(ptr {args[0]}, "
                     f"ptr {min_slot}, ptr {max_slot})")
@@ -2437,9 +2458,21 @@ class Codegen:
                 fb.emit(f"{v} = load float, ptr {ptr}")
                 vals.append(v)
             return self.build_vec3(fb, vals)
+        if name == "geometry_open_axis_mask":
+            flat = [f"ptr {args[0]}"]
+            for arg in args[1:]:
+                flat += [f"float {self.extract_n(fb, arg, i, 3)}"
+                         for i in range(3)]
+            t = fb.fresh("mask")
+            fb.emit(f"{t} = call float "
+                    f"@rt_geometry_open_axis_mask("
+                    + ", ".join(flat) + ")")
+            return t
         if name in ("field_box", "field_repeat", "field_plane",
                     "field_capsule", "field_eval", "field_mirror",
                     "field_to_geometry", "field_to_geometry_adaptive",
+                    "field_to_geometry_face_estimate",
+                    "field_to_geometry_adaptive_face_estimate",
                     "field_to_splats"):
             # vec3 arguments are passed component-wise, like
             # geometry_box / splats_one
@@ -2453,7 +2486,8 @@ class Codegen:
                 else:
                     flat.append(f"float {arg}")
             t = fb.fresh("field")
-            ret = "float" if name == "field_eval" else "ptr"
+            ret = ("float" if name == "field_eval"
+                   or name.endswith("_face_estimate") else "ptr")
             fb.emit(f"{t} = call {ret} @rt_{name}("
                     + ", ".join(flat) + ")")
             return t

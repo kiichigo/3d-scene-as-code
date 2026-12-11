@@ -1062,6 +1062,34 @@ y ∈ [-h/2, h/2]）：
   閉じたメッシュでは囲まれた体積）
 - `geometry_closed(g)`：水密か（全辺がちょうど2面に共有
   されるか。空メッシュは false）
+- 開いたメッシュの診断（v1.10）：`geometry_closed` の真偽
+  だけでは開いた発生箇所が分からない（実験11：抽出箱が
+  突出部を切っても全体の真偽しか返らなかった）ための
+  局所化クエリ。判定は `geometry_closed` と同じ
+  インデックス辺の条件（位置が一致してもインデックスを
+  共有しなければ継ぎ目として開いて数える）
+  - `geometry_component_count(g)`：辺を共有して繋がる面の
+    連結成分数（頂点だけの接触では繋がらない。空は0）
+  - `geometry_open_component_count(g)`：共有面数が2でない
+    辺を含む成分数
+  - `geometry_open_edge_count(g)`：1面だけに共有される
+    境界辺の数
+  - `geometry_nonmanifold_edge_count(g)`：3面以上に共有
+    される辺の数
+  - `geometry_open_bounds_min/max(g)`：共有面数が2でない
+    辺の端点のAABB（開いた辺が無ければ min=+inf /
+    max=-inf、`geometry_bounds` と同じ規約）
+  - `geometry_open_axis_mask(g, min, max)`：開いた辺が
+    箱 [min, max] のどの面に触れているかのビットマスク
+    （1=min.x、2=max.x、4=min.y、8=max.y、16=min.z、
+    32=max.z。軸方向の範囲の0.1%以内を「触れている」と
+    する。抽出の境界頂点は箱の面の上に乗るので、これは
+    浮動小数点の丸めを吸収する余裕で、セル1個分ではない）。
+    0なら開口は箱の面ではなく継ぎ目・開いた殻・溶接漏れ
+  - どの名前の部品が開いているかは他クエリと同じ合成で
+    読む：`geometry_open_component_count(
+    geometry_filter_path(world, "cave/cliff"))`。各クエリは
+    辺表を走査し直す（キャッシュは無い）
 
 ```text
 // 回転体：プロファイル式を帯に積み、キャップして溶接
@@ -1833,12 +1861,13 @@ assert "still closed" geometry_closed(bent);
   tolerance 0.08 で84,950面。ただし鋭い稜線やフラクタル
   表面では tolerance を上げても面数が素直に減らない場合が
   ある）。決定的で、表面が箱を横切らない限り閉性は
-  構成上保たれる。複数の抽出をマージする場合は、全体の
-  `geometry_closed` だけでなく抽出部品ごとに閉性を
-  assert しておくと、抽出箱が表面を切った部品をその場で
-  特定できる（全体の真偽だけではどの軸で切れたか分から
-  ない。麓の岩塊のような突出部が箱を僅かに超える形が
-  典型。実験11）。細分化は
+  構成上保たれる。抽出箱が表面を切った場合は
+  `geometry_open_axis_mask(mesh, min, max)` が切れた軸の
+  面を名指しし、`geometry_open_bounds_min/max` が開口の
+  位置を返す（v1.10）。複数の抽出をマージする場合は
+  `geometry_filter_path` と合成して部品ごとに読む
+  （麓の岩塊のような突出部が箱を僅かに超える形が典型。
+  実験11）。細分化は
   距離帯をたどるため、粗いセルより小さい特徴も拾うが、
   値が距離を大きく過大評価する場では帯の外の細部を
   見落としうる。退化した箱は空メッシュ
@@ -1854,6 +1883,34 @@ assert "blob is closed" geometry_closed(mesh);
 geometry "blob" mesh;
 ```
 
+- `field_to_geometry_face_estimate(f, min, max, cells)` /
+  `field_to_geometry_adaptive_face_estimate(f, min, max,
+  cells, tolerance)`：対応する抽出の面数の事前見積もり
+  （v1.10）。cells を32以下に落とした粗い抽出を面数だけ
+  数える形（ジオメトリは作らない）で実行し、表面積則
+  （面数は解像度の2乗で増える）でスケールする。適応版は
+  tolerance も解像度比の2乗でスケールし、probe が対象と
+  同じ細分化の止まり方をする（平坦判定は接平面の予測
+  誤差〜曲率×h²と tolerance の比較なので、tolerance を
+  h²に比例させると止まる場所が比例的に揃う）。cells が
+  32以下では probe が抽出そのものになり見積もりは正確。
+  費用は probe の標本化で、一様版は cells 160 の抽出の
+  約1/100の標本数、適応版は対象の面数のおおよそ
+  (32/cells)² の標本数。**見積もりであって上限ではない**：
+  probe セル（範囲/32）より小さい特徴は見落としうるし、
+  フラクタル表面は面積則より速く増える。実測（見積もり/
+  実際）：球一様 cells 128 で274,560/273,336、球適応
+  tol 0.005 で17,280/17,160、ブロブ適応 tol 0.005 で
+  36,832/33,876、実験11の崖 cells 72 / tol 0.08 で
+  78,945/84,950（-7%）、同 cells 160 / tol 0.006 で
+  531,000/約296,000（1.8倍過大）、実例の岩 cells 96 で
+  tol 0.01〜0.09 の範囲で0.51〜1.7倍。マンデルバルブ
+  cells 128 / tol 0.02 は61,408/481,256 と数倍過小になる
+  （自己相似表面では曲率がスケールで変わり、tolerance を
+  スケールした probe が対象よりずっと平坦に見える）。
+  定型は、見積もりに対して cells / tolerance を反復して
+  予算の下に置き、抽出は1回だけ行い、予算の判定自体は
+  正確な `geometry_face_count` の assert で行うこと
 - `field_to_splats(f, min: vec3, max: vec3, cells, size, opacity,
   color: vec3) -> splats`：場の表面をガウシアン集合として標本化
   する（v0.30）。cells は field_to_geometry と同じ。表面を横切る
@@ -2458,6 +2515,15 @@ geometry_bounds_min(g) -> vec3                 // 頂点AABB
 geometry_bounds_max(g) -> vec3
 geometry_volume(g) -> f32                      // 符号付き体積
 geometry_closed(g) -> bool                     // 水密判定
+geometry_component_count(g) -> f32             // 連結成分数（v1.10）
+geometry_open_component_count(g) -> f32        // 開いた成分数
+geometry_open_edge_count(g) -> f32             // 境界辺の数
+geometry_nonmanifold_edge_count(g) -> f32      // 3面以上共有の辺の数
+geometry_open_bounds_min(g) -> vec3            // 開いた辺のAABB
+geometry_open_bounds_max(g) -> vec3
+geometry_open_axis_mask(g, min: vec3, max: vec3) -> f32
+    // 開いた辺が触れる箱の面のビットマスク
+    // (1=min.x 2=max.x 4=min.y 8=max.y 16=min.z 32=max.z)
 geometry_skin(g, weights: f32[], bones: mat4[]) -> geometry
     // 線形ブレンドスキニング。weights は頂点数*ボーン数の
     // フラット配列（正規化しない）、bones はバインドポーズ
@@ -2593,6 +2659,13 @@ field_to_geometry_adaptive(f, min: vec3, max: vec3, cells,
     // surface band to the finest level, tolerance > 0 stops
     // where the surface is locally flat to that tolerance
     // (a refinement criterion, not an error bound)
+field_to_geometry_face_estimate(f, min: vec3, max: vec3, cells)
+    -> f32
+    // 抽出面数の見積もり（v1.10）：cells 32以下のprobeを
+    // 面積則でスケール。cells<=32で正確、上限ではない
+field_to_geometry_adaptive_face_estimate(f, min: vec3, max: vec3,
+                                         cells, tolerance) -> f32
+    // 適応版（toleranceも解像度比の2乗でスケール）
 field_to_splats(f, min: vec3, max: vec3, cells, size, opacity,
                 color: vec3) -> splats
     // surface sampling: one tangent-disc splat per surface cell;

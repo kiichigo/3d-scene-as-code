@@ -289,6 +289,8 @@ class Codegen:
             "declare i32 @rt_geometry_has_uv(ptr)",
             "declare ptr @rt_geometry_uv_planar(ptr, float)",
             "declare ptr @rt_geometry_uv_cylindrical(ptr, float)",
+            "declare ptr @rt_geometry_uv_spherical(ptr)",
+            "declare ptr @rt_geometry_uv_box(ptr, float)",
             "declare ptr @rt_geometry_uv_transform(ptr, float, "
             "float, float, float)",
             "declare i32 @rt_geometry_closed(ptr)",
@@ -2130,10 +2132,16 @@ class Codegen:
                     f"float {args[1]})")
             return t
         if name in ("geometry_uv_planar",
-                    "geometry_uv_cylindrical"):
+                    "geometry_uv_cylindrical",
+                    "geometry_uv_box"):
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     f"float {args[1]})")
+            return t
+        if name == "geometry_uv_spherical":
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_uv_spherical"
+                    f"(ptr {args[0]})")
             return t
         if name == "geometry_uv_transform":
             t = fb.fresh("geom")

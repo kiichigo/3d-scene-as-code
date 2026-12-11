@@ -2975,7 +2975,8 @@ typedef struct {
      * the material table: generation operations do NOT assign
      * UVs (existing output stays byte-identical); the author
      * assigns them explicitly with geometry_uv_planar /
-     * geometry_uv_cylindrical, mirroring explicit material
+     * geometry_uv_cylindrical / geometry_uv_spherical /
+     * geometry_uv_box, mirroring explicit material
      * assignment. Merge/collect of UV and non-UV pieces fills
      * the missing side with (0, 0) so the attribute survives;
      * transform/skin/material ops preserve it; weld is
@@ -3641,7 +3642,7 @@ float rt_geometry_unpathed_face_count(RtGeometry *a) {
 /* ---- UV assignment (v0.72) ----
  * Explicit, like material assignment: generation operations
  * never assign UVs, so existing scenes' numeric output is
- * unchanged. Two projections cover the bake use cases:
+ * unchanged. Four projections cover the bake use cases:
  *  - planar: uv = (x, z) * scale, top-down for floors / roofs /
  *    terrain. v grows with +z (image-down = +z when the floor
  *    is viewed from above with +x right and +z toward viewer).
@@ -3653,6 +3654,38 @@ float rt_geometry_unpathed_face_count(RtGeometry *a) {
  *    continuous across band seams; the u seam itself (angle
  *    wrap) interpolates across the texture unless the sampler
  *    repeats -- the bake tool handles the wrap explicitly.
+ *  - spherical (v0.87): latitude/longitude about the origin,
+ *    u as cylindrical, v = acos(y / r) / pi in [0, 1] (0 at
+ *    the +Y pole, 1 at -Y). Already normalized, so no scale
+ *    argument; globes / sky domes / round props. Same u seam
+ *    on the -X meridian as cylindrical (bake --wrap applies
+ *    unchanged); at the poles u is degenerate (the pole vertex
+ *    gets u = 0 and its triangles pinch across the texture,
+ *    the usual lat-long behavior). Assign in local space
+ *    centered on the origin, then place: transform preserves
+ *    UVs. A vertex at the origin has no direction and gets
+ *    (0, 0.5).
+ *  - box (v0.87): per-face dominant-axis projection (the DCC
+ *    "box mapping"): each face projects along its normal's
+ *    largest component, uv = the other two coordinates *
+ *    scale, oriented so the texture reads unmirrored from
+ *    outside each face (+Y matches planar). All faces share
+ *    one texture space, so this is for tiling / repeating
+ *    textures on crates, blocks, rocks -- baking per-face
+ *    colors through it only works when the pattern agrees in
+ *    uv space on every face. A vertex shared by faces with
+ *    different projections is split per projection (a sharp
+ *    box goes 8 -> 24 vertices), so geometry_closed (index
+ *    watertightness) reads false afterwards: check closedness
+ *    before assigning, as welding afterwards would collapse
+ *    the seams' UVs. Ties in the dominant axis resolve in
+ *    x, y, z order; a degenerate (zero-area) face projects
+ *    as +Y.
+ * Triplanar mapping is deliberately absent: it blends three
+ * texture samples by normal weights at shading time, which a
+ * per-vertex UV attribute cannot represent; it belongs to a
+ * future material-shader path, and box projection is the
+ * bakeable / exportable approximation.
  * geometry_uv_transform then scales/offsets into [0, 1] (or a
  * tile range); it requires existing UVs and errors otherwise,
  * never silently inventing a constant attribute. Assignment
@@ -3696,14 +3729,132 @@ RtGeometry *rt_geometry_uv_cylindrical(RtGeometry *a,
     return g;
 }
 
+RtGeometry *rt_geometry_uv_spherical(RtGeometry *a) {
+    RtGeometry *g = geometry_uv_clone(a);
+    for (int i = 0; i < a->vcount; i++) {
+        float x = a->verts[3 * i];
+        float y = a->verts[3 * i + 1];
+        float z = a->verts[3 * i + 2];
+        double r = sqrt((double)x * x + (double)y * y +
+                        (double)z * z);
+        if (r == 0.0) {
+            g->uvs[2 * i] = 0.0f;
+            g->uvs[2 * i + 1] = 0.5f;
+            continue;
+        }
+        float u = rt_atan2f(z, x) / 6.283185307179586f;
+        if (u < 0.0f) u += 1.0f;
+        double c = (double)y / r;
+        if (c > 1.0) c = 1.0;
+        if (c < -1.0) c = -1.0;
+        g->uvs[2 * i] = u;
+        g->uvs[2 * i + 1] =
+            rt_acosf((float)c) / 3.141592653589793f;
+    }
+    return g;
+}
+
+/* Box projection ids: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.
+ * The uv formulas orient each face's texture unmirrored as
+ * seen from outside (screen right x screen down = view
+ * direction); +Y is exactly the planar projection. */
+static void geometry_uv_box_point(int proj, const float *p,
+                                  float scale, float *uv) {
+    switch (proj) {
+    case 0: uv[0] = -p[2] * scale; uv[1] = -p[1] * scale; break;
+    case 1: uv[0] =  p[2] * scale; uv[1] = -p[1] * scale; break;
+    case 2: uv[0] =  p[0] * scale; uv[1] =  p[2] * scale; break;
+    case 3: uv[0] =  p[0] * scale; uv[1] = -p[2] * scale; break;
+    case 4: uv[0] =  p[0] * scale; uv[1] = -p[1] * scale; break;
+    default: uv[0] = -p[0] * scale; uv[1] = -p[1] * scale; break;
+    }
+}
+
+RtGeometry *rt_geometry_uv_box(RtGeometry *a, float scale) {
+    /* Face projection from the winding normal; dominant axis,
+     * ties resolve x, then y, then z (strict > keeps the
+     * earlier axis); a degenerate face has a zero normal and
+     * falls through to +Y. */
+    int *proj = malloc(sizeof(int) *
+                       (size_t)(a->fcount ? a->fcount : 1));
+    for (int i = 0; i < a->fcount; i++) {
+        const float *p = &a->verts[3 * a->faces[3 * i]];
+        const float *q = &a->verts[3 * a->faces[3 * i + 1]];
+        const float *r = &a->verts[3 * a->faces[3 * i + 2]];
+        double e1[3], e2[3], n[3];
+        for (int k = 0; k < 3; k++) {
+            e1[k] = (double)q[k] - p[k];
+            e2[k] = (double)r[k] - p[k];
+        }
+        n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+        n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+        n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        int axis = 0;
+        for (int k = 1; k < 3; k++)
+            if (fabs(n[k]) > fabs(n[axis])) axis = k;
+        if (n[0] == 0.0 && n[1] == 0.0 && n[2] == 0.0)
+            proj[i] = 2;
+        else
+            proj[i] = 2 * axis + (n[axis] < 0.0 ? 1 : 0);
+    }
+    /* Split vertices per (vertex, projection): a vertex shared
+     * by faces with the same projection stays shared, so a
+     * smooth mesh only splits along projection boundaries.
+     * New indices are assigned in face/corner first-use order
+     * (deterministic). Unreferenced vertices are dropped, as
+     * in the path-selection operations. */
+    int *map = malloc(sizeof(int) * 6 *
+                      (size_t)(a->vcount ? a->vcount : 1));
+    for (int i = 0; i < 6 * a->vcount; i++) map[i] = -1;
+    int *new_src = malloc(sizeof(int) * 3 *
+                          (size_t)(a->fcount ? a->fcount : 1));
+    int *new_proj = malloc(sizeof(int) * 3 *
+                           (size_t)(a->fcount ? a->fcount : 1));
+    int *new_faces = malloc(sizeof(int) * 3 *
+                            (size_t)(a->fcount ? a->fcount : 1));
+    int nv = 0;
+    for (int i = 0; i < a->fcount; i++)
+        for (int k = 0; k < 3; k++) {
+            int v = a->faces[3 * i + k];
+            int id = map[6 * v + proj[i]];
+            if (id < 0) {
+                id = nv++;
+                map[6 * v + proj[i]] = id;
+                new_src[id] = v;
+                new_proj[id] = proj[i];
+            }
+            new_faces[3 * i + k] = id;
+        }
+    RtGeometry *g = geometry_alloc_uv(nv, a->fcount, 1);
+    for (int i = 0; i < nv; i++) {
+        const float *p = &a->verts[3 * new_src[i]];
+        g->verts[3 * i] = p[0];
+        g->verts[3 * i + 1] = p[1];
+        g->verts[3 * i + 2] = p[2];
+        geometry_uv_box_point(new_proj[i], p, scale,
+                              &g->uvs[2 * i]);
+    }
+    if (a->fcount)
+        memcpy(g->faces, new_faces,
+               sizeof(int) * 3 * (size_t)a->fcount);
+    geometry_copy_face_slots(g, 0, a);
+    free(proj);
+    free(map);
+    free(new_src);
+    free(new_proj);
+    free(new_faces);
+    return g;
+}
+
 RtGeometry *rt_geometry_uv_transform(RtGeometry *a, float su,
                                      float sv, float ou, float ov) {
     if (!a->has_uv) {
         fflush(stdout);
         fprintf(stderr,
                 "error: geometry_uv_transform: geometry has no "
-                "UVs; assign them first with geometry_uv_planar "
-                "or geometry_uv_cylindrical\n");
+                "UVs; assign them first with geometry_uv_planar, "
+                "geometry_uv_cylindrical, geometry_uv_spherical "
+                "or geometry_uv_box\n");
         exit(1);
     }
     RtGeometry *g = geometry_clone(a);

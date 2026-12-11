@@ -8,14 +8,15 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.86、2026-12-11）
+## 現在地（v0.87、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン86件（v0.1〜v0.86、タグ80件）を積んだ時点。
-直近はテクスチャベイクの粗さ・発光チャネル（v0.86：
-ばらつく粗さはmetallicRoughnessTexture G、発光は
-emissiveTexture＋強度拡張へ。一様なら従来通りパラメータ
-のままでテクスチャ無し）、その前は開いた回転帯の定型
+マイルストーン87件（v0.1〜v0.87、タグ81件）を積んだ時点。
+直近はUV投影の追加（v0.87：球＝経緯度投影で地球儀が
+焼ける、箱＝面ごとの支配軸投影で木箱の6面が1テクスチャ
+に畳める。三平面は頂点UVで表現できないため材質シェーダ
+側の残候補）、その前はテクスチャベイクの粗さ・発光
+チャネル（v0.86）、開いた回転帯の定型
 （v0.85）、実験8＝並行制作2（v0.84）、自前libm化による
 Wasm完全一致（v0.83）、ブルームとGI高速化の検討（v0.82）、
 布の風と自己摩擦（v0.81）。
@@ -34,7 +35,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み177本（全一覧は SPEC.md）。
+  組み込み179本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -54,7 +55,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   （木・シェルピンスキー四面体・Menger スポンジ、v0.61）、
   プロシージャルマテリアル（位置ベースの色、決定的
   hash01 / noise_f32、v0.62）、geometry頂点UV
-  （平面／円筒投影の明示割り当て、v0.72）等。
+  （平面／円筒／球／箱投影の明示割り当て、v0.72/v0.87）等。
 - 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
   glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
   PLY（3DGS形式）。UV付きgeometryは glTF TEXCOORD_0 /
@@ -474,7 +475,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全177本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全179本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

@@ -10,8 +10,8 @@ function of position at generation time, one flat material
 per element / face, so a fine pattern carries hundreds of
 materials (examples/texture_bake.scene: a 768-strip plank
 floor). This tool collapses one named geometry value -- which
-must carry UVs (geometry_uv_planar / geometry_uv_cylindrical,
-v0.72) and per-face materials -- into a single material plus
+must carry UVs (geometry_uv_planar / geometry_uv_cylindrical /
+geometry_uv_spherical / geometry_uv_box, v0.72/v0.87) and per-face materials -- into a single material plus
 an embedded PNG texture in a GLB, and writes the PNG alongside.
 
 What is baked: face material color (linear RGB -> sRGB, the
@@ -35,7 +35,7 @@ barycentric inside test, faces in emission order, later faces
 overwrite earlier ones where UVs overlap -- so the author
 controls overlap by construction (planar UVs: a strip's top
 face covers its footprint after its bottom face). UV triangles
-crossing the u wrap (cylindrical seam) need --wrap: they are
+crossing the u wrap (cylindrical / spherical seam) need --wrap: they are
 shifted by +1 on the low side and rasterized modulo the
 texture size, matching a REPEAT sampler, which the emitted
 material uses. Wrap is opt-in because a triangle spanning
@@ -121,7 +121,8 @@ def bake_channels(geo, size, wrap=False):
     if not uvs:
         raise ValueError(
             f"geometry {name!r} has no UVs; assign them with "
-            f"geometry_uv_planar / geometry_uv_cylindrical")
+            f"geometry_uv_planar / geometry_uv_cylindrical / "
+            f"geometry_uv_spherical / geometry_uv_box")
     if len(uvs) != len(verts):
         raise ValueError(
             f"geometry {name!r}: {len(uvs)} UV pairs for "

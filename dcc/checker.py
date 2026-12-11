@@ -331,13 +331,18 @@ BUILTINS = {
     # output is unchanged. planar: uv = (x, z) * scale
     # (top-down); cylindrical: u = atan2(z, x) / 2pi in
     # [0, 1), v = -y * v_scale (glTF image convention, v
-    # downward). uv_transform scales/offsets existing UVs
-    # (runtime error when absent). See SPEC "UVとテクスチャ
-    # ベイク".
+    # downward); spherical (v0.87): u as cylindrical,
+    # v = acos(y/r)/pi in [0, 1] about the origin, no scale
+    # argument; box (v0.87): per-face dominant-axis
+    # projection * scale, vertices split per projection.
+    # uv_transform scales/offsets existing UVs (runtime error
+    # when absent). See SPEC "UVとテクスチャベイク".
     "geometry_has_uv": [(["geometry"], "bool")],
     "geometry_uv_planar": [(["geometry", "f32"], "geometry")],
     "geometry_uv_cylindrical": [(["geometry", "f32"],
                                  "geometry")],
+    "geometry_uv_spherical": [(["geometry"], "geometry")],
+    "geometry_uv_box": [(["geometry", "f32"], "geometry")],
     "geometry_uv_transform": [(["geometry", "f32", "f32",
                                 "f32", "f32"], "geometry")],
     #   geometry, scale_u, scale_v, offset_u, offset_v

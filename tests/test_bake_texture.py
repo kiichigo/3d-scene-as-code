@@ -436,6 +436,58 @@ def test_cli_end_to_end():
                   for i in range(0, len(rgba), 4)}
         check(lit in texels and (0, 0, 0, 255) in texels,
               "emissive stripe texels")
+        # globe (v0.87): spherical UVs bake with --wrap; the
+        # seam meridian wraps like the cylindrical one
+        out3 = os.path.join(td, "globe.glb")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             os.path.join(ROOT, "examples",
+                          "uv_projections.scene"),
+             "--geometry", "globe", "--size", "512", "--wrap",
+             "-o", out3],
+            capture_output=True, text=True, cwd=ROOT)
+        check(r.returncode == 0, r.stdout + r.stderr)
+        check("materials -> 1" in r.stdout,
+              f"globe collapse report: {r.stdout}")
+        with open(os.path.join(td, "globe.png"), "rb") as f:
+            w, h, rgba = decode_png(f.read())
+        check((w, h) == (512, 512), "globe PNG size")
+        texels = {tuple(rgba[i:i + 4])
+                  for i in range(0, len(rgba), 4)}
+        ice = linear_to_srgb255((0.85, 0.88, 0.90)) + (255,)
+        check(ice in texels, "globe ice-cap texel")
+        check(any(t[2] > t[0] and t[2] > 100 for t in texels),
+              "globe ocean texel")
+        check(any(t[1] > t[2] and t[1] > 80 for t in texels),
+              "globe land texel")
+        # polar rows are ice across the whole width
+        top = [pixel(rgba, 512, x, 4) for x in range(0, 512, 64)]
+        check(all(t == ice for t in top),
+              f"globe north polar row {top}")
+        # crate (v0.87): box UVs; six identical panels agree
+        # in uv space, so one texture dresses every side
+        out4 = os.path.join(td, "crate.glb")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "bake_texture.py"),
+             os.path.join(ROOT, "examples",
+                          "uv_projections.scene"),
+             "--geometry", "crate", "--size", "256",
+             "-o", out4],
+            capture_output=True, text=True, cwd=ROOT)
+        check(r.returncode == 0, r.stdout + r.stderr)
+        check("6 materials -> 1" in r.stdout,
+              f"crate collapse report: {r.stdout}")
+        with open(os.path.join(td, "crate.png"), "rb") as f:
+            w, h, rgba = decode_png(f.read())
+        batten = linear_to_srgb255((0.22, 0.13, 0.06)) + (255,)
+        texels = {tuple(rgba[i:i + 4])
+                  for i in range(0, len(rgba), 4)}
+        check(batten in texels, "crate batten texel")
+        center = pixel(rgba, 256, 128, 128)
+        check(center[3] == 255 and center[0] > center[2],
+              f"crate plank texel {center}")
         # missing geometry name is a clean error
         r = subprocess.run(
             [sys.executable,

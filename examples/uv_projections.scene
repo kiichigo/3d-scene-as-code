@@ -1,0 +1,149 @@
+// Spherical and box UV projections (v0.87).
+//
+// geometry_uv_spherical(g): latitude/longitude about the
+// origin -- u = atan2(z, x) / (2 pi) as cylindrical, v =
+// acos(y / r) / pi (0 at the +Y pole, 1 at -Y). Already in
+// [0, 1]^2, so no scale argument. The u seam sits on the -X
+// meridian exactly as cylindrical, so the bake tool's --wrap
+// applies unchanged; at the poles u is degenerate and the
+// pole triangles pinch (usual lat-long behavior). Assign in
+// local space centered on the origin, then place the piece:
+// transforms preserve UVs.
+//
+// geometry_uv_box(g, scale): per-face dominant-axis
+// projection (DCC "box mapping"). Each face projects along
+// its normal's largest component, oriented so the texture
+// reads unmirrored from outside; all faces share one texture
+// space. That is the tiling-texture form: baking per-face
+// colors through it only works when the pattern agrees in uv
+// space on every face -- the crate below is built from six
+// identical panels precisely so it does. Vertices split per
+// projection (a sharp box 8 -> 24), so geometry_closed reads
+// false afterwards; check closedness before assigning.
+//
+//   python3 tools/bake_texture.py examples/uv_projections.scene \
+//       --geometry globe --size 512 --wrap
+//   python3 tools/bake_texture.py examples/uv_projections.scene \
+//       --geometry crate --size 256
+
+import "../lib/procedural.scene";
+
+// One crate panel in local space: planks along x stacked in y,
+// outward normal +Z, thickness centered on z = 0. The pattern
+// is a function of panel-local coordinates only, so all six
+// panels carry the same picture and box projection maps them
+// onto the same uv region with agreeing colors.
+compound crate_panel(size: f32, planks: f32) -> (parts: geometry) {
+  require "size > 0" size > 0.0;
+  require "planks >= 1" planks >= 1.0;
+  let plank_h = size / planks;
+  let boards = collect j in range(planks) {
+    let cy = (j + 0.5 - planks * 0.5) * plank_h;
+    let grain = wood_factor(vec3(0.0, cy, 0.0),
+                            6.0 / size, 11.0 + j * 7.0).v;
+    let tint = 0.85 + 0.3 * hash01(vec3(j, 0.0, 0.0), 5.0);
+    let color = color_lerp(vec3(0.30, 0.18, 0.08),
+                           vec3(0.55, 0.38, 0.20),
+                           grain).color * tint;
+    geometry_material(
+      mat4_translation(vec3(0.0, cy, 0.0))
+        * geometry_box(vec3(size, plank_h - 0.006, 0.04)),
+      color, 1.0, 0.7)
+  };
+  // Two vertical battens on the outer face, darker wood.
+  let battens = collect s in range(2.0) {
+    let cx = (s - 0.5) * size * 0.72;
+    geometry_material(
+      mat4_translation(vec3(cx, 0.0, 0.035))
+        * geometry_box(vec3(0.09, size, 0.03)),
+      vec3(0.22, 0.13, 0.06), 1.0, 0.75)
+  };
+  return boards + battens;
+}
+
+scene {
+  note "globe" "voxel continents on a sphere core; spherical UV, bake with --wrap";
+  note "crate" "six identical plank panels; box UV maps every side onto one texture";
+
+  // Globe: small tangent boxes colored by 3D noise of the
+  // direction (continents), over an ocean-colored sphere core
+  // that fills the gaps and poles. The color field is
+  // continuous in 3D, so the baked texture wraps at the seam.
+  let radius = 0.5;
+  let lons = 36.0;
+  let lats = 18.0;
+  let core = geometry_material(
+    geometry_sphere(radius, lons, lats),
+    vec3(0.04, 0.12, 0.30), 1.0, 0.35);
+  assert "core closed before uv" geometry_closed(core);
+  let tiles = collect k in range(lons * lats) {
+    let i = mod(k, lons);
+    let j = floor(k / lons);
+    let theta = tau * i / lons;
+    let phi = -pi * 0.5 + pi * (j + 0.5) / lats;
+    let dir = vec3(cos(phi) * cos(theta), sin(phi),
+                   cos(phi) * sin(theta));
+    let east = vec3(-sin(theta), 0.0, cos(theta));
+    let north = vec3(-sin(phi) * cos(theta), cos(phi),
+                     -sin(phi) * sin(theta));
+    let w = tau * radius * cos(phi) / lons * 1.05;
+    let h = pi * radius / lats * 1.05;
+    let n = fbm_f32(dir * 2.3 + vec3(5.0, 3.0, 1.0), 7.0).v;
+    let land = n > 0.54;
+    let ice = abs(dir.y) > 0.86;
+    let land_color = color_lerp(vec3(0.10, 0.28, 0.08),
+                                vec3(0.45, 0.35, 0.16),
+                                abs(dir.y)).color;
+    let ocean_color = color_lerp(vec3(0.03, 0.10, 0.28),
+                                 vec3(0.06, 0.22, 0.42),
+                                 n).color;
+    let color = if ice { vec3(0.85, 0.88, 0.90) }
+                else { if land { land_color }
+                       else { ocean_color } };
+    geometry_material(
+      mat4_basis(east, north, dir, dir * radius)
+        * geometry_box(vec3(w, h, 0.05)),
+      color, 1.0, 0.5)
+  };
+  let globe = geometry_uv_spherical(core + tiles);
+  assert "globe has uv" geometry_has_uv(globe);
+  assert "globe material coverage"
+    geometry_unmaterialed_face_count(globe) == 0.0;
+  assert "globe faces" geometry_face_count(globe)
+    == 1224.0 + lons * lats * 12.0;
+
+  // Crate: the same panel on all six sides. Box projection
+  // orients each side's texture unmirrored from outside, and
+  // because the panels are identical the colors agree in uv
+  // space, so one baked texture dresses every side.
+  let size = 0.9;
+  let panel = crate_panel(size, 5.0).parts;
+  let half = size * 0.5;
+  let crate_pieces =
+    mat4_translation(vec3(0.0, 0.0, half)) * panel
+    + mat4_translation(vec3(0.0, 0.0, -half))
+        * mat4_rotation_y(pi) * panel
+    + mat4_translation(vec3(half, 0.0, 0.0))
+        * mat4_rotation_y(pi * 0.5) * panel
+    + mat4_translation(vec3(-half, 0.0, 0.0))
+        * mat4_rotation_y(-pi * 0.5) * panel
+    + mat4_translation(vec3(0.0, half, 0.0))
+        * mat4_rotation_x(-pi * 0.5) * panel
+    + mat4_translation(vec3(0.0, -half, 0.0))
+        * mat4_rotation_x(pi * 0.5) * panel;
+  let crate = geometry_uv_transform(
+    geometry_uv_box(crate_pieces, 1.0 / size),
+    1.0, 1.0, 0.5, 0.5);
+  assert "crate has uv" geometry_has_uv(crate);
+  assert "crate material coverage"
+    geometry_unmaterialed_face_count(crate) == 0.0;
+  assert "crate faces" geometry_face_count(crate) == 504.0;
+  // 42 boxes, each corner split across 3 projections.
+  assert "crate split vertices"
+    geometry_vertex_count(crate) == 1008.0;
+
+  geometry "globe" mat4_translation(vec3(-0.85, 0.55, 0.0))
+    * globe;
+  geometry "crate" mat4_translation(vec3(0.85, 0.45, 0.0))
+    * crate;
+}

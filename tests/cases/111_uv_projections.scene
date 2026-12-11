@@ -1,0 +1,38 @@
+// Spherical and box UV projections (v0.87).
+// Spherical: latitude/longitude about the origin, u as
+// cylindrical, v = acos(y/r)/pi (0 at +Y pole, 1 at -Y),
+// already in [0, 1]^2 so no scale argument; vertices are not
+// split, so index watertightness survives. A vertex at the
+// origin has no direction and gets (0, 0.5).
+// Box: per-face dominant-axis projection; a vertex shared by
+// faces with different projections splits (sharp box 8 -> 24
+// vertices), so geometry_closed reads false afterwards --
+// check closedness before assigning. Face material / path
+// slots ride through the split.
+scene {
+  let sph = geometry_sphere(1.0, 4.0, 2.0);
+  output geometry_closed(sph);
+  let sph_uv = geometry_uv_spherical(sph);
+  output geometry_has_uv(sph_uv);
+  output geometry_closed(sph_uv);
+  output geometry_vertex_count(sph_uv);
+
+  let bx = geometry_prefix(
+    geometry_material(geometry_box(vec3(2.0, 2.0, 2.0)),
+                      vec3(0.5, 0.25, 0.125), 1.0, 0.5),
+    "crate");
+  output geometry_closed(bx);
+  let bx_uv = geometry_uv_transform(
+    geometry_uv_box(bx, 0.5), 1.0, 1.0, 0.5, 0.5);
+  output geometry_has_uv(bx_uv);
+  output geometry_closed(bx_uv);
+  output geometry_vertex_count(bx_uv);
+  output geometry_face_count(bx_uv);
+  output geometry_count_path(bx_uv, "crate");
+
+  let disc = geometry_uv_spherical(geometry_disc(1.0, 4.0));
+
+  geometry "sphere" sph_uv;
+  geometry "box" bx_uv;
+  geometry "disc" disc;
+}

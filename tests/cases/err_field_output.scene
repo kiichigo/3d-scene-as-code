@@ -1,0 +1,3 @@
+scene {
+  output field_sphere(1.0);
+}

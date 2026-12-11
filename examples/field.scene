@@ -1,0 +1,97 @@
+// Signed distance fields (v0.13): shapes written as field
+// expressions -- primitives, CSG, smooth blends (metaballs),
+// domain repetition -- and extracted to meshes with
+// field_to_geometry. The author never manages topology: no seams,
+// no welding, no vertex lists. Closedness, volume and bounds are
+// asserted from the extracted mesh itself, and field_eval checks
+// distances at known points.
+//
+// Extraction resolution is cells along the longest axis of the
+// extraction box; the box must contain the shape with margin or
+// the mesh is open where the surface crosses the box.
+
+import "../lib/field.scene";
+
+scene {
+  // Three metaball creatures: standard / melty (large blend k) /
+  // small (tight blend). Same compound, parameters only.
+  let c1 = creature(0.55, 0.25).shape;
+  let g1 = field_to_geometry(c1, vec3(-0.65, -0.18, -1.15),
+                             vec3(0.65, 1.42, 1.10), 56.0);
+  assert "creature is closed" geometry_closed(g1);
+  assert "creature volume" geometry_volume(g1) > 0.35;
+  assert "ear tip height from geometry"
+    abs(geometry_bounds_max(g1).y - 1.20) < 0.05;
+  assert "body center is inside"
+    field_eval(c1, vec3(0.0, 0.47, 0.0)) < 0.0;
+  assert "far point is outside"
+    field_eval(c1, vec3(0.0, 0.47, 2.0)) > 0.5;
+
+  let c2 = creature(0.50, 0.55).shape;
+  let g2 = field_to_geometry(c2, vec3(-0.65, -0.18, -1.15),
+                             vec3(0.65, 1.42, 1.10), 56.0);
+  assert "melty creature is closed" geometry_closed(g2);
+  // A larger blend radius bulges the surface outward between
+  // parts: at the neck midpoint the smooth union distance is
+  // smaller than the hard union distance.
+  let neck_a = mat4_translation(vec3(-0.6, 0.0, 0.0))
+    * field_sphere(0.8);
+  let neck_b = mat4_translation(vec3(0.6, 0.0, 0.0))
+    * field_sphere(0.8);
+  assert "smooth union bulges (metaball)"
+    field_eval(field_smooth_union(neck_a, neck_b, 0.5),
+               vec3(0.0, 0.0, 0.0))
+    < field_eval(field_union(neck_a, neck_b), vec3(0.0, 0.0, 0.0));
+
+  let c3 = creature(0.38, 0.15).shape;
+  let g3 = field_to_geometry(c3, vec3(-0.50, -0.14, -0.90),
+                             vec3(0.50, 1.00, 0.85), 48.0);
+  assert "small creature is closed" geometry_closed(g3);
+  assert "small creature volume scales down"
+    geometry_volume(g3) < geometry_volume(g1);
+
+  // Strut lattice block: an infinite repeated field intersected
+  // with a rounded box, so the cut faces are flat and the mesh
+  // closes. Repeat periodicity is checked by evaluating the same
+  // relative point one cell apart.
+  let lat = lattice(0.38, 0.055).shape;
+  assert "lattice field is periodic"
+    abs(field_eval(lat, vec3(0.10, 0.05, -0.07))
+        - field_eval(lat, vec3(0.48, 0.05, -0.07))) < 0.0001;
+  let block = field_intersect(
+    lat, field_offset(field_box(vec3(1.14, 1.14, 1.14)), 0.04));
+  let lg = field_to_geometry(block, vec3(-0.72, -0.72, -0.72),
+                             vec3(0.72, 0.72, 0.72), 56.0);
+  assert "lattice block is closed" geometry_closed(lg);
+  assert "lattice block size from geometry"
+    abs(geometry_bounds_max(lg).x - 0.61) < 0.03;
+  assert "lattice is mostly air"
+    geometry_volume(lg) < 0.35;
+
+  // CSG: a rounded block drilled by a cylinder and scooped by a
+  // sphere -- the boolean the geometry type does not have, written
+  // as field subtraction.
+  let drilled = field_smooth_subtract(
+    field_offset(field_box(vec3(0.90, 0.90, 0.90)), 0.10),
+    field_cylinder(0.22, 1.60)
+      + mat4_translation(vec3(0.0, 0.55, 0.0)) * field_sphere(0.42),
+    0.06);
+  let dg = field_to_geometry(drilled, vec3(-0.72, -0.72, -0.72),
+                             vec3(0.72, 0.72, 0.72), 56.0);
+  assert "drilled block is closed" geometry_closed(dg);
+  assert "drill hole center is outside the solid"
+    field_eval(drilled, vec3(0.0, 0.0, 0.0)) > 0.0;
+  assert "block corner region is inside"
+    field_eval(drilled, vec3(0.40, -0.40, 0.40)) < 0.0;
+
+  geometry "creature"
+    mat4_translation(vec3(-1.85, 0.05, -0.20)) * g1;
+  geometry "creature_melty"
+    mat4_translation(vec3(-0.55, 0.05, 0.30)) * g2;
+  geometry "creature_small"
+    mat4_translation(vec3(0.45, 0.05, 0.85)) * g3;
+  geometry "lattice"
+    mat4_translation(vec3(1.75, 0.62, -0.75)) * lg;
+  geometry "drilled"
+    mat4_translation(vec3(1.65, 0.56, 0.80)) * dg;
+}

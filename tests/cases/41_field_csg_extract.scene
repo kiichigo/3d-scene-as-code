@@ -1,0 +1,62 @@
+// Field CSG / blends / repetition, collect-as-union, and mesh
+// extraction (closedness, volume, bounds from the extracted mesh).
+scene {
+  let a = mat4_translation(vec3(-0.6, 0.0, 0.0)) * field_sphere(0.8);
+  let b = mat4_translation(vec3(0.6, 0.0, 0.0)) * field_sphere(0.8);
+  // Midpoint: hard union distance is 0.6 - 0.8 = -0.2; the smooth
+  // union bulges to -0.2 - k/4 = -0.325 for k = 0.5 (metaball).
+  output field_eval(field_union(a, b), vec3(0.0, 0.0, 0.0));
+  output field_eval(field_smooth_union(a, b, 0.5), vec3(0.0, 0.0, 0.0));
+  output field_eval(a + b, vec3(0.0, 0.0, 0.0));
+  // Intersect keeps only the overlap lens; subtract carves b out.
+  output field_eval(field_intersect(a, b), vec3(-0.6, 0.0, 0.0));
+  output field_eval(field_subtract(a, b), vec3(0.0, 0.0, 0.0));
+  assert "subtracted region is outside"
+    field_eval(field_subtract(a, b), vec3(0.6, 0.0, 0.0)) > 0.0;
+  // Offset grows the shape by r.
+  output field_eval(field_offset(field_sphere(1.0), 0.5),
+                    vec3(0.0, 0.0, 0.0));
+  // Domain repetition along X only.
+  let rep = field_repeat(field_sphere(0.3), vec3(1.0, 0.0, 0.0));
+  output field_eval(rep, vec3(1.0, 0.0, 0.0));
+  output field_eval(rep, vec3(0.5, 0.0, 0.0));
+  output field_eval(rep, vec3(2.0, 0.4, 0.0));
+  // collect over fields unions them.
+  let row = collect i in range(3.0) {
+    mat4_translation(vec3(i * 1.5 - 1.5, 0.0, 0.0)) * field_sphere(0.5)
+  };
+  output field_eval(row, vec3(-1.5, 0.0, 0.0));
+  output field_eval(row, vec3(0.75, 0.0, 0.0));
+  // Extraction: unit sphere at 32 cells.
+  let g = field_to_geometry(field_sphere(1.0),
+                            vec3(-1.3, -1.3, -1.3),
+                            vec3(1.3, 1.3, 1.3), 32.0);
+  output geometry_vertex_count(g);
+  output geometry_face_count(g);
+  output geometry_closed(g);
+  output geometry_bounds_min(g);
+  output geometry_bounds_max(g);
+  assert "extracted sphere volume near 4.19"
+    abs(geometry_volume(g) - 4.18879) < 0.05;
+  // Extraction of a CSG solid: box minus sphere stays closed and
+  // loses volume.
+  let carved = field_subtract(field_box(vec3(2.0, 2.0, 2.0)),
+                              field_sphere(0.9));
+  let cg = field_to_geometry(carved, vec3(-1.3, -1.3, -1.3),
+                             vec3(1.3, 1.3, 1.3), 40.0);
+  output geometry_closed(cg);
+  assert "carved box volume below box volume"
+    geometry_volume(cg) < 8.0;
+  assert "carved box volume above half"
+    geometry_volume(cg) > 4.0;
+  // A surface crossing the extraction box leaves the mesh open.
+  let clipped = field_to_geometry(field_sphere(1.0),
+                                  vec3(-0.9, -0.9, -0.9),
+                                  vec3(0.9, 0.9, 0.9), 24.0);
+  output geometry_closed(clipped);
+  // Degenerate extraction bounds yield the empty geometry.
+  let none = field_to_geometry(field_sphere(1.0), vec3(0.0),
+                               vec3(0.0), 16.0);
+  output geometry_face_count(none);
+  output geometry_closed(none);
+}

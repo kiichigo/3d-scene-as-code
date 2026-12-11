@@ -1,0 +1,46 @@
+// Field primitives: signed distances at known points (negative
+// inside), plus domain transforms.
+scene {
+  let s = field_sphere(1.0);
+  output field_eval(s, vec3(0.0, 0.0, 0.0));
+  output field_eval(s, vec3(2.0, 0.0, 0.0));
+  output field_eval(s, vec3(0.0, 0.0, 1.0));
+  let b = field_box(vec3(2.0, 2.0, 2.0));
+  output field_eval(b, vec3(0.0, 0.0, 0.0));
+  output field_eval(b, vec3(2.0, 0.0, 0.0));
+  output field_eval(b, vec3(2.0, 2.0, 0.0));
+  let t = field_torus(1.0, 0.25);
+  output field_eval(t, vec3(1.0, 0.0, 0.0));
+  output field_eval(t, vec3(0.0, 0.0, 0.0));
+  output field_eval(t, vec3(1.25, 0.0, 0.0));
+  let cap = field_capsule(vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0),
+                          0.5);
+  output field_eval(cap, vec3(0.0, 0.0, 0.0));
+  output field_eval(cap, vec3(1.0, 0.0, 0.0));
+  output field_eval(cap, vec3(0.0, 2.0, 0.0));
+  let cyl = field_cylinder(0.5, 2.0);
+  output field_eval(cyl, vec3(0.0, 0.0, 0.0));
+  output field_eval(cyl, vec3(0.0, 2.0, 0.0));
+  output field_eval(cyl, vec3(1.5, 0.0, 0.0));
+  // The plane normal is normalized: (0,2,0) behaves as +Y.
+  let pl = field_plane(vec3(0.0, 2.0, 0.0), 0.3);
+  output field_eval(pl, vec3(0.0, 0.0, 0.0));
+  output field_eval(pl, vec3(0.0, 1.0, 0.0));
+  // Empty field is +inf everywhere (the union identity).
+  assert "empty field is far away"
+    field_eval(field_empty(), vec3(0.0, 0.0, 0.0)) > 1000.0;
+  assert "union with empty is identity"
+    abs(field_eval(field_empty() + s, vec3(2.0, 0.0, 0.0)) - 1.0)
+      < 0.0001;
+  // Domain transforms: translation, uniform and non-uniform scale.
+  let moved = mat4_translation(vec3(3.0, 0.0, 0.0)) * s;
+  output field_eval(moved, vec3(3.0, 0.0, 0.0));
+  output field_eval(moved, vec3(0.0, 0.0, 0.0));
+  let big = mat4_scale(vec3(2.0)) * s;
+  output field_eval(big, vec3(0.0, 0.0, 0.0));
+  output field_eval(big, vec3(2.0, 0.0, 0.0));
+  let ellipsoid = mat4_scale(vec3(2.0, 1.0, 1.0)) * s;
+  output field_eval(ellipsoid, vec3(2.0, 0.0, 0.0));
+  output field_eval(ellipsoid, vec3(0.0, 2.0, 0.0));
+  output field_eval(ellipsoid, vec3(0.0, 0.0, 0.0));
+}

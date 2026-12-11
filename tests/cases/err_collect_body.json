@@ -1,1 +1,1 @@
-{"error_contains": "collect body must produce an instances, splats or geometry value"}
+{"error_contains": "collect body must produce an instances, splats, geometry or field value"}

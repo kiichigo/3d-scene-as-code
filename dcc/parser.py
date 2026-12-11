@@ -7,7 +7,7 @@ Grammar (v0.6):
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
   type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-              | 'geometry'
+              | 'geometry' | 'field'
   scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
                 -- the optional parameter is the evaluation time, an
                    explicit input (static scenes omit it)
@@ -48,7 +48,8 @@ Grammar (v0.6):
 from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
-TYPES = {"f32", "bool", "vec3", "mat4", "instances", "splats", "geometry"}
+TYPES = {"f32", "bool", "vec3", "mat4", "instances", "splats",
+         "geometry", "field"}
 
 
 class Parser:
@@ -147,7 +148,7 @@ class Parser:
             if tt.kind != "ident" or tt.text not in TYPES:
                 self.error(
                     f"expected a type (f32, bool, vec3, mat4, instances, splats, "
-                    "geometry), "
+                    "geometry, field), "
                     f"got '{tt.text}'", tt)
             ports.append(A.Port(name.text, tt.text, name.line, name.col))
             if not self.accept_sym(","):

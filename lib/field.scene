@@ -1,0 +1,61 @@
+// Signed-distance-field parts (v0.13): shapes written as field
+// expressions -- primitives, CSG, smooth blends, domain repetition
+// -- composed as field values. No topology is managed here; the
+// caller extracts a mesh with field_to_geometry when one is needed.
+
+// One ear: a capsule leaning outward. side is -1 (left) or +1.
+compound ear(side: f32) -> (shape: field) {
+  return field_capsule(vec3(side * 0.28, 1.68, 0.72),
+                       vec3(side * 0.44, 2.04, 0.60), 0.13);
+}
+
+// A metaball creature facing +Z, feet near y = 0, ear tips near
+// y = 2.18, tail tip near z = -1.65, snout near z = 1.55 (unit
+// space, before the overall scale s). k is the smooth-union blend
+// radius: larger k melts the parts together more. The legs are a
+// collect (hard union among themselves) smooth-unioned as a group;
+// the eyes are smooth-subtracted sockets.
+compound creature(s: f32, k: f32) -> (shape: field) {
+  let body = mat4_translation(vec3(0.0, 0.85, 0.0))
+    * mat4_scale(vec3(0.75, 0.65, 0.95)) * field_sphere(1.0);
+  let head = mat4_translation(vec3(0.0, 1.35, 0.85))
+    * field_sphere(0.48);
+  let snout = mat4_translation(vec3(0.0, 1.20, 1.25))
+    * mat4_scale(vec3(0.30, 0.24, 0.30)) * field_sphere(1.0);
+  let tail = field_capsule(vec3(0.0, 1.00, -0.85),
+                           vec3(0.0, 1.45, -1.42), 0.16)
+    + mat4_translation(vec3(0.0, 1.50, -1.48)) * field_sphere(0.21);
+  let core = field_smooth_union(
+    field_smooth_union(
+      field_smooth_union(
+        field_smooth_union(body, head, k), snout, k),
+      ear(-1.0).shape + ear(1.0).shape, k),
+    tail, k);
+  let legs = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) < 0.5 { -1.0 } else { 1.0 };
+    let sz = if i < 2.0 { -1.0 } else { 1.0 };
+    field_capsule(vec3(sx * 0.45, 0.55, sz * 0.55),
+                  vec3(sx * 0.50, 0.10, sz * 0.60), 0.18)
+  };
+  let eyes = collect i in range(2.0) {
+    let sx = if i < 0.5 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * 0.20, 1.46, 1.26)) * field_sphere(0.09)
+  };
+  let shape = field_smooth_subtract(
+    field_smooth_union(core, legs, k), eyes, k * 0.5);
+  return mat4_scale(vec3(s)) * shape;
+}
+
+// A cubic strut lattice: three capsules through the origin (one
+// per axis) plus a node sphere, repeated with the given cell size.
+// The field is infinite; intersect it with a box (or extract with
+// finite bounds) to get a finite block.
+compound lattice(cell: f32, strut_r: f32) -> (shape: field) {
+  let h = cell * 0.5;
+  let struts = field_capsule(vec3(-h, 0.0, 0.0), vec3(h, 0.0, 0.0),
+                             strut_r)
+    + field_capsule(vec3(0.0, -h, 0.0), vec3(0.0, h, 0.0), strut_r)
+    + field_capsule(vec3(0.0, 0.0, -h), vec3(0.0, 0.0, h), strut_r)
+    + field_sphere(strut_r * 1.5);
+  return field_repeat(struts, vec3(cell));
+}

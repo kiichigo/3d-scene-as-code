@@ -63,6 +63,10 @@ python3 tools/export_usd.py examples/geometry.scene
 python3 tests/test_export_obj.py
 python3 tests/test_preview_geometry.py
 
+# SDF／メタボール（v0.13）: 場の式で書いてメッシュ抽出
+python3 tools/preview_geometry.py examples/field.scene -o build/field_mesh.png
+python3 tools/export_obj.py examples/field.scene
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply
@@ -99,7 +103,9 @@ scene {
   （形状名＋mat4の不変リスト。コンパウンドが部品集合を値として返せる）、
   `splats`（3Dガウシアンの不変リスト。手続き的に生成・合成できる）、
   `geometry`（インデックス付き三角形メッシュの不変値。生成操作を
-  合成して作り、生の頂点列は書かない）
+  合成して作り、生の頂点列は書かない）、
+  `field`（符号付き距離場の不変な式木。CSG・滑らかなブレンド・
+  繰り返しで形を書き、field_to_geometry でメッシュ抽出する）
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
   繰り返し配置をマージ、`instances_count(x)` で個数。
@@ -123,7 +129,11 @@ scene {
   bounds_min/bounds_max/volume/closed と生成操作
   geometry_box/sphere/cylinder/lathe_band/disc/torus/helix_tube/
   extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。
-  回転体はプロファイル式を collect で帯に積み、weld で溶接）
+  回転体はプロファイル式を collect で帯に積み、weld で溶接）、
+  field_empty/merge/transform/sphere/box/torus/capsule/cylinder/
+  plane/union/intersect/subtract/smooth_union/smooth_subtract/
+  offset/repeat/eval/to_geometry（`+` と collect マージは union。
+  抽出範囲と解像度 cells は明示引数）
 - `assert "ラベル" 式;` と書くと出力に行番号ではなくラベルが出て、
   f32比較の失敗時には両辺の値が表示される
 - `import "相対パス";` で他ファイルのコンパウンドを再利用できる
@@ -134,7 +144,10 @@ scene {
 - 出力は機械可読な行形式（`instance [name] <16 floats>` 等）で、
   数値アサーションで検証できる。フレーム列評価では
   `frame <i> t=<t>` 行が各フレームの前に出る
-- 実例：`examples/geometry.scene`（回転体の花瓶3種・螺旋手すり
+- 実例：`examples/field.scene`（メタボール生物3種・繰り返し
+  格子ブロック・CSG穴あきブロック。場の式で書き、抽出メッシュの
+  閉判定・体積・bounds と距離値を assert）、
+  `examples/geometry.scene`（回転体の花瓶3種・螺旋手すり
   チューブ・星型押し出しの塔・球と台座・トーラス。個数公式・
   bounds・閉判定・体積を assert、OBJ/USD Mesh へ出せる）、
   `examples/double_pendulum.scene`（二重振り子の数値積分。
@@ -160,7 +173,7 @@ scene {
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / pendulum / splats /
-  double_pendulum / geometry）。importして使う
+  double_pendulum / geometry / field）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース

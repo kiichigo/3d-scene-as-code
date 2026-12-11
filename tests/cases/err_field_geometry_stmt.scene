@@ -1,0 +1,3 @@
+scene {
+  geometry field_sphere(1.0);
+}

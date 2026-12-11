@@ -1,0 +1,4 @@
+scene {
+  let f = field_sphere(1.0) + geometry_box(vec3(1.0));
+  output field_eval(f, vec3(0.0));
+}

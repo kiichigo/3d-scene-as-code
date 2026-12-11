@@ -76,7 +76,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   instances を返す if や、else 側への if の入れ子も書ける
   （形状名の振り分け等に使える）。
 - `collect i in range(n) { ... }`：i は f32 で 0 から 1 刻み、
-  i < n の間繰り返す（n も f32）。本体は instances 型か splats 型か geometry 型の値を返す式
+  i < n の間繰り返す（n も f32）。本体は instances / splats / geometry / field 型の値を返す式
+  （field のマージは union）
   （let束縛を前置できる）。結果は全反復分のマージで、型は本体の型。
   n が非整数なら切り上げ回数になる（n=2.5 なら i=0,1,2 の3回）。
   n<=0 なら空集合。collect の入れ子も書ける（行×列の配置など）。
@@ -111,6 +112,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `instances` | 形状名＋mat4 の不変リスト（部品集合） |
 | `splats` | 3Dガウシアン（位置・共分散・不透明度・色）の不変リスト |
 | `geometry` | インデックス付き三角形メッシュの不変値（頂点位置＋面。法線は保持せず導出） |
+| `field` | 符号付き距離場の不変な式木（点→距離。内部で負）。抽出して geometry になる |
 
 演算子（これ以外は無い）：
 
@@ -126,6 +128,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 - `geometry`: `+`（マージ＝連結。溶接はしない）、
   `mat4 * geometry`（全体変換。鏡像変換では面の巻き方向が
   自動反転し外向きが保たれる）
+- `field`: `+`（union＝距離の min）、`mat4 * field`（ドメイン変換）
 
 定数：`pi`、`tau`（f32）。
 
@@ -260,6 +263,70 @@ assert "vase is closed" geometry_closed(vase);
 任意多角形プロファイルの押し出し・任意曲線の掃引も無い
 （配列型が無いため。正多角形・星型・円・螺旋に限定）。
 
+### field の作り方（符号付き距離場／メタボール）
+
+形状を「点→表面までの距離」の場として書く。内部で負、外部で
+正。位相（継ぎ目・溶接・閉性）の管理は無く、滑らかに融合した
+塊・格子・CSGで削った形が式で書ける。値は不変で、コンパウンド
+が値として返せる。場そのものを出力する文は無く、
+`field_to_geometry` でメッシュに抽出してから `geometry` 文で出す。
+
+プリミティブ（中心原点。box は全体寸法、cylinder/torus は軸Y）：
+
+- `field_sphere(radius)`
+- `field_box(size: vec3)`
+- `field_torus(path_radius, tube_radius)`
+- `field_capsule(a: vec3, b: vec3, radius)`：線分a-bの周りの
+  カプセル（a == b なら球）
+- `field_cylinder(radius, height)`：キャップ付き、y ∈ [-h/2, h/2]
+- `field_plane(normal: vec3, offset)`：半空間。
+  dot(normal, p) < offset が内部（法線は正規化される）
+
+合成と変形：
+
+- `field_empty()`：どこでも +inf の空の場（union の単位元）
+- `a + b` / `field_union(a, b)`：和集合。collect のマージも union
+- `field_intersect(a, b)`：共通部分
+- `field_subtract(a, b)`：a から b を削る（geometry 型に無い
+  ブーリアンがここでは書ける）
+- `field_smooth_union(a, b, k)`：滑らかな和集合（メタボール）。
+  k はブレンド半径で、継ぎ目が最大 k/4 膨らむ。k <= 0 は通常の和
+- `field_smooth_subtract(a, b, k)`：滑らかな差（くぼみ・眼窩等）
+- `field_offset(f, r)`：r だけ膨張（r < 0 で収縮）。箱の角丸めにも
+- `field_repeat(f, period: vec3)`：ドメイン繰り返し。
+  成分 <= 0 の軸は繰り返さない。形が1セルに収まるときのみ厳密
+- `m * f` / `field_transform(m, f)`：ドメイン変換。剛体＋一様
+  スケールでは距離も厳密。非一様スケールでは符号は厳密だが
+  距離は保守的な過小評価になる
+
+評価と抽出：
+
+- `field_eval(f, point: vec3) -> f32`：その点での符号付き距離。
+  既知点での検証（内部なら負）に使う
+- `field_to_geometry(f, min: vec3, max: vec3, cells) -> geometry`：
+  [min, max] の箱をグリッド評価してメッシュ抽出（マーチング
+  テトラ）。cells は最長軸の分割数（丸めて [1, 192] にクランプ、
+  他軸は比例分割）。抽出範囲は明示引数で、場が無限（平面・
+  繰り返し）でも有限の箱で切れる。表面が箱を横切るとそこで
+  開いたメッシュになるので、形を余裕を持って含む箱にして
+  `geometry_closed` で検証すること。細部は cells の解像度に
+  縛られる（細い部分は溶ける）。退化した箱（extent <= 0）は
+  空メッシュ
+
+```text
+// メタボール：2つの球を滑らかに融合して抽出
+let blob = field_smooth_union(
+  mat4_translation(vec3(-0.6, 0.0, 0.0)) * field_sphere(0.8),
+  mat4_translation(vec3(0.6, 0.0, 0.0)) * field_sphere(0.8), 0.5);
+let mesh = field_to_geometry(blob, vec3(-1.8, -1.2, -1.2),
+                             vec3(1.8, 1.2, 1.2), 64.0);
+assert "blob is closed" geometry_closed(mesh);
+geometry "blob" mesh;
+```
+
+`field_bounds` クエリは無い（場は無限になり得るため）。寸法は
+抽出したメッシュの `geometry_bounds_min/max` で測る。
+
 ### scene 文
 
 - `instance 式;`：mat4 なら単一インスタンス（名前なし）、
@@ -380,6 +447,27 @@ geometry_helix_tube(path_r, tube_r, height, turns, segments, sides)
     -> geometry
 geometry_extrude_polygon(sides, radius, height) -> geometry
 geometry_extrude_star(points, outer_r, inner_r, height) -> geometry
+
+field_empty() -> field                         // +inf everywhere
+field_merge(a, b) -> field                     // = field_union
+field_transform(m, a) -> field
+field_sphere(radius) -> field
+field_box(size: vec3) -> field                 // full size
+field_torus(path_r, tube_r) -> field           // axis Y
+field_capsule(a: vec3, b: vec3, radius) -> field
+field_cylinder(radius, height) -> field        // axis Y, capped
+field_plane(normal: vec3, offset) -> field     // half-space
+field_union(a, b) -> field
+field_intersect(a, b) -> field
+field_subtract(a, b) -> field
+field_smooth_union(a, b, k) -> field           // metaball blend
+field_smooth_subtract(a, b, k) -> field
+field_offset(f, r) -> field                    // grow / shrink
+field_repeat(f, period: vec3) -> field         // <= 0 axis: no repeat
+field_eval(f, point: vec3) -> f32              // signed distance
+field_to_geometry(f, min: vec3, max: vec3, cells) -> geometry
+    // marching-tetrahedra extraction; cells = divisions along the
+    // longest axis, clamped to [1, 192]
 ```
 
 回転の向き：右手系（軸の正方向を見て反時計回りが正）。
@@ -460,6 +548,13 @@ compound vase(height: f32, r_base: f32, r_belly: f32, r_neck: f32,
 compound column(height: f32, radius: f32, segments: f32)
     -> (parts: geometry, top_y: f32)
     // 円柱の軸＋箱の台座・柱頭（交差したまま重ねる）。底 y=0
+
+// lib/field.scene — SDF／メタボールの部品（v0.13）
+compound creature(s: f32, k: f32) -> (shape: field)
+    // メタボール生物（+Z向き、足元 y≈0、耳先 y≈2.18*s）。
+    // k はブレンド半径。抽出範囲は呼び出し側で決める
+compound lattice(cell: f32, strut_r: f32) -> (shape: field)
+    // 立方格子（無限に繰り返す場）。箱と intersect して有限化する
 
 // lib/double_pendulum.scene — 数値積分の振り子（RK4、dt=1/240、
 // checkpoint 240）。状態は出力ポートの束、step は純粋関数。
@@ -659,7 +754,8 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - 整数型、文字列型（形状名リテラル以外）、配列型
 - ミューテーション（再代入）、while ループ、再帰
   （状態遷移は fold で書く。履歴全体を返す scan は無い）
-- ブーリアン演算、任意多角形プロファイル／任意曲線スイープ
+- geometry 型のブーリアン演算（場のCSG field_subtract 等では
+  書ける）、任意多角形プロファイル／任意曲線スイープ
   （配列型が無いため）、頂点属性（色・UV・保持法線）、
   生の頂点列リテラル
 - 乱数（決定的評価）

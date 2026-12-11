@@ -11,6 +11,9 @@ Representation:
                covariance, opacity, color); same list discipline (v0.10)
   geometry  -> ptr to an immutable runtime mesh (vertex positions +
                face indices; normals derived, not stored) (v0.12)
+  field     -> ptr to an immutable runtime SDF expression tree
+               (primitives / CSG / blends / repeat / transform);
+               evaluated point -> signed distance (v0.13)
   compound outputs -> struct { ... } returned by value
 
 Each compound becomes an internal alwaysinline function; the scene block
@@ -29,6 +32,7 @@ IR_TYPE = {
     "instances": "ptr",
     "splats": "ptr",
     "geometry": "ptr",
+    "field": "ptr",
 }
 
 
@@ -168,6 +172,26 @@ class Codegen:
             "declare ptr @rt_geometry_extrude_star(float, float, float, "
             "float)",
             "declare void @rt_geometry_emit(ptr, ptr)",
+            "declare ptr @rt_field_empty()",
+            "declare ptr @rt_field_merge(ptr, ptr)",
+            "declare ptr @rt_field_transform(ptr, ptr)",
+            "declare ptr @rt_field_sphere(float)",
+            "declare ptr @rt_field_box(float, float, float)",
+            "declare ptr @rt_field_torus(float, float)",
+            "declare ptr @rt_field_capsule(float, float, float, "
+            "float, float, float, float)",
+            "declare ptr @rt_field_cylinder(float, float)",
+            "declare ptr @rt_field_plane(float, float, float, float)",
+            "declare ptr @rt_field_union(ptr, ptr)",
+            "declare ptr @rt_field_intersect(ptr, ptr)",
+            "declare ptr @rt_field_subtract(ptr, ptr)",
+            "declare ptr @rt_field_smooth_union(ptr, ptr, float)",
+            "declare ptr @rt_field_smooth_subtract(ptr, ptr, float)",
+            "declare ptr @rt_field_offset(ptr, float)",
+            "declare ptr @rt_field_repeat(ptr, float, float, float)",
+            "declare float @rt_field_eval(ptr, float, float, float)",
+            "declare ptr @rt_field_to_geometry(ptr, float, float, "
+            "float, float, float, float, float)",
             # simulation checkpoint cache (v0.11): lookup fills the
             # state buffer with the nearest cached state at or before
             # the target step and returns that step (0 = start over);
@@ -469,7 +493,8 @@ class Codegen:
 
     def gen_collect(self, fb, expr, env):
         """collect i in range(n) { body } -> merged set value
-        (instances / splats / geometry).
+        (instances / splats / geometry; for field, merge is union
+        and the empty field is the identity).
 
         Loop with an accumulator slot holding the instances built so far;
         each iteration merges the body value in. Pure from the language's
@@ -726,7 +751,8 @@ class Codegen:
             pred = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge"}[op]
             return self.binop(fb, f"fcmp {pred}", "float", a, b)
         if op in ("+", "-"):
-            if lt in ("instances", "splats", "geometry"):  # merge
+            if lt in ("instances", "splats", "geometry",
+                      "field"):  # merge (field: union)
                 t = fb.fresh("merged")
                 fb.emit(f"{t} = call ptr @rt_{lt}_merge(ptr {a}, "
                         f"ptr {b})")
@@ -744,7 +770,8 @@ class Codegen:
                 return self.mat4_mul(fb, a, b)
             if lt == "mat4" and rt == "vec3":
                 return self.transform(fb, a, b, point=True)
-            if lt == "mat4" and rt in ("instances", "splats", "geometry"):
+            if lt == "mat4" and rt in ("instances", "splats", "geometry",
+                                       "field"):
                 ptr = self.store_mat4(fb, a)
                 t = fb.fresh("xformed")
                 fb.emit(f"{t} = call ptr @rt_{rt}_transform(ptr {ptr}, "
@@ -1002,17 +1029,20 @@ class Codegen:
                     + f", ptr {ptr}, float {args[3]}, "
                     + ", ".join(f"float {c}" for c in color) + ")")
             return t
-        if name in ("instances_empty", "splats_empty", "geometry_empty"):
+        if name in ("instances_empty", "splats_empty", "geometry_empty",
+                    "field_empty"):
             t = fb.fresh("empty")
             fb.emit(f"{t} = call ptr @rt_{name}()")
             return t
-        if name in ("instances_merge", "splats_merge", "geometry_merge"):
+        if name in ("instances_merge", "splats_merge", "geometry_merge",
+                    "field_merge", "field_union", "field_intersect",
+                    "field_subtract"):
             t = fb.fresh("merged")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     f"ptr {args[1]})")
             return t
         if name in ("instances_transform", "splats_transform",
-                    "geometry_transform"):
+                    "geometry_transform", "field_transform"):
             ptr = self.store_mat4(fb, args[0])
             t = fb.fresh("xformed")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {ptr}, "
@@ -1072,5 +1102,37 @@ class Codegen:
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_{name}("
                     + ", ".join(f"float {a}" for a in args) + ")")
+            return t
+        if name in ("field_sphere", "field_torus", "field_cylinder"):
+            # all-float SDF primitives
+            t = fb.fresh("field")
+            fb.emit(f"{t} = call ptr @rt_{name}("
+                    + ", ".join(f"float {a}" for a in args) + ")")
+            return t
+        if name in ("field_smooth_union", "field_smooth_subtract",
+                    "field_offset"):
+            t = fb.fresh("field")
+            fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
+                    + (f"ptr {args[1]}, " if len(args) == 3 else "")
+                    + f"float {args[-1]})")
+            return t
+        if name in ("field_box", "field_repeat", "field_plane",
+                    "field_capsule", "field_eval",
+                    "field_to_geometry"):
+            # vec3 arguments are passed component-wise, like
+            # geometry_box / splats_one
+            flat = []
+            for arg, ty in zip(args, [a.ty for a in expr.args]):
+                if ty == "vec3":
+                    flat += [f"float {self.extract_n(fb, arg, i, 3)}"
+                             for i in range(3)]
+                elif ty == "field":
+                    flat.append(f"ptr {arg}")
+                else:
+                    flat.append(f"float {arg}")
+            t = fb.fresh("field")
+            ret = "float" if name == "field_eval" else "ptr"
+            fb.emit(f"{t} = call {ret} @rt_{name}("
+                    + ", ".join(flat) + ")")
             return t
         raise AssertionError(f"unknown builtin {name}")

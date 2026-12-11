@@ -1,0 +1,4 @@
+scene {
+  let f = field_union(field_sphere(1.0), 1.0);
+  output field_eval(f, vec3(0.0));
+}

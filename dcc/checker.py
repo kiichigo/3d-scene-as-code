@@ -1,7 +1,7 @@
 """Type checker. Annotates every expression node with .ty.
 
 Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-| 'geometry' | ('struct', compound_name).
+| 'geometry' | 'field' | ('struct', compound_name).
 The struct type is the multi-output result of a compound call; its fields
 are the compound's output ports. 'instances' is an immutable list of
 (shape name, mat4) pairs passed by value -- compounds return part sets
@@ -12,7 +12,11 @@ opacity, color), generated procedurally instead of fitted to photos.
 positions + face indices; normals are derived, not stored), built
 from high-level generation operations -- primitives, lathe bands,
 sweeps, extrusions -- composed as values, never from raw vertex
-lists written out in expressions.
+lists written out in expressions. 'field' (v0.13) is a signed
+distance field as an immutable expression tree (primitives, CSG,
+smooth blends, domain repetition, transforms): the author writes
+the shape as a field expression and field_to_geometry extracts a
+mesh, so topology management never appears in the authoring text.
 """
 import difflib
 import re
@@ -124,6 +128,41 @@ BUILTINS = {
     #   sides, radius, height; regular-polygon prism, capped
     "geometry_extrude_star": [(["f32"] * 4, "geometry")],
     #   points, outer radius, inner radius, height; capped
+    # Signed distance fields (v0.13). Primitives are centered at the
+    # origin like the geometry ones (box size is the full extent;
+    # cylinder/torus axis Y). CSG and smooth blends compose fields
+    # as values; + is union and collect unions, so the empty field
+    # (+inf everywhere) is the identity. There is no field_bounds:
+    # a field may be infinite (plane, repeat), so extraction bounds
+    # are explicit arguments to field_to_geometry.
+    "field_empty": [([], "field")],
+    "field_merge": [(["field", "field"], "field")],  # = union
+    "field_transform": [(["mat4", "field"], "field")],
+    "field_sphere": [(["f32"], "field")],              # radius
+    "field_box": [(["vec3"], "field")],                # full size
+    "field_torus": [(["f32", "f32"], "field")],
+    #   path radius, tube radius; axis Y
+    "field_capsule": [(["vec3", "vec3", "f32"], "field")],
+    #   segment endpoints a, b and radius (a == b is a sphere)
+    "field_cylinder": [(["f32", "f32"], "field")],
+    #   radius, height; capped, axis Y, y in [-h/2, h/2]
+    "field_plane": [(["vec3", "f32"], "field")],
+    #   normal, offset: inside where dot(normal, p) < offset
+    "field_union": [(["field", "field"], "field")],
+    "field_intersect": [(["field", "field"], "field")],
+    "field_subtract": [(["field", "field"], "field")],
+    "field_smooth_union": [(["field", "field", "f32"], "field")],
+    #   metaball blend; k is the blend radius (k <= 0 is hard union)
+    "field_smooth_subtract": [(["field", "field", "f32"], "field")],
+    "field_offset": [(["field", "f32"], "field")],
+    #   grow (r > 0) / shrink by r; rounds convex edges
+    "field_repeat": [(["field", "vec3"], "field")],
+    #   domain repetition; period component <= 0 = no repeat there
+    "field_eval": [(["field", "vec3"], "f32")],
+    #   signed distance at a point (negative inside); for asserts
+    "field_to_geometry": [(["field", "vec3", "vec3", "f32"], "geometry")],
+    #   field, min corner, max corner, cells along the longest axis
+    #   (rounded, clamped to [1, 192]); marching-tetrahedra extraction
 }
 
 # These take a shape name, which must be a string literal (a
@@ -327,6 +366,10 @@ class Checker:
                             hint = "; use 'instance <expr>;' for those"
                         elif ty == "splats":
                             hint = "; use 'splats <expr>;' for those"
+                        elif ty == "field":
+                            hint = ("; extract a mesh first with "
+                                    "field_to_geometry(<expr>, min, max, "
+                                    "cells)")
                         raise CompileError(
                             f"geometry statement expects a geometry "
                             f"value, got {type_name(ty)}{hint}",
@@ -350,6 +393,10 @@ class Checker:
                             hint = "; use 'instance <expr>;' for those"
                         elif ty == "geometry":
                             hint = "; use 'geometry <expr>;' for those"
+                        elif ty == "field":
+                            hint = ("; extract a mesh first with "
+                                    "field_to_geometry(<expr>, min, max, "
+                                    "cells)")
                         raise CompileError(
                             f"splats statement expects a splats value, "
                             f"got {type_name(ty)}{hint}",
@@ -363,6 +410,13 @@ class Checker:
                     raise CompileError(
                         "instance statement does not emit a geometry "
                         "value; use 'geometry <expr>;'",
+                        stmt.expr.line, stmt.expr.col)
+                elif ty == "field":
+                    raise CompileError(
+                        "instance statement does not emit a field "
+                        "value; extract a mesh with "
+                        "field_to_geometry(<expr>, min, max, cells) "
+                        "and emit that with 'geometry <expr>;'",
                         stmt.expr.line, stmt.expr.col)
                 elif ty == "instances":
                     if stmt.name is not None:
@@ -405,6 +459,13 @@ class Checker:
                         "output does not accept a geometry value; use "
                         "'geometry <expr>;' to emit it or "
                         "geometry_face_count(<expr>) for its size",
+                        stmt.expr.line, stmt.expr.col)
+                if ty == "field":
+                    raise CompileError(
+                        "output does not accept a field value; use "
+                        "field_eval(<expr>, point) for a distance or "
+                        "field_to_geometry(<expr>, min, max, cells) "
+                        "to extract a mesh",
                         stmt.expr.line, stmt.expr.col)
             elif isinstance(stmt, A.Assert):
                 ty = self._check_expr(stmt.expr, env)
@@ -510,10 +571,12 @@ class Checker:
             inner = dict(env)
             inner[expr.var] = "f32"
             body_ty = self._check_expr(expr.body, inner)
-            if body_ty not in ("instances", "splats", "geometry"):
+            if body_ty not in ("instances", "splats", "geometry",
+                               "field"):
                 raise CompileError(
-                    f"collect body must produce an instances, splats "
-                    f"or geometry value, got {type_name(body_ty)}",
+                    f"collect body must produce an instances, splats, "
+                    f"geometry or field value, got "
+                    f"{type_name(body_ty)}",
                     expr.body.line, expr.body.col)
             return body_ty
         if isinstance(expr, A.Fold):
@@ -544,7 +607,8 @@ class Checker:
     def _is_cacheable_type(self, ty):
         """Checkpoint states / captured parameters must serialize to
         plain bytes: numbers, bools, vectors, matrices, and structs of
-        those. instances/splats/geometry are runtime values and cannot."""
+        those. instances/splats/geometry/field are runtime values
+        and cannot."""
         if ty in ("f32", "bool", "vec3", "mat4"):
             return True
         if isinstance(ty, tuple):
@@ -636,7 +700,7 @@ class Checker:
                     f"fold checkpoint state must be numeric "
                     f"(f32/bool/vec3/mat4 or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
-                    f"instances/splats/geometry cannot be "
+                    f"instances/splats/geometry/field cannot be "
                     f"checkpoint-cached",
                     expr.initial.line, expr.initial.col)
             captured = []
@@ -761,6 +825,8 @@ class Checker:
                 result = "splats"  # merge (concatenation)
             elif op == "+" and lt == rt == "geometry":
                 result = "geometry"  # merge (concatenation)
+            elif op == "+" and lt == rt == "field":
+                result = "field"  # union (min of distances)
         elif op == "*":
             if lt == rt == "f32":
                 result = "f32"
@@ -776,6 +842,8 @@ class Checker:
                 result = "splats"  # transform whole set
             elif lt == "mat4" and rt == "geometry":
                 result = "geometry"  # transform whole mesh
+            elif lt == "mat4" and rt == "field":
+                result = "field"  # transform the domain
         elif op == "/":
             if lt == rt == "f32":
                 result = "f32"

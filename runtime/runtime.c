@@ -51,6 +51,12 @@
  * "geometry <name> <vcount> <fcount>" header followed by vertex and
  * face lines. See the geometry section below for the full design.
  *
+ * Field (v0.13): signed distance fields as a value type -- an
+ * immutable expression tree (primitives, CSG, smooth blends,
+ * domain repetition, transforms) evaluated point -> distance.
+ * field_to_geometry extracts a mesh via marching tetrahedra.
+ * See the field section below for the full design.
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -964,6 +970,552 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
     emitted_geometries++;
     emitted_geometry_verts += a->vcount;
     emitted_geometry_faces += a->fcount;
+}
+
+/* ---- field values (v0.13): signed distance fields ----
+ *
+ * A field value is an immutable expression tree for a signed
+ * distance function: point -> distance to the surface (negative
+ * inside). This is the volume/metaball answer to "mesh construction
+ * is a different beast from transform hierarchies": the author
+ * writes the shape as a field expression -- primitives combined
+ * with CSG (union / intersect / subtract), smooth blends
+ * (metaballs), domain repetition and transforms -- and topology
+ * management (seams, welding, closedness) never appears in the
+ * authoring text. field_to_geometry extracts a mesh by sampling
+ * the field on a grid and running marching tetrahedra; the result
+ * is an ordinary geometry value, so bounds / volume / closed
+ * queries and the OBJ/USD exporters apply unchanged.
+ *
+ * Why an expression tree as the value (not a compound-as-function):
+ * the language has no function values, so a compound cannot be
+ * passed to an extractor. A tree is a plain immutable value like
+ * instances/splats/geometry: compounds return fields, collect
+ * unions them (collect merge for fields is union; the empty field
+ * is +inf everywhere, the union identity), mat4 * field transforms
+ * the domain. Evaluation is a tree walk per sample point; the
+ * compound boundaries that built the tree are already erased by
+ * inlining, and the tree itself is data, not code.
+ *
+ * Distance exactness: primitives are exact SDFs. CSG min/max and
+ * smooth-min are the standard approximations (sign is exact for
+ * hard CSG; smooth union bulges by up to k/4 at the blend, which
+ * is the metaball look). Repeat is exact only when the shape fits
+ * in one cell. Transform evaluates the child at the inverse-mapped
+ * point and scales the distance by the smallest column length of
+ * the matrix: exact for rigid + uniform scale, a conservative
+ * underestimate otherwise (sign stays exact, which is what mesh
+ * extraction mostly needs; interpolation accuracy degrades under
+ * strong non-uniform scale).
+ *
+ * Extraction bounds are explicit (field_to_geometry takes min/max
+ * corners): a field may be infinite (plane, repeat), so there is
+ * no field_bounds query. If the surface crosses the extraction
+ * box the mesh is open there; authors leave a margin and assert
+ * geometry_closed.
+ */
+
+enum {
+    FIELD_EMPTY, FIELD_SPHERE, FIELD_BOX, FIELD_TORUS, FIELD_CAPSULE,
+    FIELD_CYLINDER, FIELD_PLANE, FIELD_UNION, FIELD_INTERSECT,
+    FIELD_SUBTRACT, FIELD_SMOOTH_UNION, FIELD_SMOOTH_SUBTRACT,
+    FIELD_OFFSET, FIELD_REPEAT, FIELD_TRANSFORM
+};
+
+typedef struct RtField {
+    int kind;
+    float p[8];            /* per-kind parameters (see constructors) */
+    float inv[16];         /* FIELD_TRANSFORM: inverse matrix */
+    struct RtField *a, *b; /* children; b only for binary ops */
+} RtField;
+
+static RtField *field_node(int kind, RtField *a, RtField *b) {
+    RtField *f = calloc(1, sizeof(RtField));
+    f->kind = kind;
+    f->a = a;
+    f->b = b;
+    return f;
+}
+
+static float field_smin(float a, float b, float k) {
+    if (k <= 0.0f) return a < b ? a : b;
+    float h = 0.5f + 0.5f * (b - a) / k;
+    h = h < 0.0f ? 0.0f : (h > 1.0f ? 1.0f : h);
+    return b + (a - b) * h - k * h * (1.0f - h);
+}
+
+static float field_eval(const RtField *f, float x, float y, float z) {
+    switch (f->kind) {
+    case FIELD_EMPTY:
+        return INFINITY;
+    case FIELD_SPHERE:
+        return sqrtf(x * x + y * y + z * z) - f->p[0];
+    case FIELD_BOX: {
+        float qx = fabsf(x) - f->p[0];
+        float qy = fabsf(y) - f->p[1];
+        float qz = fabsf(z) - f->p[2];
+        float ox = qx > 0.0f ? qx : 0.0f;
+        float oy = qy > 0.0f ? qy : 0.0f;
+        float oz = qz > 0.0f ? qz : 0.0f;
+        float outside = sqrtf(ox * ox + oy * oy + oz * oz);
+        float m = qx > qy ? qx : qy;
+        m = m > qz ? m : qz;
+        return outside + (m < 0.0f ? m : 0.0f);
+    }
+    case FIELD_TORUS: {
+        float qx = sqrtf(x * x + z * z) - f->p[0];
+        return sqrtf(qx * qx + y * y) - f->p[1];
+    }
+    case FIELD_CAPSULE: {
+        float pax = x - f->p[0], pay = y - f->p[1], paz = z - f->p[2];
+        float bax = f->p[3] - f->p[0], bay = f->p[4] - f->p[1];
+        float baz = f->p[5] - f->p[2];
+        float bb = bax * bax + bay * bay + baz * baz;
+        float h = bb > 0.0f
+            ? (pax * bax + pay * bay + paz * baz) / bb : 0.0f;
+        h = h < 0.0f ? 0.0f : (h > 1.0f ? 1.0f : h);
+        float dx = pax - bax * h, dy = pay - bay * h, dz = paz - baz * h;
+        return sqrtf(dx * dx + dy * dy + dz * dz) - f->p[6];
+    }
+    case FIELD_CYLINDER: {
+        float dx = sqrtf(x * x + z * z) - f->p[0];
+        float dy = fabsf(y) - f->p[1];
+        float ox = dx > 0.0f ? dx : 0.0f;
+        float oy = dy > 0.0f ? dy : 0.0f;
+        float m = dx > dy ? dx : dy;
+        return sqrtf(ox * ox + oy * oy) + (m < 0.0f ? m : 0.0f);
+    }
+    case FIELD_PLANE:
+        return f->p[0] * x + f->p[1] * y + f->p[2] * z - f->p[3];
+    case FIELD_UNION: {
+        float da = field_eval(f->a, x, y, z);
+        float db = field_eval(f->b, x, y, z);
+        return da < db ? da : db;
+    }
+    case FIELD_INTERSECT: {
+        float da = field_eval(f->a, x, y, z);
+        float db = field_eval(f->b, x, y, z);
+        return da > db ? da : db;
+    }
+    case FIELD_SUBTRACT: {
+        float da = field_eval(f->a, x, y, z);
+        float db = -field_eval(f->b, x, y, z);
+        return da > db ? da : db;
+    }
+    case FIELD_SMOOTH_UNION:
+        return field_smin(field_eval(f->a, x, y, z),
+                          field_eval(f->b, x, y, z), f->p[0]);
+    case FIELD_SMOOTH_SUBTRACT:
+        return -field_smin(-field_eval(f->a, x, y, z),
+                           field_eval(f->b, x, y, z), f->p[0]);
+    case FIELD_OFFSET:
+        return field_eval(f->a, x, y, z) - f->p[0];
+    case FIELD_REPEAT: {
+        float q[3] = {x, y, z};
+        for (int axis = 0; axis < 3; axis++) {
+            float c = f->p[axis];
+            if (c > 0.0f) {
+                float m = fmodf(q[axis] + 0.5f * c, c);
+                if (m < 0.0f) m += c;
+                q[axis] = m - 0.5f * c;
+            }
+        }
+        return field_eval(f->a, q[0], q[1], q[2]);
+    }
+    case FIELD_TRANSFORM: {
+        const float *m = f->inv;
+        float qx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        float qy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        float qz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        return field_eval(f->a, qx, qy, qz) * f->p[0];
+    }
+    }
+    return INFINITY;
+}
+
+RtField *rt_field_empty(void) { return field_node(FIELD_EMPTY, NULL, NULL); }
+
+/* collect merge and the + operator: union (min of distances). */
+RtField *rt_field_merge(RtField *a, RtField *b) {
+    return field_node(FIELD_UNION, a, b);
+}
+
+RtField *rt_field_sphere(float radius) {
+    RtField *f = field_node(FIELD_SPHERE, NULL, NULL);
+    f->p[0] = radius;
+    return f;
+}
+
+/* size is the full extent, matching geometry_box. */
+RtField *rt_field_box(float sx, float sy, float sz) {
+    RtField *f = field_node(FIELD_BOX, NULL, NULL);
+    f->p[0] = 0.5f * sx;
+    f->p[1] = 0.5f * sy;
+    f->p[2] = 0.5f * sz;
+    return f;
+}
+
+/* Axis Y, matching geometry_torus. */
+RtField *rt_field_torus(float path_radius, float tube_radius) {
+    RtField *f = field_node(FIELD_TORUS, NULL, NULL);
+    f->p[0] = path_radius;
+    f->p[1] = tube_radius;
+    return f;
+}
+
+RtField *rt_field_capsule(float ax, float ay, float az,
+                          float bx, float by, float bz, float radius) {
+    RtField *f = field_node(FIELD_CAPSULE, NULL, NULL);
+    f->p[0] = ax; f->p[1] = ay; f->p[2] = az;
+    f->p[3] = bx; f->p[4] = by; f->p[5] = bz;
+    f->p[6] = radius;
+    return f;
+}
+
+/* Capped cylinder, axis Y, y in [-height/2, height/2]. */
+RtField *rt_field_cylinder(float radius, float height) {
+    RtField *f = field_node(FIELD_CYLINDER, NULL, NULL);
+    f->p[0] = radius;
+    f->p[1] = 0.5f * height;
+    return f;
+}
+
+/* Half-space: inside where dot(normal, p) < offset. The normal is
+ * normalized here so the value is a true distance; a zero normal
+ * falls back to +Y. */
+RtField *rt_field_plane(float nx, float ny, float nz, float offset) {
+    float len = sqrtf(nx * nx + ny * ny + nz * nz);
+    RtField *f = field_node(FIELD_PLANE, NULL, NULL);
+    if (len > 0.0f) {
+        f->p[0] = nx / len; f->p[1] = ny / len; f->p[2] = nz / len;
+    } else {
+        f->p[1] = 1.0f;
+    }
+    f->p[3] = offset;
+    return f;
+}
+
+RtField *rt_field_union(RtField *a, RtField *b) {
+    return field_node(FIELD_UNION, a, b);
+}
+
+RtField *rt_field_intersect(RtField *a, RtField *b) {
+    return field_node(FIELD_INTERSECT, a, b);
+}
+
+RtField *rt_field_subtract(RtField *a, RtField *b) {
+    return field_node(FIELD_SUBTRACT, a, b);
+}
+
+RtField *rt_field_smooth_union(RtField *a, RtField *b, float k) {
+    RtField *f = field_node(FIELD_SMOOTH_UNION, a, b);
+    f->p[0] = k;
+    return f;
+}
+
+RtField *rt_field_smooth_subtract(RtField *a, RtField *b, float k) {
+    RtField *f = field_node(FIELD_SMOOTH_SUBTRACT, a, b);
+    f->p[0] = k;
+    return f;
+}
+
+/* Grow (r > 0) or shrink the shape by r; also rounds convex edges
+ * of a box into a rounded box. */
+RtField *rt_field_offset(RtField *a, float r) {
+    RtField *f = field_node(FIELD_OFFSET, a, NULL);
+    f->p[0] = r;
+    return f;
+}
+
+/* Domain repetition: period component <= 0 means no repeat on
+ * that axis. Exact only when the shape fits within one cell. */
+RtField *rt_field_repeat(RtField *a, float px, float py, float pz) {
+    RtField *f = field_node(FIELD_REPEAT, a, NULL);
+    f->p[0] = px; f->p[1] = py; f->p[2] = pz;
+    return f;
+}
+
+/* mat4 * field: the child field is evaluated at the inverse-mapped
+ * point. The inverse is computed here (double cofactors); a
+ * singular matrix falls back to identity (degenerate transform,
+ * documented as undefined authoring). Distance scale is the
+ * smallest column length of the upper 3x3 (see header comment). */
+RtField *rt_field_transform(const float *m, RtField *a) {
+    RtField *f = field_node(FIELD_TRANSFORM, a, NULL);
+    /* cofactor expansion (double); m is column-major */
+    double mm[4][4], inv[4][4];
+    for (int col = 0; col < 4; col++)
+        for (int row = 0; row < 4; row++)
+            mm[row][col] = m[col * 4 + row];
+    double det = 0.0;
+    double cof[4][4];
+    for (int row = 0; row < 4; row++) {
+        for (int col = 0; col < 4; col++) {
+            double minor[3][3];
+            int mi = 0;
+            for (int r = 0; r < 4; r++) {
+                if (r == row) continue;
+                int mj = 0;
+                for (int c = 0; c < 4; c++) {
+                    if (c == col) continue;
+                    minor[mi][mj++] = mm[r][c];
+                }
+                mi++;
+            }
+            double md =
+                minor[0][0] * (minor[1][1] * minor[2][2]
+                             - minor[1][2] * minor[2][1])
+              - minor[0][1] * (minor[1][0] * minor[2][2]
+                             - minor[1][2] * minor[2][0])
+              + minor[0][2] * (minor[1][0] * minor[2][1]
+                             - minor[1][1] * minor[2][0]);
+            cof[row][col] = ((row + col) % 2 ? -md : md);
+        }
+    }
+    for (int col = 0; col < 4; col++) det += mm[0][col] * cof[0][col];
+    if (det == 0.0) {
+        f->inv[0] = f->inv[5] = f->inv[10] = f->inv[15] = 1.0f;
+        f->p[0] = 1.0f;
+        return f;
+    }
+    for (int row = 0; row < 4; row++)
+        for (int col = 0; col < 4; col++)
+            inv[row][col] = cof[col][row] / det;
+    for (int col = 0; col < 4; col++)
+        for (int row = 0; row < 4; row++)
+            f->inv[col * 4 + row] = (float)inv[row][col];
+    float scale = INFINITY;
+    for (int col = 0; col < 3; col++) {
+        float len = sqrtf(m[col * 4] * m[col * 4]
+                        + m[col * 4 + 1] * m[col * 4 + 1]
+                        + m[col * 4 + 2] * m[col * 4 + 2]);
+        if (len < scale) scale = len;
+    }
+    f->p[0] = scale;
+    return f;
+}
+
+float rt_field_eval(RtField *f, float x, float y, float z) {
+    return field_eval(f, x, y, z);
+}
+
+/* ---- mesh extraction: marching tetrahedra ----
+ *
+ * The field is sampled on a regular grid over [mn, mx]; each cell
+ * is split into 6 tetrahedra around the main diagonal (the same
+ * decomposition in every cell, which makes face diagonals agree
+ * between neighboring cells). Surface vertices sit on sign-
+ * changing grid/tet edges, linearly interpolated, and are shared
+ * through an edge cache keyed by the unordered pair of grid point
+ * indices, so the result is watertight whenever the field is
+ * positive on the extraction box boundary. Marching tetrahedra
+ * needs no 256-entry case table (cases are just the inside-vertex
+ * count) at the cost of more, thinner triangles and a slight
+ * diagonal bias versus marching cubes -- acceptable here, and
+ * the volume/closed queries verify the result either way.
+ *
+ * `cells` is the division count along the longest axis (rounded,
+ * clamped to [1, 192]); other axes divide proportionally so cells
+ * stay near-cubic. Degenerate bounds (any extent <= 0) yield the
+ * empty geometry.
+ */
+
+typedef struct {
+    long long *keys;   /* -1 = empty slot */
+    int *verts;
+    int cap;           /* power of two */
+    int count;
+} EdgeCache;
+
+static void edge_cache_init(EdgeCache *c) {
+    c->cap = 1024;
+    c->count = 0;
+    c->keys = malloc(sizeof(long long) * (size_t)c->cap);
+    c->verts = malloc(sizeof(int) * (size_t)c->cap);
+    for (int i = 0; i < c->cap; i++) c->keys[i] = -1;
+}
+
+static void edge_cache_grow(EdgeCache *c) {
+    int old_cap = c->cap;
+    long long *old_keys = c->keys;
+    int *old_verts = c->verts;
+    c->cap *= 2;
+    c->keys = malloc(sizeof(long long) * (size_t)c->cap);
+    c->verts = malloc(sizeof(int) * (size_t)c->cap);
+    for (int i = 0; i < c->cap; i++) c->keys[i] = -1;
+    for (int i = 0; i < old_cap; i++) {
+        if (old_keys[i] < 0) continue;
+        unsigned h = (unsigned)(old_keys[i] * 2654435761LL)
+                   & (unsigned)(c->cap - 1);
+        while (c->keys[h] >= 0) h = (h + 1) & (unsigned)(c->cap - 1);
+        c->keys[h] = old_keys[i];
+        c->verts[h] = old_verts[i];
+    }
+    free(old_keys);
+    free(old_verts);
+}
+
+/* Vertex on the edge between grid points ga and gb (positions pa,
+ * pb, field values va, vb of opposite sign), created on first use
+ * and shared afterwards. */
+static int edge_vertex(EdgeCache *c, GeomBuilder *b,
+                       int ga, const float *pa, float va,
+                       int gb, const float *pb, float vb) {
+    long long lo = ga < gb ? ga : gb;
+    long long hi = ga < gb ? gb : ga;
+    long long key = (lo << 32) | (unsigned int)hi;
+    if ((c->count + 1) * 2 > c->cap) edge_cache_grow(c);
+    unsigned h = (unsigned)(key * 2654435761LL) & (unsigned)(c->cap - 1);
+    while (c->keys[h] >= 0 && c->keys[h] != key)
+        h = (h + 1) & (unsigned)(c->cap - 1);
+    if (c->keys[h] == key) return c->verts[h];
+    float t = (va == vb) ? 0.5f : va / (va - vb);
+    int v = gb_vertex(b,
+                      pa[0] + t * (pb[0] - pa[0]),
+                      pa[1] + t * (pb[1] - pa[1]),
+                      pa[2] + t * (pb[2] - pa[2]));
+    c->keys[h] = key;
+    c->verts[h] = v;
+    c->count++;
+    return v;
+}
+
+/* Emit one triangle, flipping winding so the normal points from
+ * the inside centroid toward the outside centroid (outward). */
+static void field_tri(GeomBuilder *b, int v0, int v1, int v2,
+                      const float *in_c, const float *out_c) {
+    const float *p0 = &b->verts[3 * v0];
+    const float *p1 = &b->verts[3 * v1];
+    const float *p2 = &b->verts[3 * v2];
+    float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    float n[3] = {e1[1] * e2[2] - e1[2] * e2[1],
+                  e1[2] * e2[0] - e1[0] * e2[2],
+                  e1[0] * e2[1] - e1[1] * e2[0]};
+    float d[3] = {out_c[0] - in_c[0], out_c[1] - in_c[1],
+                  out_c[2] - in_c[2]};
+    if (n[0] * d[0] + n[1] * d[1] + n[2] * d[2] < 0.0f)
+        gb_face(b, v0, v2, v1);
+    else
+        gb_face(b, v0, v1, v2);
+}
+
+RtGeometry *rt_field_to_geometry(RtField *f,
+                                 float mnx, float mny, float mnz,
+                                 float mxx, float mxy, float mxz,
+                                 float cells) {
+    float mn[3] = {mnx, mny, mnz};
+    float mx[3] = {mxx, mxy, mxz};
+    float extent[3];
+    float max_extent = 0.0f;
+    for (int axis = 0; axis < 3; axis++) {
+        extent[axis] = mx[axis] - mn[axis];
+        if (extent[axis] > max_extent) max_extent = extent[axis];
+    }
+    if (max_extent <= 0.0f) return rt_geometry_empty();
+    int base = seg_count(cells, 1);
+    if (base > 192) base = 192;
+    int n[3];
+    for (int axis = 0; axis < 3; axis++) {
+        if (extent[axis] <= 0.0f) return rt_geometry_empty();
+        n[axis] = seg_count((float)base * extent[axis] / max_extent, 1);
+    }
+    int gx = n[0] + 1, gy = n[1] + 1, gz = n[2] + 1;
+    float *values = malloc(sizeof(float) * (size_t)gx * gy * gz);
+    for (int k = 0; k < gz; k++)
+        for (int j = 0; j < gy; j++)
+            for (int i = 0; i < gx; i++) {
+                float x = mn[0] + extent[0] * (float)i / (float)n[0];
+                float y = mn[1] + extent[1] * (float)j / (float)n[1];
+                float z = mn[2] + extent[2] * (float)k / (float)n[2];
+                values[(k * gy + j) * gx + i] = field_eval(f, x, y, z);
+            }
+    static const int corner[8][3] = {
+        {0,0,0},{1,0,0},{0,1,0},{0,0,1},
+        {1,1,0},{1,0,1},{0,1,1},{1,1,1}
+    };
+    static const int tets[6][4] = {
+        {0,1,4,7},{0,1,5,7},{0,2,4,7},
+        {0,2,6,7},{0,3,5,7},{0,3,6,7}
+    };
+    GeomBuilder b = {0};
+    EdgeCache cache;
+    edge_cache_init(&cache);
+    for (int k = 0; k < n[2]; k++)
+        for (int j = 0; j < n[1]; j++)
+            for (int i = 0; i < n[0]; i++) {
+                int gidx[8];
+                float pos[8][3];
+                float val[8];
+                int any_in = 0, any_out = 0;
+                for (int c = 0; c < 8; c++) {
+                    int ii = i + corner[c][0];
+                    int jj = j + corner[c][1];
+                    int kk = k + corner[c][2];
+                    gidx[c] = (kk * gy + jj) * gx + ii;
+                    pos[c][0] = mn[0] + extent[0] * (float)ii / (float)n[0];
+                    pos[c][1] = mn[1] + extent[1] * (float)jj / (float)n[1];
+                    pos[c][2] = mn[2] + extent[2] * (float)kk / (float)n[2];
+                    val[c] = values[gidx[c]];
+                    if (val[c] < 0.0f) any_in = 1; else any_out = 1;
+                }
+                if (!any_in || !any_out) continue;
+                for (int t = 0; t < 6; t++) {
+                    int idx[4], inside[4], n_in = 0;
+                    float in_c[3] = {0, 0, 0}, out_c[3] = {0, 0, 0};
+                    for (int v = 0; v < 4; v++) {
+                        idx[v] = tets[t][v];
+                        inside[v] = val[idx[v]] < 0.0f;
+                        float *cent = inside[v] ? in_c : out_c;
+                        for (int axis = 0; axis < 3; axis++)
+                            cent[axis] += pos[idx[v]][axis];
+                        n_in += inside[v];
+                    }
+                    if (n_in == 0 || n_in == 4) continue;
+                    for (int axis = 0; axis < 3; axis++) {
+                        in_c[axis] /= (float)n_in;
+                        out_c[axis] /= (float)(4 - n_in);
+                    }
+                    /* edge vertex between tet vertices u and v */
+                    int ev[4][4];
+                    for (int u = 0; u < 4; u++)
+                        for (int v = 0; v < 4; v++)
+                            ev[u][v] = -1;
+                    for (int u = 0; u < 4; u++)
+                        for (int v = u + 1; v < 4; v++)
+                            if (inside[u] != inside[v])
+                                ev[u][v] = ev[v][u] = edge_vertex(
+                                    &cache, &b,
+                                    gidx[idx[u]], pos[idx[u]], val[idx[u]],
+                                    gidx[idx[v]], pos[idx[v]], val[idx[v]]);
+                    if (n_in == 1 || n_in == 3) {
+                        int lone = 0;
+                        for (int v = 0; v < 4; v++)
+                            if (inside[v] == (n_in == 1)) lone = v;
+                        int others[3], m = 0;
+                        for (int v = 0; v < 4; v++)
+                            if (v != lone) others[m++] = v;
+                        field_tri(&b, ev[lone][others[0]],
+                                  ev[lone][others[1]],
+                                  ev[lone][others[2]], in_c, out_c);
+                    } else { /* n_in == 2: quad */
+                        int in_v[2], out_v[2], mi = 0, mo = 0;
+                        for (int v = 0; v < 4; v++)
+                            if (inside[v]) in_v[mi++] = v;
+                            else out_v[mo++] = v;
+                        int eac = ev[in_v[0]][out_v[0]];
+                        int ebc = ev[in_v[1]][out_v[0]];
+                        int ebd = ev[in_v[1]][out_v[1]];
+                        int ead = ev[in_v[0]][out_v[1]];
+                        field_tri(&b, eac, ebc, ebd, in_c, out_c);
+                        field_tri(&b, eac, ebd, ead, in_c, out_c);
+                    }
+                }
+            }
+    free(values);
+    free(cache.keys);
+    free(cache.verts);
+    return gb_finish(&b);
 }
 
 /* ---- --summary ---- */

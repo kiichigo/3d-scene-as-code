@@ -461,6 +461,15 @@ BUILTINS = {
     #   profile points (.x = radius >= 0, .y = height, .z ignored)
     #   revolved around Y; caps to the axis when an end radius is
     #   > 0, pole vertices when it is 0; closed
+    "geometry_lathe_shell": [([("array", "vec3"), "f32", "f32"],
+                              "geometry")],
+    #   open lathe shell (v0.85): same profile convention, but
+    #   ends are NOT capped (lampshade / bowl / umbrella).
+    #   thickness <= 0: single open surface (not closed unless
+    #   both ends are poles). thickness > 0: profile offset
+    #   inward along its plane normal, reversed inner surface
+    #   plus rim strips; closed solid of that wall thickness.
+    #   Faces carry provenance paths "outer" / "inner" / "rim"
     "geometry_sweep_tube": [([("array", "vec3"), "f32", "f32"],
                              "geometry")],
     #   capped tube swept along a polyline path (parallel-transport

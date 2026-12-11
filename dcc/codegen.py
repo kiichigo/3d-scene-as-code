@@ -378,6 +378,7 @@ class Codegen:
             "declare void @rt_keyframe_mat4(ptr, ptr, float, i32, ptr)",
             "declare ptr @rt_geometry_extrude_profile(ptr, float)",
             "declare ptr @rt_geometry_lathe_profile(ptr, float)",
+            "declare ptr @rt_geometry_lathe_shell(ptr, float, float)",
             "declare ptr @rt_geometry_sweep_tube(ptr, float, float)",
             "declare ptr @rt_geometry_grid(ptr, i32, i32)",
             "declare ptr @rt_geometry_skin(ptr, ptr, ptr)",
@@ -1950,9 +1951,10 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     f"float {args[1]})")
             return t
-        if name == "geometry_sweep_tube":
+        if name in ("geometry_sweep_tube",
+                    "geometry_lathe_shell"):
             t = fb.fresh("geom")
-            fb.emit(f"{t} = call ptr @rt_geometry_sweep_tube"
+            fb.emit(f"{t} = call ptr @rt_{name}"
                     f"(ptr {args[0]}, float {args[1]}, "
                     f"float {args[2]})")
             return t

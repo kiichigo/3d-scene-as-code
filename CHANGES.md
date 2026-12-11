@@ -2317,9 +2317,29 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   （内殻付きランプシェード）の定型、rounded_box の
   面数コスト。詳細は EXPERIMENTS.md 実験8。
 
+## 2026-12-11 v0.85 開いた回転帯の定型
+
+- 組み込み `geometry_lathe_shell(points, segments, thickness)`
+  を追加（組み込み177本）。`geometry_lathe_profile` と同じ
+  プロファイル約束で端をキャップしない。thickness<=0 は
+  単一の開いた面、>0 は平面法線方向へ内側オフセットした
+  内面（巻き反転・マイター倍率）と両端の縁帯で壁厚の
+  閉じた固体（符号付き体積＝材料の体積。直管で解析値と
+  一致を固定）。
+- 面に由来パス `outer` / `inner` / `rim` を付け、
+  lib/paint に geometry 版 `paint_geometry_path` /
+  `glow_geometry_path` を追加（内面だけ別材質・発光。
+  分割で頂点複製、閉性は weld で戻す）。
+- 実例 examples/lathe_shell.scene（ペンダントシェード＋
+  椀＋傘、assert 18件、レンダ2角度目視確認）。同じ
+  ベルシェードで旧 lathe_band 積層2080面・非閉に対し
+  シェル1600面・閉じた固体。
+- テスト110_lathe_shell追加、273ケース全合格＋ツール
+  検証群18本全合格（pxr実USD11件は検証venv）。
+
 ## 現在の状態
 
-- テスト272ケース全合格＋プレビューZバッファの単体確認
+- テスト273ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証35件（v0.72）
   ＋glTFエクスポート検証8件

@@ -1,0 +1,162 @@
+// Open lathe shells (v0.85): lampshade / bowl / umbrella
+// profiles that stay open at the mouth.
+//
+// Before v0.85 geometry_lathe_profile capped every end radius
+// > 0 with a fan to the axis, so an open shade could only be
+// stacked from geometry_lathe_band pieces (experiment 8: both
+// authors did this, ~12 lines of collect per surface, inner
+// surface and rim hand-built, seams unwelded). One
+// geometry_lathe_shell call now takes the profile point list:
+// thickness 0 is the single open surface, thickness > 0 adds
+// the inward-offset inner surface and rim strips, closing the
+// solid. Faces carry "outer" / "inner" / "rim" provenance
+// paths, so the shade's inner surface can glow while the outer
+// stays painted metal.
+
+import "../lib/paint.scene";
+
+scene {
+  note "shade" "intent"
+    "bell shade as one lathe shell; inner surface glows";
+  note "bowl" "intent"
+    "pole-bottom profile; shell volume is the material volume";
+  note "umbrella" "intent"
+    "thickness 0 open surface; closedness not claimed";
+
+  // --- pendant bell shade -------------------------------------
+  // Profile rim (bottom, wide) to neck (top, narrow), the same
+  // bell curve experiment 8 stacked from 9 bands per surface.
+  let shade_r = 0.26;
+  let shade_h = 0.24;
+  let shade_profile = collect i in range(10) {
+    let t = f32(i) / 9.0;
+    vec3(shade_r * (1.0 - 0.66 * pow(t, 1.6)), shade_h * t, 0.0)
+  };
+  let shade_raw = geometry_lathe_shell(shade_profile, 40.0, 0.006);
+  assert "shade shell is closed" geometry_closed(shade_raw);
+  assert "shade outer faces"
+    geometry_count_path(shade_raw, "outer") == 720.0;
+  assert "shade inner faces"
+    geometry_count_path(shade_raw, "inner") == 720.0;
+  assert "shade rim faces"
+    geometry_count_path(shade_raw, "rim") == 160.0;
+  assert "shade material volume positive"
+    geometry_volume(shade_raw) > 0.001;
+  assert "shade mouth radius"
+    abs(geometry_bounds_max(shade_raw).x - shade_r) < 0.001;
+
+  // Paint outer metal, inner warm glow, then weld the split
+  // back together so closedness holds again.
+  let shade_painted = paint_geometry_path(
+    geometry_material(shade_raw, vec3(0.10, 0.16, 0.14), 1.0, 0.4),
+    "inner", vec3(0.85, 0.72, 0.52), 1.0, 0.9).parts;
+  let shade_glow = glow_geometry_path(
+    shade_painted, "inner", vec3(0.9, 0.55, 0.22)).parts;
+  let shade = geometry_weld(shade_glow, 0.0001);
+  assert "shade closed after repaint + weld"
+    geometry_closed(shade);
+  assert "shade inner glows"
+    geometry_emissive_face_count(shade) == 720.0;
+  assert "shade fully materialed"
+    geometry_unmaterialed_face_count(shade) == 0.0;
+
+  // The pre-v0.85 idiom for the same shade, for comparison:
+  // two collect stacks of lathe bands (outer + hand-offset
+  // inner) plus a torus rim. Same face count class, but the
+  // seams are unwelded (not closed) and the inner offset is a
+  // radial fudge (-0.007 in radius only, not along the normal).
+  let old_outer = collect i in range(9) {
+    let t0 = f32(i) / 9.0;
+    let t1 = f32(i + 1) / 9.0;
+    geometry_lathe_band(
+      shade_r * (1.0 - 0.66 * pow(t0, 1.6)),
+      shade_r * (1.0 - 0.66 * pow(t1, 1.6)),
+      shade_h * t0, shade_h * t1, 40.0)
+  };
+  let old_inner = collect i in range(9) {
+    let t0 = f32(i) / 9.0;
+    let t1 = f32(i + 1) / 9.0;
+    geometry_lathe_band(
+      shade_r * (1.0 - 0.66 * pow(t0, 1.6)) - 0.007,
+      shade_r * (1.0 - 0.66 * pow(t1, 1.6)) - 0.007,
+      shade_h * t0, shade_h * t1, 40.0)
+  };
+  let old_shade = old_outer + old_inner
+    + geometry_torus(shade_r, 0.008, 40.0, 8.0);
+  assert "old stacked shade is not closed"
+    !geometry_closed(old_shade);
+  output geometry_face_count(shade_raw);
+  output geometry_face_count(old_shade);
+
+  // Rod, socket and bulb complete the pendant.
+  let rod = mat4_translation(vec3(0.0, shade_h + 0.35, 0.0))
+    * geometry_cylinder(0.008, 0.7, 12.0);
+  let bulb = mat4_translation(vec3(0.0, 0.02, 0.0))
+    * mat4_scale(vec3(1.0, 1.18, 1.0))
+    * geometry_sphere(0.045, 24.0, 16.0);
+  let pendant = geometry_prefix(shade, "pendant/shade")
+    + geometry_prefix(
+        geometry_material(rod, vec3(0.08, 0.08, 0.09), 1.0, 0.35),
+        "pendant/rod")
+    + geometry_prefix(
+        geometry_material(bulb, vec3(0.92, 0.78, 0.55), 1.0, 0.4,
+                          vec3(2.2, 1.35, 0.6)),
+        "pendant/bulb");
+  assert "pendant bulb emissive faces"
+    geometry_emissive_face_count(
+      geometry_filter_path(pendant, "pendant/bulb")) > 0.0;
+
+  // --- bowl ----------------------------------------------------
+  // Profile from the bottom pole out to the rim; thickness
+  // makes it a closed solid whose volume is the clay volume.
+  let bowl_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.05, 0.004, 0.0),
+    vec3(0.09, 0.02, 0.0), vec3(0.115, 0.05, 0.0),
+    vec3(0.12, 0.075, 0.0),
+  ];
+  let bowl_raw = geometry_lathe_shell(bowl_profile, 36.0, 0.005);
+  assert "bowl is closed" geometry_closed(bowl_raw);
+  assert "bowl volume positive" geometry_volume(bowl_raw) > 0.0;
+  assert "bowl rim height"
+    abs(geometry_bounds_max(bowl_raw).y - 0.075) < 0.001;
+  let bowl = geometry_prefix(
+    mat4_translation(vec3(-0.55, 0.0, 0.25))
+      * geometry_material(bowl_raw, vec3(0.55, 0.28, 0.16),
+                          1.0, 0.5),
+    "bowl");
+
+  // --- umbrella canopy -----------------------------------------
+  // Thickness 0: a single open surface from rim to apex pole.
+  // Not closed, and that is the honest claim for cloth.
+  let canopy_profile = collect i in range(9) {
+    let t = f32(i) / 8.0;
+    vec3(0.42 * pow(1.0 - t, 0.8), 0.16 * t, 0.0)
+  };
+  let canopy_raw = geometry_lathe_shell(canopy_profile, 36.0, 0.0);
+  assert "canopy is open" !geometry_closed(canopy_raw);
+  assert "canopy faces are all outer"
+    geometry_count_path(canopy_raw, "outer")
+      == geometry_face_count(canopy_raw);
+  let canopy = geometry_prefix(
+    mat4_translation(vec3(0.62, 0.42, 0.1))
+      * mat4_rotation_z(0.18)
+      * geometry_material(canopy_raw, vec3(0.45, 0.10, 0.12),
+                          1.0, 0.7),
+    "umbrella/canopy");
+  let shaft = geometry_prefix(
+    mat4_translation(vec3(0.62, 0.42, 0.1))
+      * mat4_rotation_z(0.18)
+      * mat4_translation(vec3(0.0, -0.25, 0.0))
+      * geometry_material(
+          geometry_cylinder(0.008, 0.85, 10.0),
+          vec3(0.25, 0.16, 0.09), 1.0, 0.5),
+    "umbrella/shaft");
+
+  let all = mat4_translation(vec3(0.0, 0.55, 0.0)) * pendant
+    + bowl + canopy + shaft;
+  assert "all faces materialed"
+    geometry_unmaterialed_face_count(all) == 0.0;
+  assert "all faces pathed"
+    geometry_unpathed_face_count(all) == 0.0;
+  geometry "lathe_shell" all;
+}

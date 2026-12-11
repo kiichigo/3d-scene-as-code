@@ -939,6 +939,23 @@ y ∈ [-h/2, h/2]）：
   .y = 高さ（.z 無視）で、下から上へ並べる。帯同士はリングを
   共有する（溶接不要）。端の半径 > 0 は軸への扇キャップ、
   半径 0 は極頂点。閉じたメッシュ。2点未満は空メッシュ
+- `geometry_lathe_shell(points: vec3[], segments, thickness)`：
+  開いた回転殻（v0.85）。プロファイルの約束は
+  `geometry_lathe_profile` と同じだが、端を軸へキャップ
+  しない（ランプシェード・椀・傘の口が開いたままになる）。
+  `thickness <= 0` は単一の開いた面（両端が極でなければ
+  閉じていない。閉性を主張しないのが正しい形）。
+  `thickness > 0` はプロファイルを平面法線方向へ内側に
+  オフセットした内面（巻き反転）と両端の縁帯を足し、
+  その壁厚の閉じた固体になる（符号付き体積＝材料の体積。
+  角ではマイター倍率でオフセットし、内半径は0でクランプ）。
+  面には由来パス `outer` / `inner` / `rim` が付くので、
+  `geometry_filter_path` や lib/paint の
+  `paint_geometry_path` / `glow_geometry_path` で内面だけ
+  別材質・発光にできる（塗り分けの分割で頂点が複製される
+  ため、閉性を主張するなら `geometry_weld` で戻す）。
+  局所半径・曲率半径より厚い thickness は自己交差する
+  （分割数と同じく著者の予算）。2点未満は空メッシュ
 - `geometry_sweep_tube(path: vec3[], radius, sides)`：
   折れ線パスに沿ったキャップ付きチューブ掃引（v0.27）。
   フレームは平行移動（法線を接線に直交する平面へ射影）で、
@@ -1925,6 +1942,11 @@ geometry_extrude_profile(points: vec3[], height) -> geometry
     // arbitrary simple polygon (.x/.z plane), ear-clipped caps
 geometry_lathe_profile(points: vec3[], segments) -> geometry
     // profile points (.x = radius, .y = height), bottom to top
+geometry_lathe_shell(points: vec3[], segments, thickness)
+    -> geometry
+    // open lathe shell (v0.85): ends uncapped; thickness > 0
+    // adds inward-offset inner surface + rims (closed solid);
+    // faces carry "outer" / "inner" / "rim" provenance paths
 geometry_sweep_tube(path: vec3[], radius, sides) -> geometry
     // capped tube along a polyline, parallel-transport frames
 geometry_grid(positions: vec3[], cols: i32, rows: i32) -> geometry
@@ -2414,6 +2436,14 @@ compound glow_shape(parts: instances, name: shape, emissive: vec3)
     -> (parts: instances)   // 発光のみ（v0.57。他は保持／既定）
 compound glow_path(parts: instances, path: path, emissive: vec3)
     -> (parts: instances)   // 発光のみ（同上）
+compound paint_geometry_path(parts: geometry, path: path,
+                             color: vec3, opacity: f32,
+                             roughness: f32)
+    -> (parts: geometry)    // geometry版（v0.85）。分割で頂点
+                            // 複製、閉性は weld で戻す
+compound glow_geometry_path(parts: geometry, path: path,
+                            emissive: vec3)
+    -> (parts: geometry)    // 発光のみ、geometry版（v0.85）
 
 // lib/ground.scene — 地面パッチと接地の定型（v0.58）。
 // 実験6（日本庭園）で地面上面高さの手合わせと、segment を

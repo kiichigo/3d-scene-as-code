@@ -79,3 +79,30 @@ compound glow_path(parts: instances, path: path, emissive: vec3)
     + instances_emissive(instances_filter_path(parts, path),
                          emissive);
 }
+
+// paint_geometry_path(parts, path, color, opacity, roughness)
+// glow_geometry_path(parts, path, emissive)        (v0.85)
+//
+// The geometry counterpart of paint_path / glow_path: repaint
+// one provenance subtree of a mesh (e.g. the "inner" faces of
+// a lathe shell) via the without+filter idiom. Painted faces
+// move to the end of the mesh and their vertices are duplicated
+// by the split, so a mesh that was closed no longer passes
+// geometry_closed until geometry_weld re-joins coincident
+// vertices (paths and materials survive the weld).
+compound paint_geometry_path(parts: geometry, path: path,
+                             color: vec3, opacity: f32,
+                             roughness: f32)
+    -> (parts: geometry) {
+  return geometry_without_path(parts, path)
+    + geometry_material(geometry_filter_path(parts, path),
+                        color, opacity, roughness);
+}
+
+compound glow_geometry_path(parts: geometry, path: path,
+                            emissive: vec3)
+    -> (parts: geometry) {
+  return geometry_without_path(parts, path)
+    + geometry_emissive(geometry_filter_path(parts, path),
+                        emissive);
+}

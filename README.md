@@ -8,15 +8,16 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.84、2026-12-11）
+## 現在地（v0.85、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン84件（v0.1〜v0.84、タグ78件）を積んだ時点。
-直近は実験8＝並行制作2（v0.84：盲検2名が玄関まわりと
-ダイニングを並行制作し無編集で1室に統合。コンパイル
-失敗0回、名前衝突なし、規約が独立に一致）、その前は
-自前libm化によるWasm完全一致（v0.83）、ブルームと
-GI高速化の検討（v0.82）、布の風と自己摩擦（v0.81）。
+マイルストーン85件（v0.1〜v0.85、タグ79件）を積んだ時点。
+直近は開いた回転帯の定型（v0.85：geometry_lathe_shell、
+端キャップ無しの回転殻。thickness>0で内面＋縁帯の閉じた
+固体、outer/inner/rim由来パスで内面の塗り分け・発光）、
+その前は実験8＝並行制作2（v0.84）、自前libm化による
+Wasm完全一致（v0.83）、ブルームとGI高速化の検討（v0.82）、
+布の風と自己摩擦（v0.81）。
 v0.68〜v0.79では、機械式時計のアニメーション（v0.68）、
 丸み付き形状と造形部品ライブラリ（v0.69）、リアルな
 造形の部屋（v0.70）、レンダラの1バウンス間接光（v0.71）、
@@ -32,7 +33,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み176本（全一覧は SPEC.md）。
+  組み込み177本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -93,7 +94,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド32 /
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約5,700行、
   ツール約8,600行、ランタイムC約6,900行、
-  シーンプログラム（lib 27ファイル・examples 56・
+  シーンプログラム（lib 29ファイル・examples 58・
   experiments 8）約12,900行、テスト（ケース含む）約12,100行。
   残候補の優先度は DESIGN.md「v0.80時点の残候補」参照。
 
@@ -470,7 +471,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全176本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全177本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

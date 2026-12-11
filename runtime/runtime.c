@@ -4722,6 +4722,180 @@ RtGeometry *rt_geometry_lathe_profile(RtArray *points,
     return gb_finish(&b);
 }
 
+/* One lathe surface over profile points (radii/ys, n points):
+ * rings (or pole vertices at radius ~0) shared between bands,
+ * no end caps. flip reverses every winding (the inner surface
+ * of a shell). Ring base indices and pole flags are returned
+ * through ring_out / pole_out (caller-allocated, n each) so
+ * the caller can stitch rims. */
+static void lathe_surface(GeomBuilder *b, const float *radii,
+                          const float *ys, int n, int seg, int flip,
+                          int *ring_out, int *pole_out) {
+    for (int i = 0; i < n; i++) {
+        pole_out[i] = radii[i] <= 1e-6f;
+        ring_out[i] = pole_out[i]
+                          ? gb_vertex(b, 0.0f, ys[i], 0.0f)
+                          : gb_ring(b, radii[i], ys[i], seg);
+    }
+    for (int i = 0; i + 1 < n; i++) {
+        if (pole_out[i] && pole_out[i + 1]) continue;
+        if (pole_out[i])
+            gb_cap(b, ring_out[i], ring_out[i + 1], seg, flip);
+        else if (pole_out[i + 1])
+            gb_cap(b, ring_out[i + 1], ring_out[i], seg, !flip);
+        else if (flip)
+            gb_band(b, ring_out[i + 1], ring_out[i], seg);
+        else
+            gb_band(b, ring_out[i], ring_out[i + 1], seg);
+    }
+}
+
+/* Rim strip joining the outer and inner end rings of a shell.
+ * at_start selects the profile-start end (rim faces against the
+ * profile direction) vs the profile-end. A pole on one side
+ * degenerates the strip to a fan; poles on both sides need no
+ * rim (the two surfaces already close at their poles). */
+static void lathe_rim(GeomBuilder *b, int outer, int outer_pole,
+                      int inner, int inner_pole, int seg,
+                      int at_start) {
+    if (outer_pole && inner_pole) return;
+    if (inner_pole) {
+        gb_cap(b, inner, outer, seg, !at_start);
+        return;
+    }
+    if (outer_pole) {
+        gb_cap(b, outer, inner, seg, at_start);
+        return;
+    }
+    for (int i = 0; i < seg; i++) {
+        int j = (i + 1) % seg;
+        if (at_start)
+            gb_quad(b, outer + i, outer + j, inner + j, inner + i);
+        else
+            gb_quad(b, outer + j, outer + i, inner + i, inner + j);
+    }
+}
+
+/* Open lathe shell over a profile point list (v0.85): like
+ * rt_geometry_lathe_profile but the ends are NOT capped to the
+ * axis -- a lampshade / bowl / umbrella profile stays open.
+ * thickness <= 0 (or NaN) gives the single open surface (not
+ * closed unless both ends are poles). thickness > 0 offsets
+ * the profile inward along its plane normal (outward normal
+ * (dy, -dr) for a bottom-to-top profile; miter-scaled at
+ * corners, inner radius clamped at 0) and adds the reversed
+ * inner surface plus rim strips at both ends, so the shell is
+ * a closed solid of (approximately) that wall thickness; the
+ * signed volume is the material volume. Thickness larger than
+ * the local radius / curvature radius self-intersects -- the
+ * author's budget, like segment counts. Faces carry provenance
+ * paths "outer" / "inner" / "rim" for per-part painting.
+ * Fewer than 2 points yields the empty geometry. */
+RtGeometry *rt_geometry_lathe_shell(RtArray *points,
+                                    float segments,
+                                    float thickness) {
+    int n = points->count;
+    if (n < 2) return geometry_alloc(0, 0);
+    int seg = seg_count(segments, 3);
+    const float *pts = points->data;
+    float *radii = malloc(sizeof(float) * (size_t)n);
+    float *ys = malloc(sizeof(float) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+        radii[i] = pts[3 * i];
+        ys[i] = pts[3 * i + 1];
+    }
+    GeomBuilder b = {0};
+    int *ring = malloc(sizeof(int) * (size_t)n);
+    int *is_pole = malloc(sizeof(int) * (size_t)n);
+    lathe_surface(&b, radii, ys, n, seg, 0, ring, is_pole);
+    int outer_faces = b.fcount;
+    int inner_faces = 0;
+    if (thickness > 0.0f) {
+        /* segment outward normals in the profile plane */
+        float *snr = malloc(sizeof(float) * (size_t)(n - 1));
+        float *sny = malloc(sizeof(float) * (size_t)(n - 1));
+        for (int i = 0; i + 1 < n; i++) {
+            float dr = radii[i + 1] - radii[i];
+            float dy = ys[i + 1] - ys[i];
+            float len = sqrtf(dr * dr + dy * dy);
+            if (len <= 1e-9f) {
+                snr[i] = 1.0f;
+                sny[i] = 0.0f;
+            } else {
+                snr[i] = dy / len;
+                sny[i] = -dr / len;
+            }
+        }
+        float *ir = malloc(sizeof(float) * (size_t)n);
+        float *iy = malloc(sizeof(float) * (size_t)n);
+        for (int i = 0; i < n; i++) {
+            float nr, ny, scale = 1.0f;
+            if (i == 0) {
+                nr = snr[0];
+                ny = sny[0];
+            } else if (i == n - 1) {
+                nr = snr[n - 2];
+                ny = sny[n - 2];
+            } else {
+                nr = snr[i - 1] + snr[i];
+                ny = sny[i - 1] + sny[i];
+                float len = sqrtf(nr * nr + ny * ny);
+                if (len <= 1e-9f) {
+                    nr = snr[i - 1];
+                    ny = sny[i - 1];
+                } else {
+                    nr /= len;
+                    ny /= len;
+                    float dot = nr * snr[i - 1] + ny * sny[i - 1];
+                    if (dot < 0.5f) dot = 0.5f;
+                    scale = 1.0f / dot;
+                }
+            }
+            ir[i] = radii[i] - thickness * scale * nr;
+            if (ir[i] < 0.0f) ir[i] = 0.0f;
+            iy[i] = ys[i] - thickness * scale * ny;
+        }
+        int *iring = malloc(sizeof(int) * (size_t)n);
+        int *ipole = malloc(sizeof(int) * (size_t)n);
+        lathe_surface(&b, ir, iy, n, seg, 1, iring, ipole);
+        inner_faces = b.fcount - outer_faces;
+        lathe_rim(&b, ring[0], is_pole[0], iring[0], ipole[0],
+                  seg, 1);
+        lathe_rim(&b, ring[n - 1], is_pole[n - 1], iring[n - 1],
+                  ipole[n - 1], seg, 0);
+        free(snr);
+        free(sny);
+        free(ir);
+        free(iy);
+        free(iring);
+        free(ipole);
+    }
+    free(radii);
+    free(ys);
+    free(ring);
+    free(is_pole);
+    RtGeometry *g = gb_finish(&b);
+    /* Face-group provenance (v0.75 paths): outer / inner / rim
+     * are semantic parts only the generator can tell apart, and
+     * authors routinely paint them differently (a shade's inner
+     * surface glows). geometry_prefix composes on top
+     * ("shade/outer"); a thickness-0 shell is all "outer". */
+    int outer_slot = geometry_add_path(g, "outer");
+    for (int i = 0; i < outer_faces; i++)
+        g->face_path[i] = outer_slot;
+    if (inner_faces > 0) {
+        int inner_slot = geometry_add_path(g, "inner");
+        for (int i = 0; i < inner_faces; i++)
+            g->face_path[outer_faces + i] = inner_slot;
+    }
+    if (g->fcount > outer_faces + inner_faces) {
+        int rim_slot = geometry_add_path(g, "rim");
+        for (int i = outer_faces + inner_faces; i < g->fcount; i++)
+            g->face_path[i] = rim_slot;
+    }
+    return g;
+}
+
 /* Capped tube swept along a polyline path (vec3 points) with
  * parallel-transport frames (the normal is projected onto the plane
  * perpendicular to each segment tangent, so the frame does not

@@ -2403,7 +2403,9 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
  *   geometry_material <r g b> <opacity> <roughness>
  *                               (one per material-table entry,
  *                                v0.38; omitted when empty)
- *   vertex <x> <y> <z>          (one per vertex)
+ *   vertex <x> <y> <z> [<u> <v>]  (one per vertex; the UV pair
+ *                                appears only when the value
+ *                                carries UVs, v0.72)
  *   face <a> <b> <c> [<material index or -1>]
  *                               (one per face, 0-based indices;
  *                                the material index appears only
@@ -2439,6 +2441,23 @@ typedef struct {
     int fcap;
     float *verts; /* 3 * vcount */
     int *faces;   /* 3 * fcount */
+    /* UV attribute (v0.72): per-vertex (u, v) pairs, present
+     * only when has_uv. All-or-nothing per geometry value, like
+     * the material table: generation operations do NOT assign
+     * UVs (existing output stays byte-identical); the author
+     * assigns them explicitly with geometry_uv_planar /
+     * geometry_uv_cylindrical, mirroring explicit material
+     * assignment. Merge/collect of UV and non-UV pieces fills
+     * the missing side with (0, 0) so the attribute survives;
+     * transform/skin/material ops preserve it; weld is
+     * positional and the kept vertex's UV wins (deterministic:
+     * smallest original index in each quantized group), so
+     * welding a UV seam scrambles that seam's UVs -- weld first,
+     * assign UVs after, when that matters. Convention follows
+     * glTF: (0, 0) is the top-left texel of the image, v grows
+     * downward in image space. */
+    int has_uv;
+    float *uvs; /* 2 * vcount when has_uv, else NULL */
     /* material table + per-face slot (v0.38); slot -1 = none */
     int mcount;
     int mcap;
@@ -2446,12 +2465,19 @@ typedef struct {
     int *face_mat; /* fcount entries */
 } RtGeometry;
 
-static RtGeometry *geometry_alloc(int vcount, int fcount) {
+static RtGeometry *geometry_alloc_uv(int vcount, int fcount,
+                                     int has_uv) {
     RtGeometry *g = arena_alloc(sizeof(RtGeometry));
     g->vcount = vcount;
     g->fcount = fcount;
     g->vcap = vcount;
     g->fcap = fcount;
+    g->has_uv = has_uv;
+    g->uvs = has_uv && vcount
+                 ? arena_alloc(sizeof(float) * 2 * (size_t)vcount)
+                 : NULL;
+    if (g->uvs)
+        memset(g->uvs, 0, sizeof(float) * 2 * (size_t)vcount);
     g->verts = vcount ? arena_alloc(sizeof(float) * 3 * (size_t)vcount)
                       : NULL;
     g->faces = fcount ? arena_alloc(sizeof(int) * 3 * (size_t)fcount)
@@ -2464,6 +2490,19 @@ static RtGeometry *geometry_alloc(int vcount, int fcount) {
     for (int i = 0; i < fcount; i++)
         g->face_mat[i] = -1;
     return g;
+}
+
+static RtGeometry *geometry_alloc(int vcount, int fcount) {
+    return geometry_alloc_uv(vcount, fcount, 0);
+}
+
+/* Copy UVs from src into dst at vertex offset (dst must have
+ * has_uv; a src without UVs leaves the zero fill). */
+static void geometry_copy_uvs(RtGeometry *dst, int offset,
+                              RtGeometry *src) {
+    if (dst->has_uv && src->has_uv && src->vcount)
+        memcpy(dst->uvs + 2 * offset, src->uvs,
+               sizeof(float) * 2 * (size_t)src->vcount);
 }
 
 /* Index of material m in g's table, appending it if new. Exact
@@ -2506,7 +2545,9 @@ static int *geometry_copy_materials(RtGeometry *dst,
 /* Copy verts/faces/materials of a into a fresh geometry (the
  * shared start of transform / skin / material assignment). */
 static RtGeometry *geometry_clone(RtGeometry *a) {
-    RtGeometry *g = geometry_alloc(a->vcount, a->fcount);
+    RtGeometry *g = geometry_alloc_uv(a->vcount, a->fcount,
+                                      a->has_uv);
+    geometry_copy_uvs(g, 0, a);
     if (a->vcount)
         memcpy(g->verts, a->verts, sizeof(float) * 3 * (size_t)a->vcount);
     if (a->fcount)
@@ -2578,8 +2619,11 @@ static int seg_count(float n, int minimum) {
 RtGeometry *rt_geometry_empty(void) { return geometry_alloc(0, 0); }
 
 RtGeometry *rt_geometry_merge(RtGeometry *a, RtGeometry *b) {
-    RtGeometry *g = geometry_alloc(a->vcount + b->vcount,
-                                   a->fcount + b->fcount);
+    RtGeometry *g = geometry_alloc_uv(a->vcount + b->vcount,
+                                      a->fcount + b->fcount,
+                                      a->has_uv || b->has_uv);
+    geometry_copy_uvs(g, 0, a);
+    geometry_copy_uvs(g, a->vcount, b);
     if (a->vcount)
         memcpy(g->verts, a->verts, sizeof(float) * 3 * (size_t)a->vcount);
     if (b->vcount)
@@ -2701,6 +2745,16 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
                                        RtGeometry *b) {
     int vneed = acc->vcount + b->vcount;
     int fneed = acc->fcount + b->fcount;
+    if (b->has_uv && !acc->has_uv) {
+        /* The accumulator gains the attribute; existing vertices
+         * get the (0, 0) fill, as in merge. */
+        acc->has_uv = 1;
+        acc->uvs = arena_alloc(sizeof(float) * 2 *
+                               (size_t)(acc->vcap ? acc->vcap : 64));
+        memset(acc->uvs, 0,
+               sizeof(float) * 2 *
+                   (size_t)(acc->vcap ? acc->vcap : 64));
+    }
     if (vneed > acc->vcap) {
         int cap = acc->vcap ? acc->vcap : 64;
         while (cap < vneed) cap *= 2;
@@ -2708,8 +2762,20 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
                                 sizeof(float) * 3 *
                                     (size_t)acc->vcount,
                                 sizeof(float) * 3 * (size_t)cap);
+        if (acc->has_uv) {
+            acc->uvs = arena_grow(acc->uvs,
+                                  sizeof(float) * 2 *
+                                      (size_t)acc->vcount,
+                                  sizeof(float) * 2 * (size_t)cap);
+            memset(acc->uvs + 2 * acc->vcount, 0,
+                   sizeof(float) * 2 *
+                       (size_t)(cap - acc->vcount));
+        }
         acc->vcap = cap;
     }
+    if (acc->has_uv && b->has_uv && b->vcount)
+        memcpy(acc->uvs + 2 * acc->vcount, b->uvs,
+               sizeof(float) * 2 * (size_t)b->vcount);
     if (fneed > acc->fcap) {
         int cap = acc->fcap ? acc->fcap : 64;
         while (cap < fneed) cap *= 2;
@@ -2741,7 +2807,9 @@ RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
 }
 
 RtGeometry *rt_geometry_transform(const float *m, RtGeometry *a) {
-    RtGeometry *g = geometry_alloc(a->vcount, a->fcount);
+    RtGeometry *g = geometry_alloc_uv(a->vcount, a->fcount,
+                                      a->has_uv);
+    geometry_copy_uvs(g, 0, a);
     for (int i = 0; i < a->vcount; i++) {
         const float *p = &a->verts[3 * i];
         float *q = &g->verts[3 * i];
@@ -2794,6 +2862,88 @@ float rt_geometry_unmaterialed_face_count(RtGeometry *a) {
     for (int i = 0; i < a->fcount; i++)
         if (a->face_mat[i] < 0) n++;
     return (float)n;
+}
+
+/* ---- UV assignment (v0.72) ----
+ * Explicit, like material assignment: generation operations
+ * never assign UVs, so existing scenes' numeric output is
+ * unchanged. Two projections cover the bake use cases:
+ *  - planar: uv = (x, z) * scale, top-down for floors / roofs /
+ *    terrain. v grows with +z (image-down = +z when the floor
+ *    is viewed from above with +x right and +z toward viewer).
+ *  - cylindrical: u = atan2(z, x) / (2 pi) in [0, 1) around
+ *    the Y axis (u = 0 at +x, growing toward +z), v = -y *
+ *    v_scale, so v grows downward as y decreases (glTF image
+ *    convention). Lathe / cylinder / vase shapes: stacked bands
+ *    share u per angle and v by height, so the assignment is
+ *    continuous across band seams; the u seam itself (angle
+ *    wrap) interpolates across the texture unless the sampler
+ *    repeats -- the bake tool handles the wrap explicitly.
+ * geometry_uv_transform then scales/offsets into [0, 1] (or a
+ * tile range); it requires existing UVs and errors otherwise,
+ * never silently inventing a constant attribute. Assignment
+ * replaces any previous UVs. Non-finite scale factors produce
+ * non-finite UVs as stated; nothing is clamped. */
+
+int rt_geometry_has_uv(RtGeometry *a) { return a->has_uv; }
+
+static RtGeometry *geometry_uv_clone(RtGeometry *a) {
+    RtGeometry *g = geometry_alloc_uv(a->vcount, a->fcount, 1);
+    if (a->vcount)
+        memcpy(g->verts, a->verts,
+               sizeof(float) * 3 * (size_t)a->vcount);
+    if (a->fcount)
+        memcpy(g->faces, a->faces,
+               sizeof(int) * 3 * (size_t)a->fcount);
+    int *remap = geometry_copy_materials(g, a);
+    if (remap) {
+        for (int i = 0; i < a->fcount; i++)
+            g->face_mat[i] =
+                a->face_mat[i] < 0 ? -1 : remap[a->face_mat[i]];
+        free(remap);
+    }
+    return g;
+}
+
+RtGeometry *rt_geometry_uv_planar(RtGeometry *a, float scale) {
+    RtGeometry *g = geometry_uv_clone(a);
+    for (int i = 0; i < a->vcount; i++) {
+        g->uvs[2 * i] = a->verts[3 * i] * scale;
+        g->uvs[2 * i + 1] = a->verts[3 * i + 2] * scale;
+    }
+    return g;
+}
+
+RtGeometry *rt_geometry_uv_cylindrical(RtGeometry *a,
+                                       float v_scale) {
+    RtGeometry *g = geometry_uv_clone(a);
+    for (int i = 0; i < a->vcount; i++) {
+        float x = a->verts[3 * i];
+        float z = a->verts[3 * i + 2];
+        float u = atan2f(z, x) / 6.283185307179586f;
+        if (u < 0.0f) u += 1.0f;
+        g->uvs[2 * i] = u;
+        g->uvs[2 * i + 1] = -a->verts[3 * i + 1] * v_scale;
+    }
+    return g;
+}
+
+RtGeometry *rt_geometry_uv_transform(RtGeometry *a, float su,
+                                     float sv, float ou, float ov) {
+    if (!a->has_uv) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: geometry_uv_transform: geometry has no "
+                "UVs; assign them first with geometry_uv_planar "
+                "or geometry_uv_cylindrical\n");
+        exit(1);
+    }
+    RtGeometry *g = geometry_clone(a);
+    for (int i = 0; i < a->vcount; i++) {
+        g->uvs[2 * i] = a->uvs[2 * i] * su + ou;
+        g->uvs[2 * i + 1] = a->uvs[2 * i + 1] * sv + ov;
+    }
+    return g;
 }
 
 void rt_geometry_bounds(RtGeometry *a, float *mn, float *mx) {
@@ -2888,11 +3038,15 @@ RtGeometry *rt_geometry_weld(RtGeometry *a, float eps) {
     qsort(keys, (size_t)a->vcount, sizeof(WeldKey), weld_cmp);
     int *remap = malloc(sizeof(int) * (size_t)(a->vcount ? a->vcount : 1));
     GeomBuilder b = {0};
+    /* Source index of each kept vertex, for UV carry-over. */
+    int *kept_src = malloc(sizeof(int) *
+                           (size_t)(a->vcount ? a->vcount : 1));
     for (int i = 0; i < a->vcount;) {
         int j = i;
         int id = gb_vertex(&b, a->verts[3 * keys[i].idx],
                            a->verts[3 * keys[i].idx + 1],
                            a->verts[3 * keys[i].idx + 2]);
+        kept_src[id] = keys[i].idx;
         while (j < a->vcount &&
                memcmp(keys[j].q, keys[i].q, sizeof(keys[i].q)) == 0) {
             remap[keys[j].idx] = id;
@@ -2914,6 +3068,20 @@ RtGeometry *rt_geometry_weld(RtGeometry *a, float eps) {
     free(keys);
     free(remap);
     RtGeometry *g = gb_finish(&b);
+    if (a->has_uv) {
+        /* Positional weld: the kept vertex's UV wins (see the
+         * RtGeometry comment). */
+        g->has_uv = 1;
+        g->uvs = g->vcount
+                     ? arena_alloc(sizeof(float) * 2 *
+                                   (size_t)g->vcount)
+                     : NULL;
+        for (int i = 0; i < g->vcount; i++) {
+            g->uvs[2 * i] = a->uvs[2 * kept_src[i]];
+            g->uvs[2 * i + 1] = a->uvs[2 * kept_src[i] + 1];
+        }
+    }
+    free(kept_src);
     /* Face materials ride along; degenerate faces drop theirs.
      * Welding is positional, so no material arbitration arises
      * (unlike vertex colors, which weld would have to merge). */
@@ -2976,7 +3144,9 @@ RtGeometry *rt_geometry_skin(RtGeometry *g, RtArray *weights,
                 weights->count, g->vcount, nb, want);
         exit(1);
     }
-    RtGeometry *out = geometry_alloc(g->vcount, g->fcount);
+    RtGeometry *out = geometry_alloc_uv(g->vcount, g->fcount,
+                                        g->has_uv);
+    geometry_copy_uvs(out, 0, g);
     if (g->fcount)
         memcpy(out->faces, g->faces,
                sizeof(int) * 3 * (size_t)g->fcount);
@@ -3802,9 +3972,18 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
                             m->opacity, m->roughness, m->emissive);
     }
     for (int i = 0; i < a->vcount; i++)
-        printf("vertex %.9g %.9g %.9g\n",
-               (double)a->verts[3 * i], (double)a->verts[3 * i + 1],
-               (double)a->verts[3 * i + 2]);
+        if (a->has_uv)
+            printf("vertex %.9g %.9g %.9g %.9g %.9g\n",
+                   (double)a->verts[3 * i],
+                   (double)a->verts[3 * i + 1],
+                   (double)a->verts[3 * i + 2],
+                   (double)a->uvs[2 * i],
+                   (double)a->uvs[2 * i + 1]);
+        else
+            printf("vertex %.9g %.9g %.9g\n",
+                   (double)a->verts[3 * i],
+                   (double)a->verts[3 * i + 1],
+                   (double)a->verts[3 * i + 2]);
     for (int i = 0; i < a->fcount; i++) {
         if (a->mcount)
             printf("face %d %d %d %d\n", a->faces[3 * i],

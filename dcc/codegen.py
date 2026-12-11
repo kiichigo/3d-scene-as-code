@@ -249,6 +249,11 @@ class Codegen:
             "declare ptr @rt_geometry_emissive(ptr, float, float, "
             "float)",
             "declare ptr @rt_geometry_weld(ptr, float)",
+            "declare i32 @rt_geometry_has_uv(ptr)",
+            "declare ptr @rt_geometry_uv_planar(ptr, float)",
+            "declare ptr @rt_geometry_uv_cylindrical(ptr, float)",
+            "declare ptr @rt_geometry_uv_transform(ptr, float, "
+            "float, float, float)",
             "declare i32 @rt_geometry_closed(ptr)",
             "declare ptr @rt_geometry_box(float, float, float)",
             "declare ptr @rt_geometry_rounded_box(float, float, "
@@ -2043,6 +2048,26 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_geometry_weld(ptr {args[0]}, "
                     f"float {args[1]})")
             return t
+        if name in ("geometry_uv_planar",
+                    "geometry_uv_cylindrical"):
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
+                    f"float {args[1]})")
+            return t
+        if name == "geometry_uv_transform":
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_uv_transform"
+                    f"(ptr {args[0]}, "
+                    + ", ".join(f"float {a}" for a in args[1:])
+                    + ")")
+            return t
+        if name == "geometry_has_uv":
+            t = fb.fresh("hasuv")
+            fb.emit(f"{t} = call i32 @rt_geometry_has_uv"
+                    f"(ptr {args[0]})")
+            b = fb.fresh("boolv")
+            fb.emit(f"{b} = icmp ne i32 {t}, 0")
+            return b
         if name == "geometry_closed":
             t = fb.fresh("closed")
             fb.emit(f"{t} = call i32 @rt_geometry_closed(ptr {args[0]})")

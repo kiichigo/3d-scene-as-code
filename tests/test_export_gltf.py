@@ -222,7 +222,7 @@ def test_geometry_materials():
     leaves = {path: node for path, node in g.leaves()}
     assert len(leaves) == len(numeric)
     total_prims = 0
-    for name, verts, faces, table, face_mats in numeric:
+    for name, verts, faces, table, face_mats, _uvs in numeric:
         node = leaves[name]
         mesh = g.json["meshes"][node["mesh"]]
         positions = g.accessor(

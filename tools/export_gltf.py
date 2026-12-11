@@ -31,7 +31,10 @@ Mapping:
     node named "unnamed" at the root.
   geometry value -> one node + mesh; primitives are split by
     per-face material slot (material-free faces use the
-    geometry-name color). Vertex-averaged smooth normals are
+    geometry-name color). UVs (v0.72), when present, become
+    TEXCOORD_0 verbatim (the geometry value already follows
+    the glTF top-left convention). Vertex-averaged smooth
+    normals are
     derived here, as in the OBJ exporter. Geometry materials are
     double-sided (a geometry value may be an open surface, e.g.
     cloth); box materials are not.
@@ -239,7 +242,8 @@ def _check_frames(frames):
         def geo_key(geo):
             return (geo[0], len(geo[1]), geo[2],
                     geo[3] if len(geo) > 3 else [],
-                    geo[4] if len(geo) > 4 else [])
+                    geo[4] if len(geo) > 4 else [],
+                    geo[5] if len(geo) > 5 else None)
         if [geo_key(g) for g in frame["geometries"]] != \
                 [geo_key(g) for g in first["geometries"]]:
             raise ValueError(
@@ -431,11 +435,14 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
         name, verts, faces = geo[0], geo[1], geo[2]
         table = geo[3] if len(geo) > 3 else []
         face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
+        uvs = geo[5] if len(geo) > 5 else None
         normals = vertex_normals(verts, faces)
         pos_acc = buf.add_vecs(verts, "VEC3", target=ARRAY_BUFFER,
                                min_max=True)
         nor_acc = buf.add_vecs(normals, "VEC3",
                                target=ARRAY_BUFFER)
+        uv_acc = buf.add_vecs(uvs, "VEC2", target=ARRAY_BUFFER) \
+            if uvs else None
         # group face indices by material slot, first-appearance
         groups = []
         group_pos = {}
@@ -465,8 +472,10 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
         primitives = []
         for slot, indices in groups:
             mat = table[slot] if 0 <= slot < len(table) else None
-            prim = {"attributes": {"POSITION": pos_acc,
-                                   "NORMAL": nor_acc},
+            attrs = {"POSITION": pos_acc, "NORMAL": nor_acc}
+            if uv_acc is not None:
+                attrs["TEXCOORD_0"] = uv_acc
+            prim = {"attributes": attrs,
                     "indices": buf.add(
                         indices, "SCALAR",
                         component_type=UNSIGNED_INT,
@@ -577,13 +586,16 @@ def run_scene(scene, frames, dt, t0):
             geo = None
         elif parts[0] == "geometry" and current is not None:
             name = None if parts[1] == "(none)" else parts[1]
-            geo = (name, [], [], [], [])
+            geo = (name, [], [], [], [], [])
             current["geometries"].append(geo)
         elif parts[0] == "geometry_material" and geo is not None:
             geo[3].append(tuple(float(x) for x in parts[1:9])
                              + (0.0,) * (9 - len(parts)))
         elif parts[0] == "vertex" and geo is not None:
             geo[1].append(tuple(float(x) for x in parts[1:4]))
+            if len(parts) >= 6:
+                geo[5].append((float(parts[4]),
+                               float(parts[5])))
         elif parts[0] == "face" and geo is not None:
             geo[2].append(tuple(int(x) for x in parts[1:4]))
             geo[4].append(int(parts[4]) if len(parts) > 4 else -1)

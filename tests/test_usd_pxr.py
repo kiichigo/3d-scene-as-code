@@ -458,13 +458,48 @@ def test_collision():
           "approximation, excludes, opt-in default ok")
 
 
+def test_uv_primvar():
+    """UVs (v0.72) through real pxr: geometry with UVs carries
+    primvars:st with vertex interpolation, v flipped from the
+    glTF top-left convention; geometry without UVs has no st."""
+    path = os.path.join(ROOT, "examples", "texture_bake.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    meshes = {p.GetName(): p for p in stage.Traverse()
+              if p.GetTypeName() == "Mesh"}
+    assert set(meshes) == {"floor", "vase"}, meshes.keys()
+    for name, mesh in meshes.items():
+        pv = UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st")
+        assert pv, name
+        assert pv.GetInterpolation() == \
+            UsdGeom.Tokens.vertex, (name, pv.GetInterpolation())
+        st = pv.Get()
+        points = UsdGeom.Mesh(mesh).GetPointsAttr().Get()
+        assert len(st) == len(points), (name, len(st),
+                                        len(points))
+        us = [c[0] for c in st]
+        vs = [c[1] for c in st]
+        assert min(us) >= -1e-6 and max(us) <= 1 + 1e-6, name
+        assert min(vs) >= -1e-6 and max(vs) <= 1 + 1e-6, name
+    # no UVs -> no st primvar
+    path = os.path.join(ROOT, "examples", "geometry.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    for prim in stage.Traverse():
+        if prim.GetTypeName() == "Mesh":
+            assert not UsdGeom.PrimvarsAPI(prim) \
+                .GetPrimvar("st"), prim.GetPath()
+    print("  uv: pxr primvars:st vertex interpolation, "
+          "[0,1] range, absent without UVs ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
              test_materials, test_geometry_materials,
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox,
-             test_collision]
+             test_collision, test_uv_primvar]
     passed = failed = 0
     for test in tests:
         try:

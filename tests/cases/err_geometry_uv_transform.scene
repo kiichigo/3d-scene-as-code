@@ -1,0 +1,7 @@
+// geometry_uv_transform on a geometry without UVs is a
+// runtime error, never a silent constant attribute (v0.72).
+scene {
+  let g = geometry_uv_transform(
+    geometry_box(vec3(1.0)), 1.0, 1.0, 0.0, 0.0);
+  geometry g;
+}

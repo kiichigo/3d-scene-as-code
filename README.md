@@ -8,20 +8,20 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.71、2026-12-11）
+## 現在地（v0.72、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン71件（v0.1〜v0.71、タグ64件）を積んだ時点。
-直近はレンダラの間接光（v0.71：--gi オプトインの
-1バウンス拡散、決定的サンプリング）。その前はリアルな
-造形の部屋（v0.70）と丸み付き形状・geometry部品
-ライブラリ（v0.69）。
+マイルストーン72件（v0.1〜v0.72、タグ66件）を積んだ時点。
+直近はUVとテクスチャベイク（v0.72：geometry頂点UVの
+明示割り当て＋面材質をPNGに焼いて材質1個のGLBに畳む。
+床768材質→1の実測）。その前はレンダラの間接光（v0.71）と
+リアルな造形の部屋（v0.70）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み154本（全一覧は SPEC.md）。
+  組み込み158本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -37,10 +37,14 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   （instances_to_geometry、v0.59）、フラクタル図形の反復展開
   （木・シェルピンスキー四面体・Menger スポンジ、v0.61）、
   プロシージャルマテリアル（位置ベースの色、決定的
-  hash01 / noise_f32、v0.62）等。
+  hash01 / noise_f32、v0.62）、geometry頂点UV
+  （平面／円筒投影の明示割り当て、v0.72）等。
 - 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
   glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
-  PLY（3DGS形式）。プロシージャルはベイク前提で、
+  PLY（3DGS形式）。UV付きgeometryは glTF TEXCOORD_0 /
+  USD primvars:st / OBJ vt で出て、面材質をテクスチャに
+  焼くベイクツール（tools/bake_texture.py、v0.72）で
+  材質数を1個に畳める。プロシージャルはベイク前提で、
   シーンプログラムが正、出口は評価結果のスナップショット。
   `--collision` でコリジョンも出せる（USDはUsdPhysics、
   glTFはextras規約。除外は形状名／由来パス。実エディタ
@@ -64,8 +68,9 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修、未踏ドメインの新規制作＝日本庭園）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト256ケース全合格＋ツール検証群16本
-  （USD 12＋実USD pxr 9 / glTF 7 / OBJ 3 / PLY 6 /
+- 規模：言語テスト258ケース全合格＋ツール検証群17本
+  （USD 12＋実USD pxr 10 / glTF 7 / OBJ 3 / PLY 6 /
+  テクスチャベイク 35 /
   レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド20 /
   LTO）。コンパイラ（`dcc/`＋`dcc.py`）約5,500行、
@@ -418,7 +423,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全154本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全158本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

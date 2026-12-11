@@ -1,0 +1,26 @@
+// UV attribute (v0.72): explicit assignment only. Generation
+// operations carry no UVs; planar / cylindrical projections
+// assign them; merge with a non-UV piece zero-fills that side;
+// transform and weld preserve them.
+scene {
+  let plain = geometry_box(vec3(2.0, 1.0, 4.0));
+  output geometry_has_uv(plain);
+  let g = geometry_uv_transform(
+    geometry_uv_planar(plain, 0.25), 1.0, 1.0, 0.5, 0.5);
+  output geometry_has_uv(g);
+  // merge UV + non-UV: attribute survives, plain side (0, 0)
+  let merged = g + mat4_translation(vec3(4.0, 0.0, 0.0))
+    * geometry_box(vec3(1.0));
+  output geometry_has_uv(merged);
+  output geometry_vertex_count(merged);
+  // transform preserves UVs
+  let moved = mat4_translation(vec3(0.0, 2.0, 0.0)) * g;
+  output geometry_has_uv(moved);
+  // cylindrical: u around Y in [0, 1), v = -y * v_scale
+  let band = geometry_uv_cylindrical(
+    geometry_lathe_band(0.3, 0.3, 0.0, 1.0, 4.0), 1.0);
+  output geometry_has_uv(band);
+  geometry "box" g;
+  geometry "band" band;
+  geometry plain;
+}

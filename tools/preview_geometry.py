@@ -69,10 +69,12 @@ def parse_geometry_output(text):
     """Parse geometry blocks from scene stdout.
 
     Returns a list of (name|None, [(x,y,z)...], [(a,b,c)...],
-    materials, face_materials): materials is the material table
-    [(r,g,b,opacity,roughness)...] (linear RGB, v0.38; empty when
-    the mesh carries none) and face_materials the per-face slot
-    index (-1 = no material, name coloring).
+    materials, face_materials, uvs): materials is the material
+    table [(r,g,b,opacity,roughness)...] (linear RGB, v0.38;
+    empty when the mesh carries none), face_materials the
+    per-face slot index (-1 = no material, name coloring), and
+    uvs the per-vertex (u, v) list or None when the geometry
+    carries no UV attribute (v0.72).
     """
     geometries = []
     current = None
@@ -84,24 +86,32 @@ def parse_geometry_output(text):
             name = None if parts[1] == "(none)" else parts[1]
             # counts are checked against the lines that follow
             current = [name, [], [], [], [], int(parts[2]),
-                       int(parts[3])]
+                       int(parts[3]), []]
             geometries.append(current)
         elif parts[0] == "geometry_material" and current is not None:
             current[3].append(tuple(float(x) for x in parts[1:9])
                              + (0.0,) * (9 - len(parts)))
         elif parts[0] == "vertex" and current is not None:
             current[1].append(tuple(float(x) for x in parts[1:4]))
+            if len(parts) >= 6:
+                current[7].append((float(parts[4]),
+                                   float(parts[5])))
         elif parts[0] == "face" and current is not None:
             current[2].append(tuple(int(x) for x in parts[1:4]))
             current[4].append(int(parts[4]) if len(parts) > 4 else -1)
     result = []
-    for name, verts, faces, materials, face_mats, vcount, fcount \
-            in geometries:
+    for name, verts, faces, materials, face_mats, vcount, fcount, \
+            uvs in geometries:
         if len(verts) != vcount or len(faces) != fcount:
             raise ValueError(
                 f"geometry {name!r}: header says {vcount} vertices / "
                 f"{fcount} faces, got {len(verts)} / {len(faces)}")
-        result.append((name, verts, faces, materials, face_mats))
+        if uvs and len(uvs) != vcount:
+            raise ValueError(
+                f"geometry {name!r}: {len(uvs)} UV pairs for "
+                f"{vcount} vertices")
+        result.append((name, verts, faces, materials, face_mats,
+                       uvs or None))
     return result
 
 

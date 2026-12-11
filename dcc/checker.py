@@ -284,6 +284,21 @@ BUILTINS = {
     "geometry_material_face_count": [(["geometry"], "f32")],
     "geometry_unmaterialed_face_count": [(["geometry"], "f32")],
     "geometry_weld": [(["geometry", "f32"], "geometry")],
+    # UV attribute (v0.72): explicit assignment only --
+    # generation operations never assign UVs, so existing
+    # output is unchanged. planar: uv = (x, z) * scale
+    # (top-down); cylindrical: u = atan2(z, x) / 2pi in
+    # [0, 1), v = -y * v_scale (glTF image convention, v
+    # downward). uv_transform scales/offsets existing UVs
+    # (runtime error when absent). See SPEC "UVとテクスチャ
+    # ベイク".
+    "geometry_has_uv": [(["geometry"], "bool")],
+    "geometry_uv_planar": [(["geometry", "f32"], "geometry")],
+    "geometry_uv_cylindrical": [(["geometry", "f32"],
+                                 "geometry")],
+    "geometry_uv_transform": [(["geometry", "f32", "f32",
+                                "f32", "f32"], "geometry")],
+    #   geometry, scale_u, scale_v, offset_u, offset_v
     #   merge vertices closer than eps (quantized), drop degenerate
     #   faces. Collect-built lathes need this before geometry_closed:
     #   merge concatenates, it does not weld seams.

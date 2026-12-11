@@ -8,6 +8,10 @@ numeric geometry output (the source of truth) is written as OBJ:
 one `o <name>` group per emitted geometry value, vertices,
 vertex-averaged smooth normals (derived here -- normals are not
 stored in the geometry value), and faces as `f a//a b//b c//c`.
+UVs (v0.72), when the geometry carries them, are written as vt
+lines with faces in f a/a/a form; the v coordinate is flipped
+(1 - v) because OBJ texture origin is bottom-left where the
+geometry value follows the glTF top-left convention.
 Explicit per-face materials (v0.38) are written to a sibling .mtl
 file (Kd = linear RGB as authored, Ke = emissive linear RGB when
 nonzero (v0.57), d = opacity, Pr = roughness,
@@ -80,9 +84,13 @@ def build_obj(geometries, source_name=None, mtl_name=None):
         name, verts, faces = geo[0], geo[1], geo[2]
         table = geo[3] if len(geo) > 3 else []
         face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
+        uvs = geo[5] if len(geo) > 5 else None
         lines.append(f"o {name if name else 'unnamed'}")
         for v in verts:
             lines.append("v " + " ".join(fmt(c) for c in v))
+        if uvs:
+            for u, vv in uvs:
+                lines.append(f"vt {fmt(u)} {fmt(1.0 - vv)}")
         for n in vertex_normals(verts, faces):
             lines.append("vn " + " ".join(fmt(c) for c in n))
         for (a, b, c), slot in zip(faces, face_mats):
@@ -98,10 +106,19 @@ def build_obj(geometries, source_name=None, mtl_name=None):
                 # material defined in the .mtl.
                 lines.append(f"usemtl {want if want else 'mat_none'}")
                 current = want
-            lines.append(
-                f"f {a + 1 + offset}//{a + 1 + offset} "
-                f"{b + 1 + offset}//{b + 1 + offset} "
-                f"{c + 1 + offset}//{c + 1 + offset}")
+            if uvs:
+                lines.append(
+                    f"f {a + 1 + offset}/{a + 1 + offset}/"
+                    f"{a + 1 + offset} "
+                    f"{b + 1 + offset}/{b + 1 + offset}/"
+                    f"{b + 1 + offset} "
+                    f"{c + 1 + offset}/{c + 1 + offset}/"
+                    f"{c + 1 + offset}")
+            else:
+                lines.append(
+                    f"f {a + 1 + offset}//{a + 1 + offset} "
+                    f"{b + 1 + offset}//{b + 1 + offset} "
+                    f"{c + 1 + offset}//{c + 1 + offset}")
         offset += len(verts)
     obj_text = "\n".join(lines) + "\n"
     if not materials:

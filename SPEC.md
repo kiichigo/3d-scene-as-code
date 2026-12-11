@@ -577,8 +577,9 @@ assert "coverage" instances_unmaterialed_count(floor.parts) == 0.0;
 木目の板張り床、グラデーション＋むらのパネル壁、
 帯グラデーションの花瓶）。同じパラメータでは毎回同じ色になる
 （乱数・状態なし）。出口では要素・面ごとの単色材質として
-そのまま出るため、細かい模様ほど材質数が増える
-（テクスチャベイクは将来課題。DESIGN v0.62）。
+そのまま出るため、細かい模様ほど材質数が増える。geometry 化
+して UV を付ければ、面材質をテクスチャに焼いて材質1個に
+畳める（v0.72、下記「geometry の UV とテクスチャベイク」）。
 
 ### instances への問い合わせ
 
@@ -1005,6 +1006,71 @@ let spiral = rail_gold + post_matte;  // 両方の材質が残る
 実例は `examples/geometry_materials.scene`（光沢セラミック花瓶、
 マットなテラコッタ、螺旋チューブ＋柱のマージ、ガラス球＋
 材質なし台座）。
+
+### geometry の UV とテクスチャベイク（v0.72）
+
+geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
+全く無いかの二択）。規約は glTF と同じ：(0,0) がテクスチャ
+画像の左上、v は画像の下向きに増える。生成操作は UV を
+自動では付けない（材質と同じく明示割り当て。付けない
+シーンの数値出力は従来とバイト同一）。割り当ては位置の
+関数として決定的に計算する：
+
+- `geometry_has_uv(g)` -> bool：UV を持つか。
+- `geometry_uv_planar(g, scale)`：uv = (x, z) * scale。
+  床・屋根・地形の真上投影。scale で [0,1] へ収めるのは
+  著者の仕事（範囲外は出口側で繰り返し／クランプ）。
+- `geometry_uv_cylindrical(g, v_scale)`：Y 軸まわりの
+  円筒投影。u = atan2(z, x) / (2*pi)（[0,1) に正規化）、
+  v = -y * v_scale（上ほど v 小）。回転体・円柱・花瓶用。
+  u の継ぎ目（-X 側）では隣接頂点の u が 1→0 に跳ぶ。
+- `geometry_uv_transform(g, su, sv, ou, ov)`：
+  uv = uv * (su, sv) + (ou, ov)。UV が無い geometry では
+  実行時エラー（黙って作らない）。
+
+保持の意味論：マージ・collect では片方だけ UV を持つ場合、
+無い側は (0,0) で埋めて属性を残す。全体変換・skin・材質
+設定は UV を保持する。weld は位置のみで統合し、残る頂点
+（量子化グループ内の最小添字）の UV が勝つため、UV の
+継ぎ目を weld すると継ぎ目の UV が崩れる。順序は
+「weld してから UV を付ける」が定型。
+
+出力では UV がある場合のみ vertex 行に u v が付く
+（`vertex <x> <y> <z> <u> <v>`。下記出力形式）。
+出口の写像：glTF は TEXCOORD_0（そのまま）、USD は
+primvars:st（vertex 補間、v 反転。st の原点は左下）、
+OBJ は vt 行＋面 `f a/a/a`（v 反転）。UV が無ければ
+従来通り何も出ない。
+
+テクスチャベイクはツール `tools/bake_texture.py`：面材質
+（生成時に評価済みの位置→色）を UV 経由でラスタライズし、
+PNG テクスチャ＋材質1個の GLB を出す。色は線形→sRGB、
+不透明度はアルファ。粗さ・発光は焼かない（一様なら材質
+に引き継ぎ、ばらつく場合は粗さ既定 0.6・発光なしで注記を
+出す）。材質なしの面は焼かずに数えて報告する。重なった
+UV では後の面が勝つ（描画順＝面の出現順、決定的）。
+円筒の継ぎ目をまたぐ三角形は `--wrap` で u の折り返しを
+有効にする（既定オフ：テクスチャの大半を張る平面三角形と
+継ぎ目の細片は UV 値だけでは区別できないため、著者が
+明示する。v 軸の折り返しは未対応）。
+
+```text
+let floor = geometry_uv_transform(
+  geometry_uv_planar(plank_mesh, 1.0),
+  1.0 / 4.8, 1.0 / 3.6, 0.5, 0.5);   // [0,1]^2 へ
+assert "floor has uv" geometry_has_uv(floor);
+```
+
+```sh
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256 --wrap
+```
+
+実例は `examples/texture_bake.scene`（木目板張り床768要素の
+geometry 化＋平面UV、花瓶の帯グラデーション＋円筒UV）。
+実測：床は材質768個→1個（512x512 PNG 8,742バイト、
+GLB 317,356バイト。焼かない素の glTF はシーン全体で
+材質798個・698,416バイト）、花瓶は30個→1個。
 
 ### instances の geometry 化（v0.59）
 
@@ -1621,6 +1687,12 @@ geometry_emissive(g, emissive: vec3) -> geometry
     // 既定 黒 / 1 / 0.6）
 geometry_material_face_count(g) -> f32     // 材質スロットを持つ面数（v0.49）
 geometry_unmaterialed_face_count(g) -> f32 // スロット -1 の面数
+geometry_has_uv(g) -> bool                 // UV属性を持つか（v0.72）
+geometry_uv_planar(g, scale) -> geometry   // uv=(x,z)*scale（v0.72）
+geometry_uv_cylindrical(g, v_scale) -> geometry
+    // u=atan2(z,x)/(2pi) in [0,1), v=-y*v_scale（v0.72）
+geometry_uv_transform(g, su, sv, ou, ov) -> geometry
+    // uv=uv*(su,sv)+(ou,ov)。UVなしは実行時エラー（v0.72）
 geometry_weld(g, eps) -> geometry              // 位置量子化の溶接
 geometry_vertex_count(g) -> f32
 geometry_face_count(g) -> f32
@@ -2498,6 +2570,12 @@ python3 tools/export_gltf.py examples/pendulum.scene --frames 96 --dt 0.0416667
 # 選択意味論はUSDと共通。素のインポータはextrasを無視する
 python3 tools/export_gltf.py examples/materials.scene --collision --collision-exclude glass
 
+# テクスチャベイク（v0.72）: UV付きgeometryの面材質をPNGに焼き、
+# 材質1個のGLB＋PNGを出す（既定 build/<シーン>_<geometry>_baked.*）。
+# 円筒UVの継ぎ目をまたぐ場合は --wrap
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256 --wrap
+
 # ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と
 # OBJエクスポート（既定 build/<シーン名>.obj）
 python3 tools/preview_geometry.py examples/geometry.scene
@@ -2527,7 +2605,9 @@ geometry_material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]
                                 // 材質テーブル要素ごと、ヘッダ直後
                                 // （v0.38。テーブルが空なら出ない。
                                 // 発光三つ組は非ゼロのときだけ、v0.57）
-vertex <x> <y> <z>              // 頂点数だけ続く
+vertex <x> <y> <z> [<u> <v>]    // 頂点数だけ続く。UV属性が
+                                // ある場合のみ u v が付く（v0.72。
+                                // glTF規約：(0,0)=左上、v下向き）
 face <a> <b> <c> [<material_slot>]
                                 // 面数だけ続く（0始まりインデックス）。
                                 // 材質スロット（-1=なし）はテーブルが

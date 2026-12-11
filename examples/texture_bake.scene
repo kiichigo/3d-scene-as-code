@@ -1,0 +1,116 @@
+// UVs and texture baking (v0.72).
+//
+// The procedural-materials idiom (v0.62) evaluates color as a
+// function of position at generation time, one flat material
+// per element / face. Fine patterns therefore carry many
+// materials: the plank floor below is 768 strip boxes with
+// hundreds of distinct wood colors. UVs plus a texture bake
+// collapse that to one material and one image at the exit:
+//
+//   python3 tools/bake_texture.py examples/texture_bake.scene \
+//       --geometry floor --size 512
+//
+// UV assignment is explicit (generation operations never
+// assign UVs, so existing output is unchanged): the floor
+// gets a top-down planar projection scaled into [0, 1]^2, the
+// vase a cylindrical projection (u around, v by height).
+// Weld before assigning UVs: welding is positional and the
+// kept vertex's UV would win at seams.
+
+import "../lib/procedural.scene";
+import "../lib/geometry.scene";
+
+scene {
+  note "floor" "plank strips carry per-strip wood colors; bake collapses them into one texture";
+  note "vase" "lathe bands, cylindrical UVs";
+
+  // Wood plank floor as one geometry: 8 planks x 6 strips x
+  // 16 segments of boxes, 4 x 3 m, top at y = 0. Same grain
+  // expression as lib plank_floor, but geometry pieces with
+  // per-face materials instead of instances.
+  let planks = 8.0;
+  let strips = 6.0;
+  let segments = 16.0;
+  let width = 4.0;
+  let length = 3.0;
+  let thickness = 0.08;
+  let plank_w = width / planks;
+  let strip_w = plank_w / strips;
+  let seg_len = length / segments;
+  let floor_pieces = collect k in range(planks * strips
+                                        * segments) {
+    let i = mod(k, planks);
+    let s = mod(floor(k / planks), strips);
+    let j = floor(k / (planks * strips));
+    let cx = (i - planks * 0.5) * plank_w
+      + (s + 0.5) * strip_w;
+    let cz = (j + 0.5 - segments * 0.5) * seg_len;
+    let center = vec3(cx, 0.0, cz);
+    let grain = wood_factor(center, 3.0 / plank_w,
+                            3.0 + i * 17.0).v;
+    let tint = 0.85 + 0.3 * hash01(vec3(i, 0.0, 0.0), 3.0);
+    let color = color_lerp(vec3(0.16, 0.09, 0.045),
+                           vec3(0.42, 0.27, 0.14),
+                           grain).color * tint;
+    geometry_material(
+      mat4_translation(vec3(cx, -thickness * 0.5, cz))
+        * geometry_box(vec3(strip_w, thickness,
+                            seg_len - 0.01)),
+      color, 1.0, 0.55)
+  };
+  // Planar UVs from world XZ, scaled into [0, 1]^2. Side faces
+  // project to the strip edges; the top face of each strip
+  // covers its footprint, which is what the bake rasterizes.
+  let floor = geometry_uv_transform(
+    geometry_uv_planar(floor_pieces, 1.0),
+    1.0 / width, 1.0 / length, 0.5, 0.5);
+  assert "floor has uv" geometry_has_uv(floor);
+  assert "floor pieces" geometry_face_count(floor)
+    == 768.0 * 12.0;
+  assert "floor material coverage"
+    geometry_unmaterialed_face_count(floor) == 0.0;
+  assert "floor bounds x"
+    geometry_bounds_max(floor).x == 2.0
+    && geometry_bounds_min(floor).x == -2.0;
+
+  // Vase: lathe bands colored by height gradient + noise
+  // (as in procedural_materials), welded first, then
+  // cylindrical UVs with v scaled into [0, 1] over its height.
+  let bands = 28.0;
+  let vase_wall = collect i in range(bands) {
+    let t0 = i / bands;
+    let t1 = (i + 1.0) / bands;
+    let tm = (t0 + t1) * 0.5;
+    let band = geometry_lathe_band(
+      vase_radius(t0, 0.20, 0.34, 0.15).r,
+      vase_radius(t1, 0.20, 0.34, 0.15).r,
+      1.05 * t0, 1.05 * t1, 48.0);
+    let base = color_lerp(vec3(0.05, 0.14, 0.24),
+                          vec3(0.55, 0.30, 0.12), tm).color;
+    let shade = 0.8 + 0.4 * fbm_f32(
+      vec3(0.0, tm * 3.0, 0.0), 9.0).v;
+    geometry_material(band, base * shade, 1.0, 0.25)
+  };
+  let vase_bottom = geometry_material(
+    mat4_rotation_x(pi) * geometry_disc(0.20, 48.0),
+    vec3(0.05, 0.14, 0.24), 1.0, 0.25);
+  let vase_top = geometry_material(
+    mat4_translation(vec3(0.0, 1.05, 0.0))
+      * geometry_disc(0.15, 48.0),
+    vec3(0.55, 0.30, 0.12), 1.0, 0.25);
+  let vase_welded = geometry_weld(
+    vase_wall + vase_bottom + vase_top, 0.0001);
+  assert "vase closed" geometry_closed(vase_welded);
+  assert "vase no uv before assignment"
+    !geometry_has_uv(vase_welded);
+  let vase = geometry_uv_transform(
+    geometry_uv_cylindrical(vase_welded, 1.0 / 1.05),
+    1.0, 1.0, 0.0, 1.0);
+  assert "vase has uv" geometry_has_uv(vase);
+  assert "vase material coverage"
+    geometry_unmaterialed_face_count(vase) == 0.0;
+
+  geometry "floor" floor;
+  geometry "vase" mat4_translation(vec3(0.0, 0.0, 0.55))
+    * vase;
+}

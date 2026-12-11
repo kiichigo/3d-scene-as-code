@@ -45,10 +45,12 @@ Optional keys:
                   "materials": [[r,g,b,opacity,roughness] or
                                 [r,g,b,opacity,roughness,er,eg,eb],
                                 ...],
-                  "face_materials": [slot or -1 per face]}, ...]
+                  "face_materials": [slot or -1 per face],
+                  "uvs": [[u, v], ...] or null}, ...]
       -- expected geometry blocks (header counts; vertex/face lines
          are counted and cross-checked), v0.12; materials /
-         face_materials checked only when present, v0.38
+         face_materials checked only when present, v0.38; uvs
+         checked only when present (null = no UV attribute), v0.72
 
 Also verifies whole-graph optimization: after opt -O2, no call to a
 compound__ function may remain (boundaries erased by inlining).
@@ -127,12 +129,17 @@ def parse_output(text):
             geo = {"name": None if parts[1] == "(none)" else parts[1],
                    "vertices": int(parts[2]), "faces": int(parts[3]),
                    "vertex_lines": 0, "face_lines": 0,
-                   "materials": [], "face_materials": []}
+                   "materials": [], "face_materials": [],
+                   "uvs": []}
             geometries.append(geo)
         elif parts[0] == "vertex":
             assert geo is not None, f"vertex line outside geometry: {line!r}"
-            assert len(parts) == 4, f"bad vertex line: {line!r}"
+            assert len(parts) in (4, 6), \
+                f"bad vertex line: {line!r}"
             [float(x) for x in parts[1:]]
+            if len(parts) == 6:
+                geo["uvs"].append([float(parts[4]),
+                                   float(parts[5])])
             geo["vertex_lines"] += 1
         elif parts[0] == "geometry_material":
             assert geo is not None, \
@@ -201,6 +208,9 @@ def parse_output(text):
         assert g["face_lines"] == g["faces"], \
             f"geometry {g['name']!r}: {g['face_lines']} face " \
             f"lines != header {g['faces']}"
+        assert not g["uvs"] or len(g["uvs"]) == g["vertices"], \
+            f"geometry {g['name']!r}: {len(g['uvs'])} UV pairs " \
+            f"for {g['vertices']} vertices"
     return instances, outputs, asserts, frames, summaries, splats, \
         geometries, notes, requires
 
@@ -352,6 +362,17 @@ def check_case(name, src, expected, workdir):
             assert got["face_materials"] == exp["face_materials"], \
                 f"face materials {got['face_materials']} != " \
                 f"{exp['face_materials']}"
+        if "uvs" in exp:
+            if exp["uvs"] is None:
+                assert not got["uvs"], \
+                    f"geometry uvs {got['uvs']} != null"
+            else:
+                assert len(got["uvs"]) == len(exp["uvs"]), \
+                    f"geometry uvs {got['uvs']} != {exp['uvs']}"
+                for gu, eu in zip(got["uvs"], exp["uvs"]):
+                    assert close(gu[0], eu[0]) and \
+                        close(gu[1], eu[1]), \
+                        f"geometry uv {gu} != {eu}"
 
     exp_notes = expected.get("notes", [])
     assert notes == exp_notes, f"notes {notes} != {exp_notes}"

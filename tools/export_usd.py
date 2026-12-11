@@ -279,7 +279,8 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
         def geo_key(geo):
             return (geo[0], len(geo[1]), geo[2],
                     geo[3] if len(geo) > 3 else [],
-                    geo[4] if len(geo) > 4 else [])
+                    geo[4] if len(geo) > 4 else [],
+                    geo[5] if len(geo) > 5 else None)
         first_g = [geo_key(g) for g in frames[0]["geometries"]]
         for i, frame in enumerate(frames[1:], 1):
             got = [geo_key(g) for g in frame["geometries"]]
@@ -528,6 +529,15 @@ def build_usda(frames, dt=None, source_name=None, collision=False,
             points = ", ".join(
                 "(" + ", ".join(fmt(c) for c in v) + ")" for v in verts)
             lines.append(f"        point3f[] points = [{points}]")
+        # UVs (v0.72) as primvars:st, vertex interpolation. The
+        # geometry value follows the glTF top-left convention;
+        # USD st origin is bottom-left, so v flips (as in OBJ).
+        uvs = geo[5] if len(geo) > 5 else None
+        if uvs:
+            st = ", ".join(f"({fmt(u)}, {fmt(1.0 - vv)})"
+                           for u, vv in uvs)
+            lines.extend(primvar_lines("        ", "texCoord2f[]",
+                                       "st", f"[{st}]", "vertex"))
         # per-face materials (v0.38): uniform displayColor when
         # faces differ, GeomSubset bindings per distinct material;
         # a single material over all faces binds directly
@@ -631,12 +641,15 @@ def run_scene(scene, frames, dt, t0):
             geo = None
         elif parts[0] == "geometry" and current is not None:
             name = None if parts[1] == "(none)" else parts[1]
-            geo = (name, [], [], [], [])
+            geo = (name, [], [], [], [], [])
             current["geometries"].append(geo)
         elif parts[0] == "geometry_material" and geo is not None:
             geo[3].append(tuple(float(x) for x in parts[1:9])
                              + (0.0,) * (9 - len(parts)))
         elif parts[0] == "vertex" and geo is not None:
+            if len(parts) >= 6:
+                geo[5].append((float(parts[4]),
+                               float(parts[5])))
             geo[1].append(tuple(float(x) for x in parts[1:4]))
         elif parts[0] == "face" and geo is not None:
             geo[2].append(tuple(int(x) for x in parts[1:4]))

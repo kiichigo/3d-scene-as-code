@@ -1,0 +1,111 @@
+// Raycast placement queries (v1.24): nearest surface hit
+// along a ray, for geometry and for instances. dir is
+// normalized internally; distance is in world units; the
+// hit point is origin + normalize(dir) * distance.
+// Two-sided hits, geometric normal (not flipped toward the
+// ray), ties keep the smallest face / element index. A miss
+// (including zero direction) is distance +inf, normal zero,
+// path "".
+import "../../lib/raycast.scene";
+
+scene {
+  // Geometry box 2x1x2 centred (0, 0.5, 0): top face y = 1.
+  let box = geometry_prefix(
+    mat4_translation(vec3(0.0, 0.5, 0.0))
+      * geometry_box(vec3(2.0, 1.0, 2.0)), "support/top");
+  output geometry_raycast_distance(box, vec3(0.25, 3.0, -0.5),
+                                   vec3(0.0, -2.0, 0.0));
+  output geometry_raycast_normal(box, vec3(0.25, 3.0, -0.5),
+                                 vec3(0.0, -1.0, 0.0));
+  output geometry_raycast_path(box, vec3(0.25, 3.0, -0.5),
+                               vec3(0.0, -1.0, 0.0));
+  // Miss: +inf distance, zero normal, empty path.
+  output geometry_raycast_distance(box, vec3(5.0, 3.0, 0.0),
+                                   vec3(0.0, -1.0, 0.0))
+    > 1000000.0;
+  output geometry_raycast_normal(box, vec3(5.0, 3.0, 0.0),
+                                 vec3(0.0, -1.0, 0.0));
+  output geometry_raycast_path(box, vec3(5.0, 3.0, 0.0),
+                               vec3(0.0, -1.0, 0.0));
+  // Zero direction is a miss, not NaN.
+  output geometry_raycast_distance(box, vec3(0.0, 3.0, 0.0),
+                                   vec3(0.0, 0.0, 0.0))
+    > 1000000.0;
+  // Inside the box, the ray reports the exit face (bottom,
+  // y = 0) with its outward normal (0,-1,0): two-sided,
+  // normal not flipped toward the ray.
+  output geometry_raycast_distance(box, vec3(0.0, 0.5, 0.0),
+                                   vec3(0.0, -1.0, 0.0));
+  output geometry_raycast_normal(box, vec3(0.0, 0.5, 0.0),
+                                 vec3(0.0, -1.0, 0.0));
+  // Side face: from x = 4 toward -X, hit x = 1, normal +X.
+  output geometry_raycast_distance(box, vec3(4.0, 0.5, 0.25),
+                                   vec3(-1.0, 0.0, 0.0));
+  output geometry_raycast_normal(box, vec3(4.0, 0.5, 0.25),
+                                 vec3(-1.0, 0.0, 0.0));
+
+  // Instances slab 4x0.5x4 centred (0, 0.25, 0): top y=0.5.
+  let slab = instances_prefix(
+    instances_one("slab",
+      mat4_translation(vec3(0.0, 0.25, 0.0))
+        * mat4_scale(vec3(4.0, 0.5, 4.0))), "bed");
+  output instances_raycast_distance(slab, vec3(1.0, 2.0, 1.0),
+                                    vec3(0.0, -1.0, 0.0));
+  output instances_raycast_normal(slab, vec3(1.0, 2.0, 1.0),
+                                  vec3(0.0, -1.0, 0.0));
+  output instances_raycast_path(slab, vec3(1.0, 2.0, 1.0),
+                                vec3(0.0, -1.0, 0.0));
+  // Bare shape name when there is no provenance path.
+  output instances_raycast_path(
+    instances_one("lone", mat4_identity()),
+    vec3(0.0, 2.0, 0.0), vec3(0.0, -1.0, 0.0));
+  // Mirrored element (scale x = -1): the top face normal
+  // still points up, not into the box.
+  output instances_raycast_normal(
+    instances_one("mirror",
+      mat4_translation(vec3(0.0, 0.25, 0.0))
+        * mat4_scale(vec3(-4.0, 0.5, 4.0))),
+    vec3(1.0, 2.0, 1.0), vec3(0.0, -1.0, 0.0));
+
+  // Mixed support via lib/raycast: box top (y=1) is nearer
+  // than slab top (y=0.5) from above; the nearer wins and
+  // names itself. Outside the box, the slab answers.
+  let near = raycast_scene(slab, box, vec3(0.25, 3.0, -0.5),
+                           vec3(0.0, -1.0, 0.0));
+  output near.distance;
+  output near.point;
+  output near.path;
+  let far = raycast_scene(slab, box, vec3(1.5, 3.0, 1.5),
+                          vec3(0.0, -1.0, 0.0));
+  output far.point;
+  output far.path;
+  let none = raycast_scene(slab, box, vec3(9.0, 3.0, 9.0),
+                           vec3(0.0, -1.0, 0.0));
+  output none.hit;
+
+  // grounded_on_mesh seats a part's bounds bottom exactly
+  // sink below the measured surface: flower radius y 0.075
+  // on the box top (y=1) with sink 0.02 -> centre y 1.055.
+  let flower = mat4_scale(vec3(0.085, 0.075, 0.085))
+    * geometry_sphere(1.0, 10.0, 8.0);
+  let seated = grounded_on_mesh(flower, instances_empty(),
+                                box, 0.25, -0.5, 3.0, 0.02);
+  output seated.hit;
+  output geometry_bounds_min(seated.mesh).y;
+  output geometry_bounds_max(seated.mesh).y;
+  // A miss leaves the part unchanged and says so.
+  let missed = grounded_on_mesh(flower, instances_empty(),
+                                box, 9.0, 9.0, 3.0, 0.02);
+  output missed.hit;
+  output geometry_bounds_min(missed.mesh).y;
+
+  // aligned_on_mesh on the flat top is identity rotation:
+  // pin base at the hit point sunk 0.03, tip 0.32 above.
+  let pin = mat4_translation(vec3(0.0, 0.16, 0.0))
+    * geometry_cylinder(0.022, 0.32, 8.0);
+  let pinned = aligned_on_mesh(pin, instances_empty(), box,
+                               0.25, -0.5, 3.0, 0.03);
+  output pinned.hit;
+  output geometry_bounds_min(pinned.mesh).y;
+  output geometry_bounds_max(pinned.mesh).y;
+}

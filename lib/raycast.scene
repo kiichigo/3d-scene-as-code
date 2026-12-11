@@ -1,0 +1,199 @@
+// Library: raycast placement idioms (v1.24).
+//
+// Experiment 13's flower bed placed its flowers at a fixed
+// height over leaf mounds whose surface height varies with
+// x/z, so flowers floated wherever the guessed height was
+// above the mound (and sank where it was below). Coordinates
+// computed by hand -- by a human or an LLM -- cannot track a
+// curved surface; the measurement has to come from the scene
+// itself. The raycast_* builtins are that measurement (see
+// SPEC), and these compounds compose them into placement:
+//
+//   raycast_scene(support_i, support_g, origin, dir)
+//     -> (hit, distance, point, normal, path)
+//     Cast against an instances set and a geometry at once
+//     (either may be empty); the nearer hit wins, ties go to
+//     the instances side. This is the mixed-support form:
+//     most scenes keep slabs in instances and shaped parts
+//     in geometry, and a placement ray should stop on
+//     whichever surface is actually there. On a miss hit is
+//     false, distance is +inf, point is the origin, normal
+//     is zero and path is "".
+//   grounded_on(parts, support_i, support_g, x, z, from_y,
+//               sink) -> (parts, hit, point, normal, path)
+//   grounded_on_mesh(mesh, support_i, support_g, x, z,
+//                    from_y, sink)
+//     -> (mesh, hit, point, normal, path)
+//     The surface form of lib/ground's grounded(): cast
+//     straight down from (x, from_y, z) and shift the part
+//     vertically so the bottom of its AABB sits on the hit
+//     surface, sunk `sink` metres into it (0 = exact
+//     contact, > 0 = nestled in, e.g. a flower into leaves).
+//     The part's x/z placement is the author's, stated by
+//     where the part already is; x/z here say where the ray
+//     probes, normally the part's centre. from_y must be
+//     above the surface (a ray starting on or under it hits
+//     at 0 or reports the exit face -- see SPEC).
+//   aligned_on(parts, support_i, support_g, x, z, from_y,
+//              sink) -> (parts, hit, point, normal, path)
+//   aligned_on_mesh(mesh, support_i, support_g, x, z,
+//                   from_y, sink)
+//     -> (mesh, hit, point, normal, path)
+//     Like grounded_on, but the part is also rotated so its
+//     local +Y aligns with the surface normal: the part is
+//     authored with its origin at its base centre (the
+//     furniture convention) and placed at the hit point,
+//     sunk `sink` along the normal. Pins on a blob, crystals
+//     on a rock, a lamp on a slope. The tangent direction is
+//     derived deterministically from the normal (identity
+//     when the normal is +Y); author a yaw into the part
+//     itself if a specific facing matters.
+//
+// On a miss every placement compound returns its part
+// unchanged with hit = false: placement failure is data the
+// caller asserts on (`assert "..." placed.hit;`), not a
+// silent float at the authored height. The gap after
+// placement is assertable the same way the flowers are:
+// cast again at the part's centre and compare the hit height
+// against the part's bounds bottom (examples/
+// raycast_placement.scene, and the street-corner flower bed
+// in experiments/exp_n_street_corner.scene).
+//
+// Cost: each builtin query recomputes its hit (geometry
+// builds a BVH per query, instances scan linearly), and
+// raycast_scene asks both sides. Select the support subset
+// first (instances_filter_path / geometry_filter_path) when
+// casting many rays against one part of a large scene.
+
+compound raycast_scene(support_i: instances,
+                       support_g: geometry,
+                       origin: vec3, dir: vec3)
+    -> (hit: bool, distance: f32, point: vec3,
+        normal: vec3, path: path) {
+  let di = instances_raycast_distance(support_i, origin, dir);
+  let dg = geometry_raycast_distance(support_g, origin, dir);
+  // Finite check: inf - inf is NaN, which compares unequal.
+  let hit = (di - di) == 0.0 || (dg - dg) == 0.0;
+  let use_i = di <= dg;
+  let distance = if use_i { di } else { dg };
+  let normal = if use_i {
+    instances_raycast_normal(support_i, origin, dir)
+  } else {
+    geometry_raycast_normal(support_g, origin, dir)
+  };
+  let hit_path = if use_i {
+    instances_raycast_path(support_i, origin, dir)
+  } else {
+    geometry_raycast_path(support_g, origin, dir)
+  };
+  let point = if hit && length(dir) > 0.0 {
+    origin + normalize(dir) * distance
+  } else {
+    origin
+  };
+  return (hit: hit, distance: distance, point: point,
+          normal: if hit { normal } else { vec3(0.0, 0.0, 0.0) },
+          path: hit_path);
+}
+
+// Vertical placement on a measured surface (instances part).
+compound grounded_on(parts: instances,
+                     support_i: instances,
+                     support_g: geometry,
+                     x: f32, z: f32, from_y: f32, sink: f32)
+    -> (parts: instances, hit: bool, point: vec3,
+        normal: vec3, path: path) {
+  require "parts not empty" instances_count(parts) > 0.0;
+  require "sink >= 0" sink >= 0.0;
+  let hit = raycast_scene(support_i, support_g,
+                          vec3(x, from_y, z),
+                          vec3(0.0, -1.0, 0.0));
+  let lift = hit.point.y - sink
+    - instances_bounds_min(parts).y;
+  return (parts: if hit.hit {
+            mat4_translation(vec3(0.0, lift, 0.0)) * parts
+          } else { parts },
+          hit: hit.hit, point: hit.point,
+          normal: hit.normal, path: hit.path);
+}
+
+// Vertical placement on a measured surface (geometry part).
+compound grounded_on_mesh(mesh: geometry,
+                          support_i: instances,
+                          support_g: geometry,
+                          x: f32, z: f32, from_y: f32,
+                          sink: f32)
+    -> (mesh: geometry, hit: bool, point: vec3,
+        normal: vec3, path: path) {
+  require "mesh not empty" geometry_face_count(mesh) > 0.0;
+  require "sink >= 0" sink >= 0.0;
+  let hit = raycast_scene(support_i, support_g,
+                          vec3(x, from_y, z),
+                          vec3(0.0, -1.0, 0.0));
+  let lift = hit.point.y - sink
+    - geometry_bounds_min(mesh).y;
+  return (mesh: if hit.hit {
+            mat4_translation(vec3(0.0, lift, 0.0)) * mesh
+          } else { mesh },
+          hit: hit.hit, point: hit.point,
+          normal: hit.normal, path: hit.path);
+}
+
+// Placement frame with +Y along the surface normal, origin
+// at the hit point sunk `sink` along the normal. Identity
+// rotation when the normal is +Y.
+compound aligned_frame(point: vec3, normal: vec3, sink: f32)
+    -> (m: mat4) {
+  let hint = if abs(normal.z) < 0.9 {
+    vec3(0.0, 0.0, 1.0)
+  } else {
+    vec3(1.0, 0.0, 0.0)
+  };
+  let x_axis = normalize(cross(normal, hint));
+  let z_axis = cross(x_axis, normal);
+  return mat4_basis(x_axis, normal, z_axis,
+                    point - normal * sink);
+}
+
+// Normal-aligned placement (instances part, base-centre
+// origin, +Y up in local space).
+compound aligned_on(parts: instances,
+                    support_i: instances,
+                    support_g: geometry,
+                    x: f32, z: f32, from_y: f32, sink: f32)
+    -> (parts: instances, hit: bool, point: vec3,
+        normal: vec3, path: path) {
+  require "parts not empty" instances_count(parts) > 0.0;
+  require "sink >= 0" sink >= 0.0;
+  let hit = raycast_scene(support_i, support_g,
+                          vec3(x, from_y, z),
+                          vec3(0.0, -1.0, 0.0));
+  return (parts: if hit.hit {
+            aligned_frame(hit.point, hit.normal, sink).m
+              * parts
+          } else { parts },
+          hit: hit.hit, point: hit.point,
+          normal: hit.normal, path: hit.path);
+}
+
+// Normal-aligned placement (geometry part, base-centre
+// origin, +Y up in local space).
+compound aligned_on_mesh(mesh: geometry,
+                         support_i: instances,
+                         support_g: geometry,
+                         x: f32, z: f32, from_y: f32,
+                         sink: f32)
+    -> (mesh: geometry, hit: bool, point: vec3,
+        normal: vec3, path: path) {
+  require "mesh not empty" geometry_face_count(mesh) > 0.0;
+  require "sink >= 0" sink >= 0.0;
+  let hit = raycast_scene(support_i, support_g,
+                          vec3(x, from_y, z),
+                          vec3(0.0, -1.0, 0.0));
+  return (mesh: if hit.hit {
+            aligned_frame(hit.point, hit.normal, sink).m
+              * mesh
+          } else { mesh },
+          hit: hit.hit, point: hit.point,
+          normal: hit.normal, path: hit.path);
+}

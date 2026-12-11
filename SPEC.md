@@ -1303,6 +1303,38 @@ geometry の面は、材質スロットと同型の**面グループ由来パス
   （65k面同士の球で約0.08秒、家具ペアは数ms）。
   実例は `examples/mesh_gap.scene`（家具の隙間、寄せても
   触れないこと、天板に載った本の接触判定）。
+- レイキャスト問い合わせ（v1.24）：表面の高さを著者が
+  推測して置くと曲面の上で浮く（実験13の花壇の花）ため、
+  表面そのものを測る問い合わせ。`geometry_raycast_distance
+  / _normal / _path(g, origin, dir)` と instances 版
+  `instances_raycast_distance / _normal / _path(parts,
+  origin, dir)` が、レイに最初に当たる表面までの距離・
+  法線・由来パスを返す（bounds_min/max と同じく問い合わせ
+  ごとに再計算するので、3つは同じヒットを指す）。dir は
+  内部で正規化し、距離はワールド単位。ヒット点は
+  `origin + normalize(dir) * distance` で得る。両面ヒット
+  （固体の内部から撃てば出口面を返す）で、法線は面の幾何
+  法線（geometry は巻き方向、instances は箱の外向き。
+  レイへ向けて反転しない）。同距離タイ（共有辺・共平面
+  重なり）は最小の面／要素インデックスが勝ち、走査順に
+  依らない。ミス（dir が零・非有限、origin 非有限を含む）
+  は距離 +inf、法線零ベクトル、パスは空パス `""`（リテラル
+  では書けない値）。geometry のヒットは面の由来パス
+  （パスなし面は `""`）、instances のヒットは要素の完全名
+  （パス + `/` + 形状名、パスなしは形状名のみ）。instances
+  は単位箱として当たる（プロトタイプ束縛形状は箱で当たり、
+  実形状で測るなら `instances_to_geometry` のベイクへ
+  撃つ）。材質は無視する（透明板もレイを止める。透かして
+  測るなら先に部分選択する）。表面ちょうどから撃てば距離
+  0 なので、配置レイは表面より上から余裕を持って撃つ。
+  費用：geometry は問い合わせごとに距離 BVH を建てる
+  （O(n log n) 構築＋出力感応な走査）、instances は要素数
+  に線形（1要素12三角形）。多数のレイを1部品へ撃つなら
+  `geometry_filter_path` / `instances_filter_path` で先に
+  絞る。倍精度演算なので native と Wasm でビット一致する。
+  混在支持（instances＋geometry の近い方）と配置定型は
+  `lib/raycast.scene`（下記ライブラリ節）。実例は
+  `examples/raycast_placement.scene` と実験13の花壇。
 - 出力：パス表は `geometry_path <path>` 行として材質表の
   後に出て、face 行にパススロットが第5要素として付く
   （材質表が無くても材質スロット -1 が第4要素に付く）。
@@ -2614,6 +2646,18 @@ geometry_distance(a, b) -> f32
     // 空は +inf。パス・材質は無視。v0.97）
 geometry_intersects(a, b) -> bool
     // 正確な三角形交差判定（接触も真、空は偽。v0.97）
+geometry_raycast_distance(g, origin: vec3, dir: vec3) -> f32
+    // レイに最初に当たる表面までの距離（dir 正規化済み、
+    // ミスは +inf。v1.24）
+geometry_raycast_normal(g, origin: vec3, dir: vec3) -> vec3
+    // ヒット面の幾何法線（ミスは零ベクトル）
+geometry_raycast_path(g, origin: vec3, dir: vec3) -> path
+    // ヒット面の由来パス（パスなし・ミスは空パス ""）
+instances_raycast_distance(parts, origin: vec3, dir: vec3) -> f32
+    // instances 版（単位箱として当たる）
+instances_raycast_normal(parts, origin: vec3, dir: vec3) -> vec3
+instances_raycast_path(parts, origin: vec3, dir: vec3) -> path
+    // 要素の完全名（パス + "/" + 形状名、ミスは ""）
 geometry_has_uv(g) -> bool                 // UV属性を持つか（v0.72）
 geometry_uv_planar(g, scale) -> geometry   // uv=(x,z)*scale（v0.72）
 geometry_uv_cylindrical(g, v_scale) -> geometry
@@ -3624,6 +3668,58 @@ compound joint_chain_quat(root: mat4, offsets: vec3[],
     -> (frames: mat4[], tip: mat4)
     // joint_chain の quat 版（keyframe_quat の出力を
     // そのまま渡せる）
+
+// lib/raycast.scene — レイキャスト配置の定型（v1.24）。
+// 実験13の花壇で花が固定高さ配置のため葉の山の上で浮いた
+// ことへの手当て。支持は instances と geometry の混在で
+// 受け（どちらか空でもよい）、近い方の表面が勝つ
+// （タイは instances 側）。配置は真下レイで測り、ミスでは
+// 部品を変えず hit=false を返す（浮いたまま黙って置かず、
+// assert で捕まえる）。sink は表面への埋め込み深さ
+// （0=接触ちょうど、>0=葉に nestle する等）。from_y は
+// 表面より上でなければならない。実例
+// examples/raycast_placement.scene（花壇＋岩のピン）と
+// 実験13の花壇（seated ポート＋隙間 assert）
+compound raycast_scene(support_i: instances,
+                       support_g: geometry,
+                       origin: vec3, dir: vec3)
+    -> (hit: bool, distance: f32, point: vec3,
+        normal: vec3, path: path)
+    // 混在支持へのレイキャスト。ミスは hit=false、
+    // distance +inf、point は origin、normal 零、path ""
+compound grounded_on(parts: instances, support_i: instances,
+                     support_g: geometry, x: f32, z: f32,
+                     from_y: f32, sink: f32)
+    -> (parts: instances, hit: bool, point: vec3,
+        normal: vec3, path: path)
+    // grounded の表面版：(x, from_y, z) から真下へ撃ち、
+    // AABB 底面がヒット表面の sink 下に来るよう垂直移動。
+    // x/z はレイの探針位置（通常は部品中心）。空集合・
+    // sink < 0 は require 違反
+compound grounded_on_mesh(mesh: geometry,
+                          support_i: instances,
+                          support_g: geometry, x: f32, z: f32,
+                          from_y: f32, sink: f32)
+    -> (mesh: geometry, hit: bool, point: vec3,
+        normal: vec3, path: path)
+    // grounded_on の geometry 版
+compound aligned_on(parts: instances, support_i: instances,
+                    support_g: geometry, x: f32, z: f32,
+                    from_y: f32, sink: f32)
+    -> (parts: instances, hit: bool, point: vec3,
+        normal: vec3, path: path)
+    // 法線合わせ配置：部品は底中心原点・局所 +Y 上で作り、
+    // +Y を表面法線へ回してヒット点（sink だけ法線方向へ
+    // 沈める）に置く。接線方向は法線から決定的に決まる
+    // （法線 +Y で恒等回転）。特定の向きが要るなら部品側に
+    // ヨーを焼く
+compound aligned_on_mesh(mesh: geometry,
+                         support_i: instances,
+                         support_g: geometry, x: f32, z: f32,
+                         from_y: f32, sink: f32)
+    -> (mesh: geometry, hit: bool, point: vec3,
+        normal: vec3, path: path)
+    // aligned_on の geometry 版
 
 ## 最小の実例
 

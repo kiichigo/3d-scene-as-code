@@ -313,6 +313,10 @@ class Codegen:
             "declare float @rt_geometry_instances_penetration(ptr, ptr)",
             "declare float @rt_geometry_distance(ptr, ptr)",
             "declare i32 @rt_geometry_intersects(ptr, ptr)",
+            "declare void @rt_geometry_raycast(ptr, float, float, "
+            "float, float, float, float, ptr, ptr, ptr)",
+            "declare void @rt_instances_raycast(ptr, float, float, "
+            "float, float, float, float, ptr, ptr, ptr)",
             "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
             "declare float @rt_geometry_volume(ptr)",
             "declare ptr @rt_geometry_material(ptr, float, float, "
@@ -2370,6 +2374,40 @@ class Codegen:
             b = fb.fresh("boolv")
             fb.emit(f"{b} = icmp ne i32 {t}, 0")
             return b
+        if "_raycast_" in name:
+            # one runtime call fills distance / normal / path;
+            # take the one asked for (v1.24, bounds pattern)
+            dist_slot = fb.alloca("float", "ray_dist")
+            normal_slot = fb.alloca("[3 x float]", "ray_normal")
+            path_slot = fb.alloca("ptr", "ray_path")
+            comps = []
+            for arg in args[1:]:
+                comps += [self.extract_n(fb, arg, i, 3)
+                          for i in range(3)]
+            rt = ("rt_geometry_raycast"
+                  if name.startswith("geometry")
+                  else "rt_instances_raycast")
+            fb.emit(f"call void @{rt}(ptr {args[0]}, "
+                    + ", ".join(f"float {c}" for c in comps)
+                    + f", ptr {dist_slot}, ptr {normal_slot}, "
+                    f"ptr {path_slot})")
+            if name.endswith("_distance"):
+                t = fb.fresh("raydist")
+                fb.emit(f"{t} = load float, ptr {dist_slot}")
+                return t
+            if name.endswith("_path"):
+                t = fb.fresh("raypath")
+                fb.emit(f"{t} = load ptr, ptr {path_slot}")
+                return t
+            vals = []
+            for i in range(3):
+                p = fb.fresh("p")
+                fb.emit(f"{p} = getelementptr [3 x float], "
+                        f"ptr {normal_slot}, i64 0, i64 {i}")
+                v = fb.fresh("raynormal")
+                fb.emit(f"{v} = load float, ptr {p}")
+                vals.append(v)
+            return self.build_vec3(fb, vals)
         if name == "geometry_weld":
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_geometry_weld(ptr {args[0]}, "

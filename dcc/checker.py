@@ -416,6 +416,33 @@ BUILTINS = {
     # not intersection (distance = gap to the wall).
     "geometry_distance": [(["geometry", "geometry"], "f32")],
     "geometry_intersects": [(["geometry", "geometry"], "bool")],
+    # Raycast placement queries (v1.24): nearest surface hit
+    # along a ray, so a part can be seated on a surface whose
+    # height the author would otherwise guess (experiment 13's
+    # floating flowers). dir is normalized internally and
+    # distance is in world units; the hit point is
+    # origin + normalize(dir) * distance. Two-sided, geometric
+    # (as-wound / box-outward) normal, ties keep the smallest
+    # face / element index. Miss (including zero/non-finite
+    # dir): distance +inf, normal zero, path "" (empty).
+    # Geometry hits report the face's provenance path (""
+    # when pathless); instances hits report the element's full
+    # name (path + "/" + shape, or the bare shape). Instances
+    # are unit boxes -- cast against a prototype bake for the
+    # bound shape. Each query recomputes the hit (the
+    # bounds_min/max pattern); lib/raycast composes them.
+    "geometry_raycast_distance":
+        [(["geometry", "vec3", "vec3"], "f32")],
+    "geometry_raycast_normal":
+        [(["geometry", "vec3", "vec3"], "vec3")],
+    "geometry_raycast_path":
+        [(["geometry", "vec3", "vec3"], "path")],
+    "instances_raycast_distance":
+        [(["instances", "vec3", "vec3"], "f32")],
+    "instances_raycast_normal":
+        [(["instances", "vec3", "vec3"], "vec3")],
+    "instances_raycast_path":
+        [(["instances", "vec3", "vec3"], "path")],
     "geometry_weld": [(["geometry", "f32"], "geometry")],
     # UV attribute (v0.72): explicit assignment only --
     # generation operations never assign UVs, so existing

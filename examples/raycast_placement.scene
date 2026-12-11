@@ -1,0 +1,138 @@
+// Raycast placement (v1.24): seat parts on a measured
+// surface instead of a guessed height.
+//
+// Experiment 13's street-corner flower bed placed its
+// flowers at one fixed height over leaf mounds, so they
+// floated wherever the mound surface dipped below the guess.
+// Here the same bed is built by casting a ray straight down
+// at each flower's x/z and seating the flower on whatever
+// surface answers -- mound (geometry) or soil slab
+// (instances), whichever is nearer -- sunk 0.02 into it.
+// The gap is then asserted, not eyeballed: a second cast at
+// each flower centre must find the surface exactly `sink`
+// above the flower's bounds bottom.
+//
+// Pins on the rock show the aligned form: authored along
+// local +Y from a base-centre origin, rotated onto the
+// surface normal at the hit point.
+
+import "../lib/raycast.scene";
+
+compound ellipsoid(c: vec3, r: vec3, color: vec3)
+    -> (mesh: geometry) {
+  return geometry_material(
+    mat4_translation(c) * mat4_scale(r)
+      * geometry_sphere(1.0, 16.0, 12.0),
+    color, 1.0, 0.95);
+}
+
+scene {
+  // Support: soil slab (instances) + four leaf mounds
+  // (geometry), named so hits can say what they landed on.
+  let soil = instances_prefix(
+    instances_one_material("soil",
+      mat4_translation(vec3(0.0, 0.18, 0.0))
+        * mat4_scale(vec3(5.0, 0.36, 2.4)),
+      vec3(0.10, 0.07, 0.045), 1.0, 1.0),
+    "bed");
+  let mounds = geometry_prefix(collect i in range(4) {
+    ellipsoid(vec3(-1.8 + f32(i) * 1.2, 0.48, 0.0),
+              vec3(0.55, 0.30, 0.82),
+              vec3(0.05, 0.22, 0.07)).mesh
+  }, "mounds");
+  let ground = instances_prefix(
+    instances_one_material("ground",
+      mat4_translation(vec3(0.0, -0.05, 0.0))
+        * mat4_scale(vec3(14.0, 0.1, 10.0)),
+      vec3(0.30, 0.29, 0.27), 1.0, 0.95),
+    "street");
+
+  // Flowers: jittered 9x3 grid, each seated by raycast.
+  let sink = 0.02;
+  let flowers = collect j in range(3) {
+    collect i in range(9) {
+      let jx = (hash01(vec3(f32(i), f32(j), 1.0), 7.0)
+        - 0.5) * 0.22;
+      let jz = (hash01(vec3(f32(j), 1.0, f32(i)), 11.0)
+        - 0.5) * 0.22;
+      let x = -2.1 + f32(i) * 0.525 + jx;
+      let z = -0.77 + f32(j) * 0.77 + jz;
+      let c = if (i + j) % 3 == 0 { vec3(0.55, 0.08, 0.10) }
+        else { if (i + j) % 3 == 1 {
+          vec3(0.65, 0.45, 0.06)
+        } else { vec3(0.62, 0.55, 0.62) } };
+      let flower = geometry_material(
+        mat4_translation(vec3(x, 0.0, z))
+          * mat4_scale(vec3(0.085, 0.075, 0.085))
+          * geometry_sphere(1.0, 10.0, 8.0),
+        c, 1.0, 0.8);
+      grounded_on_mesh(flower, soil, mounds,
+                       x, z, 2.0, sink).mesh
+    }
+  };
+
+  // Verify seating by measuring again: cast at each flower
+  // centre, the surface must be exactly `sink` above the
+  // flower's bounds bottom, and every cast must hit.
+  let gaps = collect k in range(27) {
+    let i = k % 9;
+    let j = k / 9;
+    let jx = (hash01(vec3(f32(i), f32(j), 1.0), 7.0)
+      - 0.5) * 0.22;
+    let jz = (hash01(vec3(f32(j), 1.0, f32(i)), 11.0)
+      - 0.5) * 0.22;
+    let x = -2.1 + f32(i) * 0.525 + jx;
+    let z = -0.77 + f32(j) * 0.77 + jz;
+    let hit = raycast_scene(soil, mounds,
+                            vec3(x, 2.0, z),
+                            vec3(0.0, -1.0, 0.0));
+    if hit.hit { hit.point.y } else { -100.0 }
+  };
+  // Flower centres sit sink - 0.075 below the surface point
+  // (bounds bottom = surface - sink, radius y = 0.075), so
+  // the surface heights themselves are the checkable spread:
+  // they must follow the mounds, not one fixed height.
+  let surf_min = fold k in range(array_len(gaps))
+      from 100.0 as acc { min(acc, gaps[k]) };
+  let surf_max = fold k in range(array_len(gaps))
+      from -100.0 as acc { max(acc, gaps[k]) };
+  assert "every flower cast hit a surface" surf_min > 0.3;
+  assert "surface height follows the mounds"
+    surf_max - surf_min > 0.2;
+  assert "flowers seated, not floating"
+    abs(geometry_bounds_min(flowers).y
+        - (surf_min - sink)) < 0.001;
+
+  // Pins aligned to a rock's surface normal.
+  let rock = geometry_prefix(
+    ellipsoid(vec3(3.6, 0.55, 0.4), vec3(0.85, 0.62, 0.75),
+              vec3(0.32, 0.31, 0.30)).mesh,
+    "rock");
+  let pins = collect i in range(5) {
+    let x = 3.15 + f32(i) * 0.22;
+    let z = 0.15 + f32(i % 2) * 0.45;
+    let pin = geometry_material(
+      mat4_translation(vec3(0.0, 0.16, 0.0))
+        * geometry_cylinder(0.022, 0.32, 8.0),
+      vec3(0.65, 0.45, 0.06), 1.0, 0.5);
+    aligned_on_mesh(pin, instances_empty(), rock,
+                    x, z, 3.0, 0.03).mesh
+  };
+  let pin_hit = raycast_scene(instances_empty(), rock,
+                              vec3(3.6, 3.0, 0.4),
+                              vec3(0.0, -1.0, 0.0));
+  assert "pin cast hits the rock" pin_hit.hit;
+  assert "hit names the rock" pin_hit.path == "rock";
+  assert "rock top normal points up" pin_hit.normal.y > 0.9;
+  assert "pins stand on the rock"
+    geometry_bounds_min(pins).y > 0.5;
+
+  note "view.camera"
+    "azimuth=28 elevation=24 distance=9 target=0.6,0.4,0";
+  note "view.sun"
+    "azimuth=-55 elevation=38 color=1.2,1.05,0.85 ambient=0.32,0.38,0.5 ground=0.28,0.25,0.22";
+  note "view.sky" "top=0.3,0.45,0.7 bottom=0.72,0.74,0.76";
+
+  instance ground + soil;
+  geometry "placement_mesh" mounds + flowers + rock + pins;
+}

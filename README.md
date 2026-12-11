@@ -8,11 +8,25 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.23、2026-12-12）
+## 現在地（v1.24、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン123件（v0.1〜v1.23、タグ117件）を積んだ時点。
-直近はシーン推奨カメラと日照指定
+マイルストーン124件（v0.1〜v1.24、タグ118件）を積んだ時点。
+直近はレイキャスト配置サポート
+（v1.24：ユーザーの「花壇の花が浮いている。座標を考えて
+置くため表面への配置が苦手」への手当て。geometry /
+instances それぞれに `_raycast_distance / _normal / _path`
+の問い合わせ6本（組み込み224本）を追加し、表面までの
+距離・法線・由来パスを測れるようにした。ミスは距離 +inf・
+法線零・空パス。`lib/raycast.scene` に混在支持の
+`raycast_scene`、grounded の表面版 `grounded_on(_mesh)`、
+法線合わせ `aligned_on(_mesh)` を置き、ミスでは部品不変＋
+hit=false で assert に捕まえる。実験13の花壇の花を
+レイキャスト配置に書き換えて浮きを解消し、隙間 assert
+2件追加で計44件全合格（面数・干渉 cross 0 不変、レンダ
+目視確認）。実例 examples/raycast_placement.scene。
+言語テスト315ケース、ツール検証群19本）。
+その前はシーン推奨カメラと日照指定
 （v1.23：実験13の摩擦への手当て。言語文でなく note 規約
 `view.camera` / `view.sun` / `view.sky` で推奨カメラ・
 太陽方向と色・空色を宣言し、レンダラとプレビューが読む。
@@ -300,7 +314,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/
   `prototypes`（形状名→geometry束縛表、v0.94）/
-  配列（`f32[]` / `quat[]` 等）。組み込み218本（全一覧は SPEC.md）。
+  配列（`f32[]` / `quat[]` 等）。組み込み224本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -367,7 +381,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   field主体の新規制作＝岩場の洞窟入口と結晶の祠、
   アニメーション主体の新規制作＝からくり茶運び人形）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト313ケース全合格＋ツール検証群19本
+- 規模：言語テスト315ケース全合格＋ツール検証群19本
   （USD 15＋実USD pxr 14 / glTF 11 / OBJ 4 / PLY 6 /
   テクスチャベイク 134 /
   レンダラ 39 / 差分 31 / 干渉CLI 11 / collect 7 /
@@ -375,9 +389,9 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   材質シェーダ /
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約6,600行、
   ツール約11,300行（プレイグラウンドのテンプレートと
-  Wasmシム含む）、ランタイムC約11,400行、
-  シーンプログラム（lib 31ファイル・examples 73・
-  experiments 15）約20,400行、テスト（ケース含む）約15,700行。
+  Wasmシム含む）、ランタイムC約11,700行、
+  シーンプログラム（lib 32ファイル・examples 75・
+  experiments 16）約21,800行、テスト（ケース含む）約15,700行。
   残候補の優先度は DESIGN.md「v1.20時点の残候補」参照。
 
 ## 実行方法
@@ -767,7 +781,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全218本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全224本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

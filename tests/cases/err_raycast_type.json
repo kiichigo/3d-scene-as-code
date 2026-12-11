@@ -1,0 +1,1 @@
+{"error_contains":"expected geometry_raycast_distance(geometry, vec3, vec3), got geometry_raycast_distance(instances, vec3, vec3)"}

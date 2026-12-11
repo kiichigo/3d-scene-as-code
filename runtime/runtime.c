@@ -5265,6 +5265,309 @@ int rt_geometry_intersects(RtGeometry *a, RtGeometry *b) {
     return q.found;
 }
 
+/* ---- raycast placement queries (v1.24) ----
+ *
+ * Experiment 13's flower bed placed its flowers at a hand-picked
+ * height over leaf mounds whose surface height varies with x/z,
+ * so flowers floated (or sank) wherever the guess was off: the
+ * authoring loop had bounds and distance queries but no way to
+ * ask "where is the surface under this point". The raycast
+ * family is that measurement:
+ *
+ *   geometry_raycast_distance(g, origin, dir) -> f32
+ *   geometry_raycast_normal(g, origin, dir)   -> vec3
+ *   geometry_raycast_path(g, origin, dir)     -> path
+ *   instances_raycast_distance(parts, origin, dir) -> f32
+ *   instances_raycast_normal(parts, origin, dir)   -> vec3
+ *   instances_raycast_path(parts, origin, dir)     -> path
+ *
+ * One runtime call per query computes the nearest hit and fills
+ * all three answers; each builtin reads the one it asked for
+ * (the bounds_min/max pattern). Repeating a query recomputes
+ * it -- deterministic, so the three answers always describe
+ * the same hit -- and the lib/raycast idioms are written to
+ * ask once per placement where they can.
+ *
+ * Semantics, fixed so placement asserts can rely on them:
+ * - dir is normalized internally; distance is in world units
+ *   along it, and the hit point is origin + dir_normalized *
+ *   distance (derivable, so no point query). A zero or
+ *   non-finite dir (or origin) is a miss, never NaN.
+ * - Two-sided: back faces hit too, so a ray starting inside a
+ *   solid reports the exit surface. The normal is the hit
+ *   face's geometric normal as wound (for instances, the box
+ *   face's outward normal), NOT flipped to face the ray: it is
+ *   the surface's own orientation, like field_gradient's
+ *   outward direction. A ray starting exactly on a surface
+ *   hits it at distance 0; start placement rays with
+ *   clearance above the surface.
+ * - Miss: distance +inf (the geometry_distance convention),
+ *   normal the zero vector, path the empty path "" (the one
+ *   path value no literal can write; compare against a named
+ *   path or check distance first). A geometry hit on a
+ *   pathless face also reports ""; an instances hit reports
+ *   the element's full name (provenance path + "/" + shape, or
+ *   the bare shape name), the same identity the output lines
+ *   carry.
+ * - Ties (a ray through a shared edge, coplanar overlapping
+ *   faces) keep the smallest face / element index, so results
+ *   do not depend on traversal order.
+ * - Instances are their unit boxes, as everywhere else: a
+ *   prototype-bound shape raycasts as its box unless the
+ *   author casts against instances_to_geometry(parts, table).
+ *   Materials are ignored (a transparent pane still stops the
+ *   ray; select a subset first to cast past it).
+ *
+ * Cost: geometry builds the distance BVH per query (O(n log n)
+ * build, output-sensitive traversal -- select a subset with
+ * geometry_filter_path first for many rays against one part);
+ * instances scan linearly, 12 triangle tests per element
+ * (filter first for large sets). All arithmetic is double over
+ * the float inputs, so native and Wasm agree bit for bit. */
+
+typedef struct {
+    double t;      /* distance along the normalized dir */
+    int index;     /* face / element index, tie-break */
+    D3 normal;     /* unit geometric normal */
+    const char *path;
+} RayHit;
+
+static int ray_setup(float ox, float oy, float oz, float dx,
+                     float dy, float dz, D3 *origin, D3 *dir) {
+    double o[3] = {ox, oy, oz};
+    double d[3] = {dx, dy, dz};
+    double len2 = 0.0;
+    for (int i = 0; i < 3; i++) {
+        if (rt_disnan(o[i]) || rt_disinf(o[i])
+                || rt_disnan(d[i]) || rt_disinf(d[i]))
+            return 0;
+        len2 += d[i] * d[i];
+    }
+    if (!(len2 > 0.0) || rt_disinf(len2))
+        return 0;
+    double inv = 1.0 / sqrt(len2);
+    *origin = d3_make(o[0], o[1], o[2]);
+    *dir = d3_make(d[0] * inv, d[1] * inv, d[2] * inv);
+    return 1;
+}
+
+/* Moeller-Trumbore, two-sided. Returns 1 and the distance t
+ * (>= 0) on a hit; degenerate triangles never hit. The small
+ * barycentric tolerance makes shared-edge rays hit both
+ * neighbours, and the caller's index tie-break then picks one
+ * deterministically instead of falling through the crack. */
+static int ray_tri(D3 origin, D3 dir, D3 a, D3 b, D3 c,
+                   double *t_out) {
+    D3 e1 = d3_sub(b, a), e2 = d3_sub(c, a);
+    D3 p = d3_cross(dir, e2);
+    double det = d3_dot(e1, p);
+    if (det == 0.0)
+        return 0;
+    double inv = 1.0 / det;
+    D3 s = d3_sub(origin, a);
+    double u = d3_dot(s, p) * inv;
+    if (u < -1e-9 || u > 1.0 + 1e-9)
+        return 0;
+    D3 q = d3_cross(s, e1);
+    double v = d3_dot(dir, q) * inv;
+    if (v < -1e-9 || u + v > 1.0 + 1e-9)
+        return 0;
+    double t = d3_dot(e2, q) * inv;
+    if (t < -1e-9)
+        return 0;
+    *t_out = t > 0.0 ? t : 0.0;
+    return 1;
+}
+
+static int ray_hit_better(double t, int index, const RayHit *best) {
+    return t < best->t || (t == best->t && index < best->index);
+}
+
+/* Slab test against a BVH node AABB. Returns 1 when the ray
+ * reaches the box at tmin (clamped to >= 0). */
+static int ray_aabb(D3 origin, D3 dir, const float *mn,
+                    const float *mx, double *tmin_out) {
+    double o[3] = {origin.x, origin.y, origin.z};
+    double d[3] = {dir.x, dir.y, dir.z};
+    double tmin = 0.0, tmax = INFINITY;
+    for (int axis = 0; axis < 3; axis++) {
+        if (d[axis] == 0.0) {
+            if (o[axis] < mn[axis] || o[axis] > mx[axis])
+                return 0;
+        } else {
+            double inv = 1.0 / d[axis];
+            double t0 = ((double)mn[axis] - o[axis]) * inv;
+            double t1 = ((double)mx[axis] - o[axis]) * inv;
+            if (t0 > t1) {
+                double tmp = t0;
+                t0 = t1;
+                t1 = tmp;
+            }
+            if (t0 > tmin) tmin = t0;
+            if (t1 < tmax) tmax = t1;
+            if (tmin > tmax)
+                return 0;
+        }
+    }
+    *tmin_out = tmin;
+    return 1;
+}
+
+static void ray_bvh_walk(DistBvh *bvh, int node_index, D3 origin,
+                         D3 dir, RayHit *best) {
+    const DistNode *node = &bvh->nodes[node_index];
+    double tmin;
+    if (!ray_aabb(origin, dir, node->mn, node->mx, &tmin))
+        return;
+    /* Prune only strictly beyond the best hit: a node entered
+     * exactly at best->t may hold the smaller-index tie. */
+    if (tmin > best->t)
+        return;
+    if (node->left < 0) {
+        for (int i = 0; i < node->count; i++) {
+            int f = bvh->order[node->start + i];
+            D3 a = tri_vert(bvh->g, f, 0);
+            D3 b = tri_vert(bvh->g, f, 1);
+            D3 c = tri_vert(bvh->g, f, 2);
+            double t;
+            if (!ray_tri(origin, dir, a, b, c, &t))
+                continue;
+            if (!ray_hit_better(t, f, best))
+                continue;
+            D3 n = d3_cross(d3_sub(b, a), d3_sub(c, a));
+            double len = sqrt(d3_len2(n));
+            if (!(len > 0.0))
+                continue;
+            best->t = t;
+            best->index = f;
+            best->normal =
+                d3_make(n.x / len, n.y / len, n.z / len);
+            int slot = bvh->g->face_path[f];
+            best->path = slot >= 0 ? bvh->g->paths[slot] : "";
+        }
+        return;
+    }
+    /* Nearer child first (left on a tie); the index tie-break
+     * in ray_hit_better makes the result order-independent. */
+    double tl = 0.0, tr = 0.0;
+    int hl = ray_aabb(origin, dir, bvh->nodes[node->left].mn,
+                      bvh->nodes[node->left].mx, &tl);
+    int hr = ray_aabb(origin, dir, bvh->nodes[node->right].mn,
+                      bvh->nodes[node->right].mx, &tr);
+    if (hl && hr && tr < tl) {
+        ray_bvh_walk(bvh, node->right, origin, dir, best);
+        ray_bvh_walk(bvh, node->left, origin, dir, best);
+    } else {
+        if (hl)
+            ray_bvh_walk(bvh, node->left, origin, dir, best);
+        if (hr)
+            ray_bvh_walk(bvh, node->right, origin, dir, best);
+    }
+}
+
+static void ray_report(const RayHit *best, float *dist_out,
+                       float *normal_out, const char **path_out) {
+    *dist_out = (float)best->t;
+    normal_out[0] = (float)best->normal.x;
+    normal_out[1] = (float)best->normal.y;
+    normal_out[2] = (float)best->normal.z;
+    *path_out = best->path;
+}
+
+void rt_geometry_raycast(RtGeometry *g, float ox, float oy,
+                         float oz, float dx, float dy, float dz,
+                         float *dist_out, float *normal_out,
+                         const char **path_out) {
+    RayHit best = {INFINITY, INT_MAX, {0.0, 0.0, 0.0}, ""};
+    D3 origin, dir;
+    if (g->fcount > 0
+            && ray_setup(ox, oy, oz, dx, dy, dz, &origin, &dir)) {
+        DistBvh bvh;
+        dist_bvh_init(&bvh, g);
+        ray_bvh_walk(&bvh, 0, origin, dir, &best);
+        dist_bvh_free(&bvh);
+    }
+    ray_report(&best, dist_out, normal_out, path_out);
+}
+
+/* Unit-box triangles, outward winding, corner index bits are
+ * (x, y, z) signs as in bounds_grow. */
+static const int ray_box_tris[12][3] = {
+    {0, 2, 6}, {0, 6, 4}, /* -x */
+    {1, 5, 7}, {1, 7, 3}, /* +x */
+    {0, 1, 5}, {0, 5, 4}, /* -y */
+    {2, 6, 7}, {2, 7, 3}, /* +y */
+    {0, 4, 6}, {0, 6, 2}, /* -z */
+    {1, 3, 7}, {1, 7, 5}, /* +z */
+};
+
+void rt_instances_raycast(RtInstances *parts, float ox, float oy,
+                          float oz, float dx, float dy, float dz,
+                          float *dist_out, float *normal_out,
+                          const char **path_out) {
+    RayHit best = {INFINITY, INT_MAX, {0.0, 0.0, 0.0}, ""};
+    D3 origin, dir;
+    if (parts->count > 0
+            && ray_setup(ox, oy, oz, dx, dy, dz, &origin, &dir)) {
+        for (int i = 0; i < parts->count; i++) {
+            const float *m = parts->items[i].m;
+            D3 corner[8];
+            for (int k = 0; k < 8; k++) {
+                double p[3];
+                for (int row = 0; row < 3; row++) {
+                    double acc = m[12 + row];
+                    for (int col = 0; col < 3; col++) {
+                        double s = (k & (1 << col)) ? 0.5 : -0.5;
+                        acc += (double)m[col * 4 + row] * s;
+                    }
+                    p[row] = acc;
+                }
+                corner[k] = d3_make(p[0], p[1], p[2]);
+            }
+            D3 center = d3_make(m[12], m[13], m[14]);
+            for (int f = 0; f < 12; f++) {
+                D3 a = corner[ray_box_tris[f][0]];
+                D3 b = corner[ray_box_tris[f][1]];
+                D3 c = corner[ray_box_tris[f][2]];
+                double t;
+                if (!ray_tri(origin, dir, a, b, c, &t))
+                    continue;
+                if (!ray_hit_better(t, i, &best))
+                    continue;
+                D3 n = d3_cross(d3_sub(b, a), d3_sub(c, a));
+                double len = sqrt(d3_len2(n));
+                if (!(len > 0.0))
+                    continue;
+                n = d3_make(n.x / len, n.y / len, n.z / len);
+                /* Mirror transforms flip the winding; the box
+                 * is convex, so orient the normal away from
+                 * the element centre instead of trusting it. */
+                D3 hit = d3_add_scaled(origin, dir, t);
+                if (d3_dot(n, d3_sub(hit, center)) < 0.0)
+                    n = d3_make(-n.x, -n.y, -n.z);
+                best.t = t;
+                best.index = i;
+                best.normal = n;
+                const char *path = parts->items[i].path;
+                const char *shape = parts->items[i].shape;
+                if (path) {
+                    size_t plen = strlen(path);
+                    size_t slen = strlen(shape);
+                    char *full =
+                        arena_alloc(plen + 1 + slen + 1);
+                    memcpy(full, path, plen);
+                    full[plen] = '/';
+                    memcpy(full + plen + 1, shape, slen + 1);
+                    best.path = full;
+                } else {
+                    best.path = shape;
+                }
+            }
+        }
+    }
+    ray_report(&best, dist_out, normal_out, path_out);
+}
+
 /* Signed volume by the divergence theorem: sum over faces of
  * dot(a, cross(b, c)) / 6. Positive for outward winding; for a
  * closed mesh it is the enclosed volume. */

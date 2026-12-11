@@ -287,8 +287,11 @@ def parse_output(text):
             kind = parts[1]
             if kind in ("shape", "path"):
                 # output shape <name> (v0.51) / output path <path>
-                # (v0.52)
-                outputs.append({"kind": kind, "v": parts[2]})
+                # (v0.52); the empty path (raycast miss, v1.24)
+                # prints as a bare "output path" line
+                outputs.append({"kind": kind,
+                                "v": parts[2] if len(parts) > 2
+                                else ""})
             else:
                 vals = [float(x) for x in parts[2:]]
                 outputs.append({"kind": kind,

@@ -106,7 +106,12 @@ def main():
                 # over mat4[] state, same composition order
                 ("examples/joint_chain.scene",
                  ["--time", "1.3"]),
-                ("tests/cases/128_joint.scene", [])]:
+                ("tests/cases/128_joint.scene", []),
+                # raycast placement (v1.24): BVH traversal,
+                # tie-breaking and double arithmetic must
+                # agree byte for byte
+                ("examples/raycast_placement.scene", []),
+                ("tests/cases/129_raycast.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

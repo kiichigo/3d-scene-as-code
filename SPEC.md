@@ -1464,6 +1464,20 @@ let mesh = instances_to_geometry(parts, table);
   される（共有しない）。面数は単純な和で予算が読める。
 - `prototypes_count(table)` / `prototypes_has(table, "leg")`
   で束縛を assert できる。
+- **干渉確認の注意（実験9で確認）**：ベイク済み geometry
+  だけを出力するシーンでは、CLI の `--check-overlap` は
+  対象の instances が無く `groups 0 / cross 0` と空虚に
+  通る。干渉はベイク前の部品集合に対する
+  `instances_penetration` の assert で固定するか、同じ
+  部品集合を instances 出力に差し替えた診断用コピーで
+  `--overlap-by-path` を回すこと。
+- **箱プロキシとのずれ（実験9で確認）**：単位箱を満たさ
+  ないプロトタイプ（トーラスの管、球の角など）は、
+  instances 側の箱が実形状より大きく、干渉 assert が
+  偽陽性になることがある。要素の size を実形状に寄せる
+  か、許容を付ける。また回転した要素の size は
+  プロトタイプ空間での寸法で、世界の軸方向の厚みは
+  回転後の対応軸で決まる。
 
 実例は `examples/prototype_dining.scene`（箱の椅子4脚と机を
 旋盤脚・クッション座面・モールディング笠木・丸み天板で

@@ -1,0 +1,595 @@
+// Experiment 9 (exp_j): kids room.
+//
+// Method under test: build the whole room first as a box-parts
+// `instances` scene (every element a named unit box under a
+// transform, with a provenance path), then bind real geometry
+// prototypes -- modelled in unit-box space (-0.5..0.5) -- to the
+// shape names that should not stay boxes, and bake once with
+// instances_to_geometry(parts, table).  Walls, floor, desk top,
+// shelf boards etc. stay unbound boxes on purpose.
+//
+// Layout (meters, Y up, camera looks from +X/+Z):
+//   room interior x in [-2.2, 2.2], z in [-1.8, 1.8], walls 2.6 high
+//   back wall (-Z) with a window over the desk, left wall (-X)
+//   bed along the left wall, bookshelf on the back wall centre,
+//   desk + chair back-right, rug + toys in the open centre.
+
+import "../lib/wall.scene";
+import "../lib/parts.scene";
+
+// ---- box-part helpers -------------------------------------------------
+// One named, materialed box element.  `size` is the full extent;
+// the prototype bound to `name` (if any) is scaled by exactly this.
+compound solid(name: shape, center: vec3, size: vec3,
+               color: vec3, rough: f32) -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(center) * mat4_scale(size),
+    color, 1.0, rough);
+}
+
+// Same, with a rotation between placement and scale:
+// T * R * S.  Note S is in prototype space, so for a Y-axis
+// prototype (cylinder/lathe) turned sideways, the long extent
+// goes in size.y regardless of where it points in the room.
+compound solid_rot(name: shape, center: vec3, size: vec3,
+                   rot: mat4, color: vec3, rough: f32)
+    -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(center) * rot * mat4_scale(size),
+    color, 1.0, rough);
+}
+
+compound glow_part(name: shape, center: vec3, size: vec3,
+                   color: vec3, emissive: vec3)
+    -> (parts: instances) {
+  return instances_one_material(name,
+    mat4_translation(center) * mat4_scale(size),
+    color, 1.0, 0.4, emissive);
+}
+
+// A row of standing books on a shelf board (front faces +Z).
+// Fixed pitch, varying height/colour; thickness < pitch so the
+// books stand with small gaps and never interpenetrate.
+compound book_row(x0: f32, base_y: f32, n: f32, seed: f32)
+    -> (parts: instances) {
+  let palette = [vec3(0.45, 0.08, 0.06), vec3(0.05, 0.18, 0.45),
+                 vec3(0.08, 0.35, 0.12), vec3(0.55, 0.32, 0.05),
+                 vec3(0.30, 0.10, 0.40), vec3(0.05, 0.35, 0.38)];
+  return collect i in range(n) {
+    let h = 0.29 + 0.035 * mod(i * 2.0 + seed, 3.0);
+    solid("book", vec3(x0 + i * 0.06, base_y + h * 0.5, -1.62),
+          vec3(0.042, h, 0.22),
+          palette[mod(i + seed, 6.0)], 0.75).parts
+  };
+}
+
+scene {
+  // ---- palette (linear RGB) ----
+  let wall_col = vec3(0.62, 0.58, 0.50);
+  let trim_col = vec3(0.80, 0.78, 0.74);
+  let oak = vec3(0.42, 0.26, 0.12);
+  let oak_dark = vec3(0.28, 0.16, 0.07);
+  let white_paint = vec3(0.72, 0.72, 0.70);
+  let teal = vec3(0.04, 0.30, 0.32);
+  let coral = vec3(0.55, 0.16, 0.10);
+  let mustard = vec3(0.60, 0.38, 0.06);
+  let sky = vec3(0.15, 0.35, 0.60);
+  let leaf = vec3(0.08, 0.32, 0.10);
+  let cream = vec3(0.78, 0.70, 0.55);
+
+  // ---- shell: floor planks, two walls, window, curtains, decor ----
+  let floor_planks = collect i in range(8) {
+    solid("floor", vec3(0.0, -0.04, -1.68 + f32(i) * 0.48),
+          vec3(4.64, 0.08, 0.48),
+          if mod(f32(i), 2.0) == 0.0 { vec3(0.40, 0.25, 0.12) }
+          else { vec3(0.35, 0.21, 0.10) }, 0.55).parts
+  };
+
+  let back_raw = wall_one(4.64, 2.6, 0.12, 1.3, 1.4, 1.05, 1.1);
+  let back_wall =
+    instances_material(instances_filter(back_raw.parts, "wall"),
+                       wall_col, 1.0, 0.9)
+    + instances_material(instances_filter(back_raw.parts, "wall_frame"),
+                         trim_col, 1.0, 0.6);
+  let back_placed =
+    mat4_translation(vec3(0.0, 0.0, -1.86)) * back_wall;
+
+  let left_raw = wall(3.72, 2.6, 0.12, array_empty_f32());
+  let left_wall =
+    instances_material(instances_filter(left_raw.parts, "wall"),
+                       vec3(0.58, 0.60, 0.52), 1.0, 0.9)
+    + instances_material(instances_filter(left_raw.parts, "wall_frame"),
+                         trim_col, 1.0, 0.6);
+  let left_placed = mat4_translation(vec3(-2.26, 0.0, 0.0))
+    * mat4_rotation_y(pi * 0.5) * left_wall;
+
+  // Glass sits inside the frame's inner opening with 1cm clearance
+  // all round (exact-contact glass would risk f32 penetration).
+  let glass = instances_one_material("glass",
+    mat4_translation(vec3(1.3, 1.6, -1.86))
+      * mat4_scale(vec3(1.24, 0.94, 0.02)),
+    vec3(0.55, 0.75, 0.85), 0.32, 0.05);
+  let mullions =
+    solid("mullion", vec3(1.3, 1.6, -1.845), vec3(0.04, 0.96, 0.03),
+          trim_col, 0.6).parts
+    + solid("mullion", vec3(1.3, 1.6, -1.845), vec3(1.26, 0.04, 0.03),
+            trim_col, 0.6).parts;
+  let sill = solid("sill", vec3(1.3, 1.03, -1.76),
+                   vec3(1.56, 0.05, 0.16), trim_col, 0.6).parts;
+
+  let curtain_rod =
+    solid_rot("round_post", vec3(1.3, 2.28, -1.70),
+              vec3(0.035, 1.9, 0.035), mat4_rotation_z(pi * 0.5),
+              oak_dark, 0.4).parts
+    + solid("ball", vec3(0.34, 2.28, -1.70), vec3(0.07, 0.07, 0.07),
+            oak_dark, 0.4).parts
+    + solid("ball", vec3(2.26, 2.28, -1.70), vec3(0.07, 0.07, 0.07),
+            oak_dark, 0.4).parts;
+  let curtains =
+    solid("cushion", vec3(0.58, 1.62, -1.76), vec3(0.24, 1.24, 0.08),
+          teal, 0.95).parts
+    + solid("cushion", vec3(2.02, 1.62, -1.76), vec3(0.24, 1.24, 0.08),
+            teal, 0.95).parts;
+
+  // Poster on the left wall (above the bed) and a wall clock on
+  // the back wall (above the shelf); both float 2cm off the wall.
+  let poster =
+    solid("poster", vec3(-2.17, 1.72, -0.75), vec3(0.02, 0.72, 0.95),
+          trim_col, 0.8).parts
+    + solid("poster_art", vec3(-2.155, 1.72, -0.75),
+            vec3(0.01, 0.60, 0.82), sky, 0.8).parts
+    + solid("ball", vec3(-2.14, 1.85, -0.95), vec3(0.02, 0.22, 0.22),
+            mustard, 0.8).parts;
+  let clock =
+    solid_rot("round_post", vec3(-0.35, 2.08, -1.755),
+              vec3(0.44, 0.05, 0.44), mat4_rotation_x(pi * 0.5),
+              coral, 0.5).parts
+    + solid_rot("round_post", vec3(-0.35, 2.08, -1.725),
+              vec3(0.38, 0.02, 0.38), mat4_rotation_x(pi * 0.5),
+              cream, 0.6).parts
+    + solid("clock_hand", vec3(-0.35, 2.16, -1.71),
+            vec3(0.025, 0.16, 0.01), oak_dark, 0.5).parts
+    + solid_rot("clock_hand", vec3(-0.29, 2.08, -1.71),
+                vec3(0.025, 0.13, 0.01), mat4_rotation_z(pi * 0.5),
+                oak_dark, 0.5).parts;
+
+  let shell = instances_prefix(
+    floor_planks + back_placed + left_placed + glass + mullions
+      + sill + curtain_rod + curtains + poster + clock,
+    "room/shell");
+
+  // ---- bed along the left wall, head at the back ----
+  let bed_posts =
+    solid("round_post", vec3(-2.10, 0.525, -1.70),
+          vec3(0.09, 1.05, 0.09), oak, 0.5).parts
+    + solid("round_post", vec3(-1.20, 0.525, -1.70),
+            vec3(0.09, 1.05, 0.09), oak, 0.5).parts
+    + solid("round_post", vec3(-2.10, 0.325, 0.20),
+            vec3(0.09, 0.65, 0.09), oak, 0.5).parts
+    + solid("round_post", vec3(-1.20, 0.325, 0.20),
+            vec3(0.09, 0.65, 0.09), oak, 0.5).parts
+    + solid_rot("round_post", vec3(-1.65, 1.10, -1.70),
+                vec3(0.07, 0.98, 0.07), mat4_rotation_z(pi * 0.5),
+                oak, 0.5).parts
+    + solid("ball", vec3(-2.10, 1.09, -1.70), vec3(0.09, 0.09, 0.09),
+            oak_dark, 0.45).parts
+    + solid("ball", vec3(-1.20, 1.09, -1.70), vec3(0.09, 0.09, 0.09),
+            oak_dark, 0.45).parts;
+  let bed_frame =
+    solid("headboard", vec3(-1.65, 0.76, -1.72), vec3(0.96, 0.62, 0.06),
+          oak, 0.55).parts
+    + solid("footboard", vec3(-1.65, 0.49, 0.22), vec3(0.96, 0.38, 0.06),
+            oak, 0.55).parts
+    + solid("bed_rail", vec3(-2.11, 0.27, -0.75), vec3(0.06, 0.18, 1.86),
+            oak, 0.55).parts
+    + solid("bed_rail", vec3(-1.19, 0.27, -0.75), vec3(0.06, 0.18, 1.86),
+            oak, 0.55).parts
+    + solid("bed_base", vec3(-1.65, 0.30, -0.75), vec3(0.92, 0.06, 1.86),
+            oak_dark, 0.7).parts;
+  let bedding =
+    solid("cushion", vec3(-1.65, 0.42, -0.75), vec3(0.88, 0.18, 1.82),
+          cream, 0.95).parts
+    + solid("cushion", vec3(-1.65, 0.57, -1.42), vec3(0.62, 0.12, 0.38),
+            white_paint, 0.95).parts
+    + solid("cushion", vec3(-1.65, 0.545, -0.45), vec3(0.94, 0.07, 1.25),
+            sky, 0.95).parts
+    + solid("cushion", vec3(-1.65, 0.605, -1.02), vec3(0.94, 0.05, 0.16),
+            vec3(0.30, 0.50, 0.72), 0.95).parts;
+  let bed = instances_prefix(bed_posts + bed_frame + bedding, "room/bed");
+
+  // ---- bookshelf / toy shelf on the back wall ----
+  let shelf_carcass =
+    solid("shelf_side", vec3(-0.83, 0.775, -1.61), vec3(0.04, 1.55, 0.34),
+          white_paint, 0.6).parts
+    + solid("shelf_side", vec3(0.33, 0.775, -1.61), vec3(0.04, 1.55, 0.34),
+            white_paint, 0.6).parts
+    + solid("shelf_back", vec3(-0.25, 0.775, -1.76), vec3(1.12, 1.55, 0.04),
+            vec3(0.55, 0.62, 0.60), 0.8).parts
+    + solid("shelf_board", vec3(-0.25, 0.10, -1.60), vec3(1.12, 0.04, 0.32),
+            white_paint, 0.6).parts
+    + solid("shelf_board", vec3(-0.25, 0.55, -1.60), vec3(1.12, 0.04, 0.32),
+            white_paint, 0.6).parts
+    + solid("shelf_board", vec3(-0.25, 1.00, -1.60), vec3(1.12, 0.04, 0.32),
+            white_paint, 0.6).parts
+    + solid("shelf_board", vec3(-0.25, 1.53, -1.60), vec3(1.20, 0.04, 0.36),
+            white_paint, 0.6).parts;
+  let shelf_books =
+    book_row(-0.72, 0.12, 9.0, 0.0).parts
+    + book_row(-0.05, 0.57, 6.0, 2.0).parts
+    + book_row(-0.72, 1.02, 7.0, 4.0).parts;
+  let storage_boxes =
+    solid("cushion", vec3(0.02, 0.29, -1.61), vec3(0.40, 0.34, 0.28),
+          mustard, 0.85).parts
+    + solid("cushion", vec3(-0.52, 0.72, -1.61), vec3(0.42, 0.30, 0.28),
+            teal, 0.85).parts;
+  // Toy car on the third shelf.
+  let toy_car =
+    solid("cushion", vec3(0.05, 1.13, -1.60), vec3(0.36, 0.10, 0.18),
+          coral, 0.4).parts
+    + solid("cushion", vec3(0.02, 1.22, -1.60), vec3(0.18, 0.09, 0.16),
+            sky, 0.3).parts
+    + solid_rot("round_post", vec3(-0.08, 1.065, -1.50),
+                vec3(0.09, 0.04, 0.09), mat4_rotation_z(pi * 0.5),
+                oak_dark, 0.6).parts
+    + solid_rot("round_post", vec3(0.18, 1.065, -1.50),
+                vec3(0.09, 0.04, 0.09), mat4_rotation_z(pi * 0.5),
+                oak_dark, 0.6).parts
+    + solid_rot("round_post", vec3(-0.08, 1.065, -1.70),
+                vec3(0.09, 0.04, 0.09), mat4_rotation_z(pi * 0.5),
+                oak_dark, 0.6).parts
+    + solid_rot("round_post", vec3(0.18, 1.065, -1.70),
+                vec3(0.09, 0.04, 0.09), mat4_rotation_z(pi * 0.5),
+                oak_dark, 0.6).parts;
+  // Rocket and plant on top of the shelf.
+  let rocket =
+    solid("round_post", vec3(-0.55, 1.76, -1.61), vec3(0.16, 0.42, 0.16),
+          trim_col, 0.35).parts
+    + solid("cone", vec3(-0.55, 2.07, -1.61), vec3(0.16, 0.20, 0.16),
+            coral, 0.4).parts
+    + solid("ball", vec3(-0.55, 1.85, -1.52), vec3(0.09, 0.09, 0.04),
+            sky, 0.2).parts
+    + solid("rocket_fin", vec3(-0.66, 1.62, -1.61), vec3(0.02, 0.18, 0.12),
+            coral, 0.5).parts
+    + solid("rocket_fin", vec3(-0.44, 1.62, -1.61), vec3(0.02, 0.18, 0.12),
+            coral, 0.5).parts
+    + solid("rocket_fin", vec3(-0.55, 1.62, -1.50), vec3(0.12, 0.18, 0.02),
+            coral, 0.5).parts;
+  let plant =
+    solid("cup", vec3(0.08, 1.63, -1.61), vec3(0.20, 0.16, 0.20),
+          vec3(0.45, 0.20, 0.10), 0.8).parts
+    + solid("round_post", vec3(0.08, 1.79, -1.61), vec3(0.03, 0.18, 0.03),
+            oak_dark, 0.8).parts
+    + solid("ball", vec3(0.08, 1.97, -1.61), vec3(0.34, 0.30, 0.34),
+            leaf, 0.95).parts
+    + solid("ball", vec3(-0.05, 1.88, -1.55), vec3(0.20, 0.18, 0.20),
+            vec3(0.12, 0.40, 0.14), 0.95).parts;
+  let shelf = instances_prefix(
+    shelf_carcass + shelf_books + storage_boxes + toy_car + rocket
+      + plant,
+    "room/shelf");
+
+  // ---- desk under the window, with globe and lamp ----
+  let desk_body =
+    solid("desk_top", vec3(1.3, 0.72, -1.42), vec3(1.4, 0.05, 0.68),
+          oak, 0.4).parts
+    + solid("turned_leg", vec3(0.68, 0.3475, -1.68),
+            vec3(0.09, 0.695, 0.09), oak_dark, 0.45).parts
+    + solid("turned_leg", vec3(0.68, 0.3475, -1.16),
+            vec3(0.09, 0.695, 0.09), oak_dark, 0.45).parts
+    + solid("drawer_unit", vec3(1.62, 0.48, -1.42), vec3(0.44, 0.42, 0.60),
+            white_paint, 0.6).parts
+    + solid("drawer_front", vec3(1.62, 0.575, -1.11),
+            vec3(0.38, 0.17, 0.02), teal, 0.55).parts
+    + solid("drawer_front", vec3(1.62, 0.375, -1.11),
+            vec3(0.38, 0.17, 0.02), teal, 0.55).parts
+    + solid("knob", vec3(1.62, 0.575, -1.075), vec3(0.055, 0.055, 0.055),
+            mustard, 0.35).parts
+    + solid("knob", vec3(1.62, 0.375, -1.075), vec3(0.055, 0.055, 0.055),
+            mustard, 0.35).parts
+    + solid("turned_leg", vec3(1.92, 0.3475, -1.68),
+            vec3(0.09, 0.695, 0.09), oak_dark, 0.45).parts
+    + solid("turned_leg", vec3(1.92, 0.3475, -1.16),
+            vec3(0.09, 0.695, 0.09), oak_dark, 0.45).parts;
+  let desk_items =
+    solid_rot("book", vec3(1.08, 0.76, -1.32), vec3(0.30, 0.03, 0.22),
+              mat4_rotation_y(0.18), coral, 0.7).parts
+    + solid_rot("book", vec3(1.10, 0.79, -1.33), vec3(0.26, 0.03, 0.20),
+                mat4_rotation_y(-0.10), cream, 0.8).parts
+    + solid("cup", vec3(1.38, 0.80, -1.58), vec3(0.09, 0.11, 0.09),
+            mustard, 0.5).parts
+    + solid_rot("round_post", vec3(1.36, 0.90, -1.58),
+                vec3(0.012, 0.16, 0.012), mat4_rotation_z(0.18),
+                coral, 0.5).parts
+    + solid_rot("round_post", vec3(1.40, 0.90, -1.57),
+                vec3(0.012, 0.16, 0.012), mat4_rotation_z(-0.15),
+                sky, 0.5).parts;
+  let globe =
+    solid("round_post", vec3(0.82, 0.7575, -1.52), vec3(0.20, 0.025, 0.20),
+          oak_dark, 0.45).parts
+    + solid("round_post", vec3(0.82, 0.82, -1.52), vec3(0.03, 0.10, 0.03),
+            oak_dark, 0.45).parts
+    + solid("ball", vec3(0.82, 1.02, -1.52), vec3(0.30, 0.30, 0.30),
+            vec3(0.10, 0.30, 0.55), 0.35).parts
+    + solid_rot("torus_ring", vec3(0.82, 1.02, -1.52),
+                vec3(0.34, 0.24, 0.34), mat4_rotation_x(pi * 0.5),
+                mustard, 0.35).parts;
+  let desk_lamp =
+    solid("round_post", vec3(1.84, 0.7575, -1.55), vec3(0.16, 0.025, 0.16),
+          teal, 0.4).parts
+    + solid_rot("round_post", vec3(1.78, 0.93, -1.53),
+                vec3(0.03, 0.38, 0.03), mat4_rotation_z(0.35),
+                teal, 0.4).parts
+    + solid_rot("lathe_shade", vec3(1.66, 1.13, -1.50),
+                vec3(0.26, 0.20, 0.26), mat4_rotation_z(-0.5),
+                teal, 0.45).parts
+    + glow_part("ball", vec3(1.60, 1.05, -1.50), vec3(0.09, 0.09, 0.09),
+                vec3(0.9, 0.8, 0.6), vec3(2.2, 1.7, 1.0)).parts;
+  let desk = instances_prefix(desk_body + desk_items + globe + desk_lamp,
+                              "room/desk");
+
+  // ---- chair facing the desk (-Z) ----
+  let chair =
+    instances_prefix(
+      solid("cushion", vec3(1.3, 0.45, -0.68), vec3(0.46, 0.07, 0.44),
+            mustard, 0.9).parts
+      + solid("turned_leg", vec3(1.10, 0.2075, -0.86),
+              vec3(0.05, 0.415, 0.05), oak, 0.5).parts
+      + solid("turned_leg", vec3(1.50, 0.2075, -0.86),
+              vec3(0.05, 0.415, 0.05), oak, 0.5).parts
+      + solid("turned_leg", vec3(1.10, 0.2075, -0.50),
+              vec3(0.05, 0.415, 0.05), oak, 0.5).parts
+      + solid("turned_leg", vec3(1.50, 0.2075, -0.50),
+              vec3(0.05, 0.415, 0.05), oak, 0.5).parts
+      + solid("round_post", vec3(1.10, 0.76, -0.48), vec3(0.05, 0.55, 0.05),
+              oak, 0.5).parts
+      + solid("round_post", vec3(1.50, 0.76, -0.48), vec3(0.05, 0.55, 0.05),
+              oak, 0.5).parts
+      + solid("chair_slat", vec3(1.3, 0.78, -0.48), vec3(0.40, 0.09, 0.035),
+              oak, 0.55).parts
+      + solid("chair_slat", vec3(1.3, 0.95, -0.48), vec3(0.40, 0.09, 0.035),
+              oak, 0.55).parts
+      + solid_rot("round_post", vec3(1.3, 1.06, -0.48),
+                  vec3(0.05, 0.48, 0.05), mat4_rotation_z(pi * 0.5),
+                  oak, 0.5).parts,
+      "room/chair");
+
+  // ---- rug in the open centre ----
+  let rug = instances_prefix(
+    solid("rug", vec3(0.0, 0.0125, 0.4), vec3(1.8, 0.025, 1.6),
+          vec3(0.50, 0.22, 0.18), 0.98).parts
+    + solid("round_post", vec3(-0.62, 0.028, -0.12), vec3(0.30, 0.006, 0.30),
+            mustard, 0.98).parts
+    + solid("round_post", vec3(0.68, 0.028, 0.08), vec3(0.26, 0.006, 0.26),
+            teal, 0.98).parts
+    + solid("round_post", vec3(0.10, 0.028, 1.02), vec3(0.34, 0.006, 0.34),
+            cream, 0.98).parts,
+    "room/rug");
+
+  // ---- toys on the rug: teddy, ball, blocks ----
+  let teddy =
+    solid("cushion", vec3(-0.55, 0.235, 0.55), vec3(0.34, 0.42, 0.26),
+          vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("cushion", vec3(-0.55, 0.26, 0.69), vec3(0.20, 0.28, 0.04),
+          cream, 0.98).parts
+    + solid("ball", vec3(-0.55, 0.60, 0.55), vec3(0.30, 0.30, 0.28),
+            vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("ball", vec3(-0.68, 0.74, 0.55), vec3(0.11, 0.11, 0.07),
+            vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("ball", vec3(-0.42, 0.74, 0.55), vec3(0.11, 0.11, 0.07),
+            vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("cushion", vec3(-0.55, 0.56, 0.70), vec3(0.14, 0.10, 0.06),
+            cream, 0.98).parts
+    + solid("cushion", vec3(-0.78, 0.32, 0.58), vec3(0.12, 0.30, 0.14),
+            vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("cushion", vec3(-0.32, 0.32, 0.58), vec3(0.12, 0.30, 0.14),
+            vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("cushion", vec3(-0.68, 0.085, 0.72), vec3(0.14, 0.12, 0.26),
+            vec3(0.45, 0.28, 0.15), 0.98).parts
+    + solid("cushion", vec3(-0.42, 0.085, 0.72), vec3(0.14, 0.12, 0.26),
+            vec3(0.45, 0.28, 0.15), 0.98).parts;
+  let play_ball =
+    solid("ball", vec3(0.55, 0.195, 0.78), vec3(0.34, 0.34, 0.34),
+          coral, 0.35).parts
+    + solid("torus_ring", vec3(0.55, 0.195, 0.78), vec3(0.36, 0.30, 0.36),
+            cream, 0.4).parts;
+  let blocks =
+    solid("block", vec3(0.02, 0.105, 0.18), vec3(0.16, 0.16, 0.16),
+          sky, 0.6).parts
+    + solid("block", vec3(0.20, 0.105, 0.18), vec3(0.16, 0.16, 0.16),
+            mustard, 0.6).parts
+    + solid_rot("block", vec3(0.11, 0.265, 0.18), vec3(0.16, 0.16, 0.16),
+                mat4_rotation_y(0.4), coral, 0.6).parts
+    + solid("star_block", vec3(0.42, 0.105, 0.22), vec3(0.17, 0.16, 0.17),
+            leaf, 0.6).parts
+    + solid("round_post", vec3(-0.16, 0.105, 0.30), vec3(0.15, 0.16, 0.15),
+            teal, 0.6).parts;
+  let toys = instances_prefix(teddy + play_ball + blocks, "room/toys");
+
+  // ---- pendant lamp (no ceiling: dollhouse view stays open) ----
+  let lighting = instances_prefix(
+    solid("round_post", vec3(0.0, 2.42, 0.25), vec3(0.03, 0.36, 0.03),
+          oak_dark, 0.4).parts
+    + solid("lathe_shade", vec3(0.0, 2.12, 0.25), vec3(0.52, 0.26, 0.52),
+            mustard, 0.5).parts
+    + glow_part("ball", vec3(0.0, 1.95, 0.25), vec3(0.22, 0.22, 0.22),
+                vec3(0.9, 0.8, 0.6), vec3(2.6, 2.0, 1.2)).parts,
+    "room/lighting");
+
+  let parts = shell + bed + shelf + desk + chair + rug + toys + lighting;
+
+  // ---- prototypes, modelled in unit-box space (-0.5..0.5) ----
+  // lib/parts pieces stand on y=0, so shift down by 0.5 to centre
+  // them in the unit box before binding (SPEC's stated idiom).
+  let leg_proto = mat4_translation(vec3(0.0, -0.5, 0.0))
+    * turned_leg(1.0, 0.5, 20.0).parts;
+  // Knob axis is +Y in the lib; rotate inside the prototype so the
+  // grip points +Z (out of a drawer front) in unit-box space.
+  let knob_proto = mat4_rotation_x(pi * 0.5)
+    * mat4_translation(vec3(0.0, -0.5, 0.0))
+    * knob(0.5, 1.0, 18.0).parts;
+  let cushion_proto = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.30, 3.0);
+  let book_proto = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.16, 2.0);
+  let rug_proto = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.10, 3.0);
+  let block_proto = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.12, 2.0);
+  let ball_proto = geometry_sphere(0.5, 18.0, 12.0);
+  let post_proto = geometry_cylinder(0.5, 1.0, 18.0);
+  let shade_proto = geometry_lathe_profile(
+    [vec3(0.0, -0.5, 0.0), vec3(0.5, -0.5, 0.0),
+     vec3(0.46, -0.38, 0.0), vec3(0.20, 0.42, 0.0),
+     vec3(0.16, 0.5, 0.0), vec3(0.0, 0.5, 0.0)], 24.0);
+  let cup_proto = geometry_lathe_profile(
+    [vec3(0.0, -0.5, 0.0), vec3(0.40, -0.5, 0.0),
+     vec3(0.5, 0.5, 0.0), vec3(0.0, 0.5, 0.0)], 20.0);
+  let cone_proto = geometry_lathe_profile(
+    [vec3(0.0, -0.5, 0.0), vec3(0.5, -0.5, 0.0),
+     vec3(0.30, 0.05, 0.0), vec3(0.0, 0.5, 0.0)], 20.0);
+  let star_proto = geometry_extrude_star(5.0, 0.5, 0.24, 1.0);
+  let torus_proto = geometry_torus(0.38, 0.12, 24.0, 10.0);
+
+  let table = prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(
+    prototypes_bind(prototypes_empty(),
+      "turned_leg", leg_proto),
+      "knob", knob_proto),
+      "cushion", cushion_proto),
+      "book", book_proto),
+      "rug", rug_proto),
+      "block", block_proto),
+      "ball", ball_proto),
+      "round_post", post_proto),
+      "lathe_shade", shade_proto),
+      "cup", cup_proto),
+      "cone", cone_proto),
+      "star_block", star_proto),
+      "torus_ring", torus_proto);
+
+  let baked = instances_to_geometry(parts, table);
+
+  // Only the baked mesh is output.  Consequently the CLI
+  // --overlap-by-path check sees no instances in this scene
+  // (groups 0, cross 0 vacuously); the substantive cross-group
+  // check is the instances_penetration asserts below, plus an
+  // instance-output copy of this file checked with
+  // --overlap-by-path 2 (8 groups, internal 7, cross 0).
+  geometry "kids_room" baked;
+  output instances_count(parts);
+  output geometry_face_count(baked);
+  output prototypes_count(table);
+
+  // ---- notes: intent that asserts cannot check ----
+  note "window_side" "window is in the back (-Z) wall, over the desk";
+  note "open_side" "no +X/+Z walls and no ceiling: dollhouse view";
+  note "room/bed" "role" "child bed, head at the back wall";
+  note "room/desk" "role" "study desk under the window";
+  note "room/rug" "role" "play area; toys live on the rug";
+  note "room/lighting" "role" "pendant lamp, rod ends at wall-top height";
+  note "prototype_method"
+    "boxes first; turned legs, cushions, balls, posts, shades bound after";
+
+  // ---- asserts ----
+  assert "back wall openings valid" back_raw.valid;
+  assert "left wall valid" left_raw.valid;
+  assert "prototype bindings" prototypes_count(table) == 13.0;
+  assert "leg bound" prototypes_has(table, "turned_leg");
+  assert "shade bound" prototypes_has(table, "lathe_shade");
+  assert "ball bound" prototypes_has(table, "ball");
+
+  assert "all elements under room path"
+    instances_count_path(parts, "room") == instances_count(parts);
+  assert "bed element count" instances_count_path(parts, "room/bed") == 16.0;
+  assert "desk element count"
+    instances_count_path(parts, "room/desk") == 23.0;
+  assert "chair element count"
+    instances_count_path(parts, "room/chair") == 10.0;
+  assert "shelf books"
+    instances_count_shape(instances_filter_path(parts, "room/shelf"),
+                          "book") == 22.0;
+  assert "turned legs total"
+    instances_count_shape(parts, "turned_leg") == 8.0;
+  assert "glass panes" instances_count_shape(parts, "glass") == 1.0;
+
+  assert "room width from shell bounds"
+    abs((instances_bounds_max(shell).x
+         - instances_bounds_min(shell).x) - 4.64) < 0.001;
+  assert "wall top height"
+    abs(instances_bounds_max(shell).y - 2.6) < 0.001;
+  assert "bed width"
+    abs((instances_bounds_max(bed).x
+         - instances_bounds_min(bed).x) - 0.98) < 0.01;
+  assert "bedding top (pillow and blanket fold)"
+    abs(instances_bounds_max(
+          instances_filter_path(parts, "room/bed/cushion")).y
+        - 0.63) < 0.001;
+  assert "desk top surface"
+    abs(instances_bounds_max(
+          instances_filter(parts, "desk_top")).y - 0.745) < 0.001;
+  assert "chair seat top"
+    abs(instances_bounds_max(
+          instances_filter_path(parts, "room/chair/cushion")).y
+        - 0.485) < 0.001;
+  assert "glass width"
+    abs((instances_bounds_max(instances_filter(parts, "glass")).x
+         - instances_bounds_min(instances_filter(parts, "glass")).x)
+        - 1.24) < 0.001;
+  assert "rug top"
+    abs(instances_bounds_max(instances_filter(parts, "rug")).y
+        - 0.025) < 0.001;
+  assert "toys rest on rug"
+    abs(instances_bounds_min(toys).y - 0.025) < 0.001;
+
+  // Material coverage and values, instances side.
+  assert "instances material coverage"
+    instances_unmaterialed_count(parts) == 0.0;
+  assert "two emissive bulbs" instances_emissive_count(parts) == 2.0;
+  assert "emissive strength" instances_max_emissive(parts) > 2.0;
+  assert "one transparent pane" instances_transparent_count(parts) == 1.0;
+  assert "glass opacity"
+    abs(instances_min_opacity(parts) - 0.32) < 0.001;
+
+  // Same, baked geometry side.
+  assert "geometry material coverage"
+    geometry_unmaterialed_face_count(baked) == 0.0;
+  assert "geometry path coverage"
+    geometry_unpathed_face_count(baked) == 0.0;
+  assert "geometry emissive faces"
+    geometry_emissive_face_count(baked) > 100.0;
+  assert "geometry transparent faces are the glass box"
+    geometry_transparent_face_count(baked) == 12.0;
+  assert "geometry max emissive" geometry_max_emissive(baked) > 2.0;
+  assert "geometry min opacity"
+    abs(geometry_min_opacity(baked) - 0.32) < 0.001;
+  assert "baked bed faces exceed box bake"
+    geometry_count_path(baked, "room/bed") > 16.0 * 12.0 * 3.0;
+  assert "baked mesh closed" geometry_closed(baked);
+  assert "baked volume positive" geometry_volume(baked) > 0.5;
+  assert "face budget" geometry_face_count(baked) <= 35000.0;
+  assert "prototypes actually add geometry"
+    geometry_face_count(baked) > instances_count(parts) * 12.0 * 4.0;
+
+  // Cross-group interference (box proxies, before baking).
+  // 0.0001 tolerance for exact-contact designs per SPEC.
+  assert "bed vs shelf" instances_penetration(bed, shelf) <= 0.0001;
+  assert "bed vs desk" instances_penetration(bed, desk) <= 0.0001;
+  assert "shelf vs desk" instances_penetration(shelf, desk) <= 0.0001;
+  assert "desk vs chair" instances_penetration(desk, chair) <= 0.0001;
+  assert "chair vs rug" instances_penetration(chair, rug) <= 0.0001;
+  assert "toys on rug contact only"
+    instances_penetration(toys, rug) <= 0.0001;
+  assert "bed vs shell" instances_penetration(bed, shell) <= 0.0001;
+  assert "shelf vs shell" instances_penetration(shelf, shell) <= 0.0001;
+  assert "desk vs shell" instances_penetration(desk, shell) <= 0.0001;
+  assert "chair vs shell" instances_penetration(chair, shell) <= 0.0001;
+  assert "toys vs shell" instances_penetration(toys, shell) <= 0.0001;
+  assert "lighting vs shell"
+    instances_penetration(lighting, shell) <= 0.0001;
+}

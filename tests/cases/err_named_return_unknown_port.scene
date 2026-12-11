@@ -1,0 +1,1 @@
+compound pair(a: f32) -> (lo: f32, hi: f32, mid: f32) { return (lo: a, hih: a, mid: a); } scene { let p = pair(1.0); output p.lo; }

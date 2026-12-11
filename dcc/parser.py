@@ -13,7 +13,12 @@ Grammar (v0.6):
                    explicit input (static scenes omit it)
   stmt       := 'let' IDENT '=' expr ';'
               | 'return' expr ';'
-              | 'return' '(' expr (',' expr)* ')' ';'
+              | 'return' '(' ret (',' ret)* ')' ';'
+  ret        := expr | IDENT ':' expr
+                -- named return (v0.25): binds to the compound output
+                   port of that name; positional values come first
+                   and fill ports in declaration order (mirror of
+                   named arguments)
   scene_stmt := 'let' IDENT '=' expr ';'
               | 'instance' STRING? expr ';'
               | 'splats' expr ';'   (emit a Gaussian set, v0.10)
@@ -201,8 +206,11 @@ class Parser:
 
     def parse_return(self):
         kw = self.expect_keyword("return")
-        # tuple form: '(' expr ',' ... ')' ';'  -- distinguish from parenthesized
-        # expr by lookahead for a comma at depth 1 before the matching ')'.
+        # Tuple form: '(' ret ',' ... ')' ';' where ret is an expr or
+        # a named `port: expr` (v0.25). Distinguish from a
+        # parenthesized expr by lookahead: a comma at depth 1 before
+        # the matching ')', or a leading `IDENT ':'` (named return,
+        # which also allows the single-port form `return (p: v);`).
         if self.peek().kind == "sym" and self.peek().text == "(":
             depth = 0
             j = self.i
@@ -219,17 +227,56 @@ class Parser:
                     is_tuple = True
                     break
                 j += 1
+            if not is_tuple:
+                t1 = self.toks[self.i + 1] if self.i + 1 < len(self.toks) else None
+                t2 = self.toks[self.i + 2] if self.i + 2 < len(self.toks) else None
+                if (t1 is not None and t1.kind == "ident"
+                        and t1.text not in KEYWORDS
+                        and t2 is not None and t2.kind == "sym"
+                        and t2.text == ":"):
+                    is_tuple = True
             if is_tuple:
                 self.expect_sym("(")
-                exprs = [self.parse_expr()]
-                while self.accept_sym(","):
-                    exprs.append(self.parse_expr())
+                exprs, names = self.parse_return_values()
                 self.expect_sym(")")
                 self.expect_sym(";")
-                return A.Return(kw.line, kw.col, None, exprs)
+                return A.Return(kw.line, kw.col, None, exprs, names)
         expr = self.parse_expr()
         self.expect_sym(";")
-        return A.Return(kw.line, kw.col, None, [expr])
+        return A.Return(kw.line, kw.col, None, [expr], [None])
+
+    def parse_return_values(self):
+        """Return values inside the tuple parens: positional exprs,
+        then named `port: expr` (v0.25), mirroring parse_args. A
+        positional value after a named one is an error: positional
+        values fill output ports in declaration order, so allowing
+        them after named ones would make the binding depend on
+        counting. Returns (exprs, names) with names parallel to
+        exprs (None, or (port_name, line, col))."""
+        exprs = []
+        names = []
+        seen_named = False
+        while True:
+            t = self.peek()
+            nxt = self.toks[self.i + 1] if self.i + 1 < len(self.toks) else t
+            if (t.kind == "ident" and t.text not in KEYWORDS
+                    and nxt.kind == "sym" and nxt.text == ":"):
+                self.next()
+                self.next()
+                seen_named = True
+                names.append((t.text, t.line, t.col))
+                exprs.append(self.parse_expr())
+            else:
+                if seen_named:
+                    self.error(
+                        "positional return value after a named return "
+                        "value; once a value is named (port: value), "
+                        "the rest must be named too", t)
+                names.append(None)
+                exprs.append(self.parse_expr())
+            if not self.accept_sym(","):
+                break
+        return exprs, names
 
     def parse_scene(self):
         kw = self.expect_keyword("scene")

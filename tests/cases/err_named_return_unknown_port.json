@@ -1,0 +1,3 @@
+{
+ "error_contains": "compound 'pair' has no output port 'hih' (did you mean 'hi'?)"
+}

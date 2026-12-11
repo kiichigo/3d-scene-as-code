@@ -1,0 +1,25 @@
+// Named return (v0.25): bind by output port name, any order;
+// positional values may come first and fill ports in order.
+// Mirror of named arguments (v0.18) on the return side.
+compound spread(a: f32) -> (lo: f32, mid: f32, hi: f32) {
+  return (hi: a + 1.0, lo: a - 1.0, mid: a);  // reordered
+}
+compound spread_mixed(a: f32) -> (lo: f32, mid: f32, hi: f32) {
+  return (a - 1.0, hi: a + 1.0, mid: a);      // positional first
+}
+compound one(x: f32) -> (parts: instances) {
+  return (parts: instances_one("box", mat4_scale(vec3(x, x, x))));
+}
+scene {
+  let s = spread(10.0);
+  output s.lo;
+  output s.mid;
+  output s.hi;
+  let m = spread_mixed(10.0);
+  output m.lo;
+  output m.mid;
+  output m.hi;
+  let o = one(2.0);
+  instance o.parts;
+  assert "named return box count" instances_count(o.parts) == 1.0;
+}

@@ -116,6 +116,12 @@ class Let(Node):
 @dataclass
 class Return(Node):
     exprs: list = field(default_factory=list)  # one per output port
+    # Parallel to exprs: None for a positional value, or
+    # (port_name, line, col) for a named return `port: expr`
+    # (v0.25). The checker resolves named values against the
+    # compound's output ports and reorders exprs into port order,
+    # so codegen only ever sees positional order.
+    names: list = field(default_factory=list)
 
 
 @dataclass

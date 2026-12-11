@@ -192,6 +192,7 @@ compound double_pendulum_at(t: f32, l1: f32, l2: f32,
                   * mat4_scale(vec3(0.18, 0.18, 0.18)));
   let e = double_pendulum_energy(s.theta1, s.omega1,
                                  s.theta2, s.omega2, l1, l2, m1, m2);
-  return (parts, s.theta1, s.omega1, s.theta2, s.omega2,
-          e.energy, bob1, bob2);
+  return (parts: parts, theta1: s.theta1, omega1: s.omega1,
+          theta2: s.theta2, omega2: s.omega2,
+          energy: e.energy, bob1: bob1, bob2: bob2);
 }

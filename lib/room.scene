@@ -138,10 +138,16 @@ compound room(chair1_shift: f32)
 
   let parts = floor + rug + walls + desk_parts + chair_parts
     + shelf_parts;
-  return (parts, floor + rug, walls, desk_parts, chair_parts,
-          shelf_parts,
-          desk_frame, chair1_frame, chair2_frame, shelf_frame,
-          desk_w, desk_d, desk_h,
-          chair_seat_w, chair_seat_d, chair_seat_h, chair_back_h,
-          shelf_w, shelf_d, shelf_h, shelf_rows);
+  // Named return (v0.25): with 21 output ports, positional order
+  // is an accident waiting to happen; bind each value by name.
+  return (parts: parts, floor: floor + rug, walls: walls,
+          desk_parts: desk_parts, chair_parts: chair_parts,
+          shelf_parts: shelf_parts,
+          desk_frame: desk_frame, chair1_frame: chair1_frame,
+          chair2_frame: chair2_frame, shelf_frame: shelf_frame,
+          desk_w: desk_w, desk_d: desk_d, desk_h: desk_h,
+          chair_seat_w: chair_seat_w, chair_seat_d: chair_seat_d,
+          chair_seat_h: chair_seat_h, chair_back_h: chair_back_h,
+          shelf_w: shelf_w, shelf_d: shelf_d, shelf_h: shelf_h,
+          shelf_rows: shelf_rows);
 }

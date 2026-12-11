@@ -33,7 +33,10 @@ scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
 stmt       := 'let' IDENT '=' expr ';'
               | 'let' '(' IDENT (',' IDENT)* ')' '=' expr ';'   // 分解束縛
               | 'return' expr ';'
-              | 'return' '(' expr (',' expr)* ')' ';'
+              | 'return' '(' ret (',' ret)* ')' ';'
+ret        := expr | IDENT ':' expr
+              // 名前付きreturn（v0.25）：コンパウンド出力ポート名で束縛。
+              // 位置値は先に置き、ポート宣言順に埋まる
 scene_stmt := 'let' ... ';'（分解束縛も可）
               | 'instance' STRING? expr ';'
               | 'splats' expr ';'
@@ -75,6 +78,15 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   未知のポート名は近い候補（did you mean）とポート一覧付き、
   重複指定（位置引数との衝突含む）もエラー。組み込み関数には
   ポート名が無いため名前付き引数は使えない（位置引数のみ）。
+- **名前付きreturn（v0.25）**：コンパウンドの return では
+  `return (parts: parts, top_y: 2.16);` のように出力ポート名で
+  値を指定できる（名前付き引数の鏡像）。順序は自由。位置値との
+  混在は「位置値が先、名前付きが後」だけ許し、名前付きの後の
+  位置値はエラー。全出力ポートの指定が必須で、デフォルト値は
+  無い（省略は不足ポート名を列挙してエラー）。未知のポート名は
+  近い候補（did you mean）とポート一覧付き、重複指定（位置値との
+  衝突含む）もエラー。単一ポートでも `return (parts: parts);`
+  と書ける（括弧なしの `return parts: parts;` は書けない）。
 - コンパウンド呼び出しは DAG 必須（再帰・相互再帰はエラー）。
 - コンパウンド名は組み込み関数名と衝突できない。
 - import は DAG 必須（循環はチェーン付きエラー）。ダイヤモンド import は
@@ -86,7 +98,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 - コンパウンド本体は let と return のみ（instance / output / assert /
   for は scene 専用）。return は本体の最後に1つ置くのが通常形
   （出力ポートが複数なら `return (a, b);`、単一なら `return a;`。
-  タプルは出力ポート宣言順の位置対応）。
+  タプルは出力ポート宣言順の位置対応。名前付きreturn
+  （v0.25）ではポート名で束縛でき、順序は自由）。
 - if 式は両枝必須で、両枝の型が一致すること。条件は bool。
   instances を返す if や、else 側への if の入れ子も書ける
   （形状名の振り分け等に使える）。
@@ -1097,6 +1110,13 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   port(s): seat_d, back_h`、名前付きの後の位置引数
   `positional argument after a named argument in call to 'chair'`、
   組み込みへの使用 `builtin 'sin' has no input ports; ...`
+- 名前付きreturn：未知ポート
+  `compound 'pair' has no output port 'hih' (did you mean 'hi'?);
+  output ports are lo, hi, mid`、重複
+  `output port 'lo' of compound 'pair' is given twice in the return`、
+  不足 `return of compound 'pair' is missing value(s) for output
+  port(s): mid`、名前付きの後の位置値
+  `positional return value after a named return value`
 
 ## 無いもの（書けないこと）
 

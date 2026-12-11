@@ -1,0 +1,3 @@
+{
+ "error_contains": "output port 'lo' of compound 'pair' is already given by a positional value in the return"
+}

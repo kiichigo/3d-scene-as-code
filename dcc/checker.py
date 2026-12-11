@@ -351,12 +351,7 @@ class Checker:
             if isinstance(stmt, A.Let):
                 self._check_let(stmt, env)
             else:  # Return
-                if len(stmt.exprs) != len(c.outputs):
-                    raise CompileError(
-                        f"compound '{c.name}' returns {len(stmt.exprs)} value(s) "
-                        f"but declares {len(c.outputs)} output port(s) "
-                        f"({', '.join(p.name for p in c.outputs)})",
-                        stmt.line, stmt.col)
+                stmt.exprs = self._resolve_named_return(stmt, c)
                 for expr, port in zip(stmt.exprs, c.outputs):
                     ty = self._check_expr(expr, env)
                     if ty != port.ty:
@@ -364,6 +359,65 @@ class Checker:
                             f"return value for output port '{port.name}' of "
                             f"compound '{c.name}': expected {port.ty}, "
                             f"got {type_name(ty)}", expr.line, expr.col)
+
+    def _resolve_named_return(self, stmt, c):
+        """Bind positional + named return values to c's output ports
+        (v0.25, mirror of _resolve_named_args). Positional values
+        fill ports in declaration order (the parser has already
+        forbidden positional after named); named values bind by port
+        name in any order. Returns the value expressions reordered
+        into port order. Every port must be given exactly once --
+        there are no default values."""
+        if all(entry is None for entry in stmt.names):
+            if len(stmt.exprs) != len(c.outputs):
+                raise CompileError(
+                    f"compound '{c.name}' returns {len(stmt.exprs)} value(s) "
+                    f"but declares {len(c.outputs)} output port(s) "
+                    f"({', '.join(p.name for p in c.outputs)})",
+                    stmt.line, stmt.col)
+            return stmt.exprs
+        bound = {}  # port name -> value expr
+        positional = 0
+        for expr, entry in zip(stmt.exprs, stmt.names):
+            if entry is None:
+                if positional >= len(c.outputs):
+                    raise CompileError(
+                        f"compound '{c.name}' declares "
+                        f"{len(c.outputs)} output port(s) "
+                        f"({', '.join(p.name for p in c.outputs)}), "
+                        f"but the return gives more values",
+                        stmt.line, stmt.col)
+                bound[c.outputs[positional].name] = expr
+                positional += 1
+                continue
+            name, line, col = entry
+            if name not in {p.name for p in c.outputs}:
+                ports = (", ".join(p.name for p in c.outputs)
+                         or "none")
+                raise CompileError(
+                    f"compound '{c.name}' has no output port "
+                    f"'{name}'"
+                    + _suggest(name, [p.name for p in c.outputs])
+                    + f"; output ports are {ports}", line, col)
+            if name in bound:
+                how = ("already given by a positional value"
+                       if c.outputs.index(
+                           next(p for p in c.outputs
+                                if p.name == name)) < positional
+                       else "given twice")
+                raise CompileError(
+                    f"output port '{name}' of compound '{c.name}' "
+                    f"is {how} in the return", line, col)
+            bound[name] = expr
+        missing = [p.name for p in c.outputs if p.name not in bound]
+        if missing:
+            raise CompileError(
+                f"return of compound '{c.name}' is missing "
+                f"value(s) for output port(s): "
+                f"{', '.join(missing)} (all output ports must be "
+                "given; there are no default values)",
+                stmt.line, stmt.col)
+        return [bound[p.name] for p in c.outputs]
 
     def _check_let(self, stmt, env):
         for name in stmt.names:

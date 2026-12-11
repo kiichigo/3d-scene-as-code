@@ -46,6 +46,8 @@ python3 tools/render.py examples/stairs_connect.scene --azimuth 200 --elevation 
 
 # 名前付き引数（v0.18）: chair(seat_w: 0.45, seat_h: 0.45, ...) の形で
 # 入力ポート名を指定できる（examples/chair.scene / stairs.scene 参照）
+# 名前付きreturn（v0.25）: return (parts: parts, top_y: 2.16); の形で
+# 出力ポート名を指定できる（lib/room.scene 参照）
 
 # 部分差し替え（v0.19）＋由来パス（v0.20）: 元シーンを編集せず
 # 変換コンパウンドで上書き。家具は room/chairs/chair1 のような

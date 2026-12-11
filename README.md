@@ -8,10 +8,10 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.64、2026-12-11）
+## 現在地（v0.65、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン64件（v0.1〜v0.64）を積んだ時点の整理。
+マイルストーン65件（v0.1〜v0.65）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
@@ -45,6 +45,9 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   Wasm評価（ブラウザ動作）の実現可能性を検証済み
   （`tools/wasm/`、freestanding wasm32、モジュール数十KB、
   三角関数の最終桁を除きネイティブとバイト一致。v0.63）。
+  単一HTMLのブラウザプレイグラウンドも生成できる
+  （Wasm base64埋め込み＋シーン引数メタデータから自動生成
+  するスライダーUI＋Canvas 2D等角投影プレビュー。v0.65）。
 - 記述しやすさの実験1〜6を実施（仕様書のみでの新規作成、
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
@@ -86,6 +89,13 @@ python3 tools/preview_iso.py examples/desk_room.scene --hide roof
 # 時間入力のあるシーン（scene(t: f32)）: 時刻指定とフレーム列評価
 python3 dcc.py run examples/pendulum.scene --time 1.0
 python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
+
+# ブラウザプレイグラウンド（v0.65）: 単一HTMLを生成して開く。
+# シーン引数（v0.64）のメタデータからスライダー等を自動生成し、
+# 変更のたびにブラウザ内でWasm評価して等角投影プレビューを描く。
+# 外部リクエストなしで file:// のまま開ける
+python3 tools/wasm/playground.py examples/scene_params.scene
+# -> build/scene_params_playground.html（-o で出力先変更可）
 
 # 接続座標系（v0.16）: 階段の出口フレームを床の接続口に合わせる
 python3 dcc.py run examples/stairs_connect.scene --summary
@@ -500,6 +510,10 @@ scene {
   出力サイズ・collectスケーリング。v0.33）
 - `tools/export_ply.py` — 3DGS形式PLYエクスポート
   （logit opacity / log scale / SH DC色 / クォータニオン回転）
+- `tools/wasm/` — Wasm評価（freestanding wasm32モジュール化、
+  最小libcシム、Nodeホスト。v0.63）と単一HTMLブラウザ
+  プレイグラウンド生成（`playground.py`＋テンプレート。
+  パラメータUIはモジュールのメタデータから生成。v0.65）
 - `build/` — 生成物（キャッシュ含む）
 
 ## 開発の約束

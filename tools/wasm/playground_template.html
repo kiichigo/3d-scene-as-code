@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #14161a; color: #e8e6e1;
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP",
+      sans-serif;
+  }
+  header {
+    padding: 12px 18px 8px; display: flex; flex-wrap: wrap;
+    gap: 6px 18px; align-items: baseline;
+  }
+  header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; }
+  header .hint { color: #9a978e; font-size: 0.82rem; }
+  main { display: flex; gap: 0; align-items: stretch; }
+  #stage { flex: 1 1 auto; min-width: 0; padding: 6px 12px 12px; }
+  #canvas-wrap {
+    background: #181a1e; border: 1px solid #2c2f36; border-radius: 8px;
+    overflow: hidden;
+  }
+  canvas { display: block; width: 100%; height: calc(100vh - 150px);
+           min-height: 420px; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  aside {
+    flex: 0 0 320px; padding: 6px 18px 18px 6px;
+    font-size: 0.9rem;
+  }
+  aside h2 { font-size: 0.85rem; color: #9a978e; margin: 14px 0 8px;
+             text-transform: uppercase; letter-spacing: 0.08em; }
+  .param { margin: 0 0 12px; }
+  .param .row {
+    display: flex; align-items: baseline; gap: 8px;
+  }
+  .param label { font-family: ui-monospace, Menlo, monospace;
+                 font-size: 0.88rem; }
+  .param .type {
+    color: #8ab4f8; font-size: 0.72rem; border: 1px solid #33415c;
+    border-radius: 4px; padding: 0 4px;
+  }
+  .param .value {
+    margin-left: auto; font-family: ui-monospace, Menlo, monospace;
+    color: #c9c6bd; font-size: 0.82rem;
+  }
+  .param input[type="range"] { width: 100%; margin: 4px 0 0; }
+  .param .nums { display: flex; gap: 6px; margin-top: 4px;
+                 align-items: center; }
+  .param input[type="number"] {
+    width: 100%; min-width: 0; background: #1e2126; color: #e8e6e1;
+    border: 1px solid #3a3e46; border-radius: 5px; padding: 4px 6px;
+    font-family: ui-monospace, Menlo, monospace; font-size: 0.85rem;
+  }
+  .param input[type="number"].invalid { border-color: #d9534f; }
+  .param input[type="color"] {
+    flex: 0 0 40px; height: 28px; padding: 0; border: 1px solid #3a3e46;
+    border-radius: 5px; background: #1e2126;
+  }
+  .param .axis { color: #9a978e; font-size: 0.75rem; }
+  .buttons { display: flex; gap: 8px; margin: 10px 0 4px;
+             flex-wrap: wrap; }
+  button {
+    background: #262a31; color: #e8e6e1; border: 1px solid #3a3e46;
+    border-radius: 6px; padding: 6px 12px; font-size: 0.88rem;
+    cursor: pointer;
+  }
+  button:hover { background: #2f343d; }
+  #status {
+    font-family: ui-monospace, Menlo, monospace; font-size: 0.8rem;
+    color: #a8d5a2; margin-top: 10px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  #status.bad { color: #f0a35e; }
+  #messages {
+    font-family: ui-monospace, Menlo, monospace; font-size: 0.78rem;
+    color: #f0a35e; white-space: pre-wrap; word-break: break-word;
+    margin-top: 6px; line-height: 1.6;
+  }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; color: #9a978e; font-size: 0.85rem; }
+  details pre {
+    background: #1a1d22; border: 1px solid #2c2f36; border-radius: 6px;
+    padding: 10px; overflow: auto; max-height: 40vh;
+    font-size: 0.75rem; line-height: 1.55;
+    font-family: ui-monospace, Menlo, monospace;
+  }
+  .foot { color: #77746c; font-size: 0.78rem; margin-top: 16px;
+          line-height: 1.7; }
+  @media (max-width: 820px) {
+    main { flex-direction: column; }
+    aside { flex: none; padding: 6px 18px 18px; }
+    canvas { height: 55vh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>__TITLE__</h1>
+  <span class="hint">llvm-dcc ブラウザプレイグラウンド（v0.65）。
+    ドラッグで回転、ホイールでズーム、ダブルクリックで視点リセット。</span>
+</header>
+<main id="app">
+  <section id="stage">
+    <div id="canvas-wrap"><canvas id="view"></canvas></div>
+  </section>
+  <aside>
+    <h2>パラメータ</h2>
+    <div id="params"></div>
+    <h2>時刻 t</h2>
+    <div class="param">
+      <div class="row">
+        <label for="time-range">t</label>
+        <span class="type">f32</span>
+        <span class="value" id="time-value">0</span>
+      </div>
+      <input type="range" id="time-range" min="0" max="10" step="0.01"
+             value="0">
+      <div class="buttons">
+        <button id="play" type="button">▶ 再生</button>
+        <button id="reset" type="button">既定値に戻す</button>
+        <button id="fit" type="button">全体表示</button>
+      </div>
+    </div>
+    <div id="status">読み込み中…</div>
+    <div id="messages"></div>
+    <details>
+      <summary>数値出力（output / note / assert）</summary>
+      <pre id="outputs"></pre>
+    </details>
+    <details>
+      <summary>シーンプログラム（__SCENE_NAME__）</summary>
+      <pre id="source">__SOURCE__</pre>
+    </details>
+    <p class="foot">
+      シーンは Wasm モジュール（__WASM_SIZE__ バイト）として
+      このファイルに埋め込まれ、ブラウザ内で評価されます。
+      コンパイラは含まれません。描画は数値出力の等角投影
+      プレビュー（Canvas 2D、画家アルゴリズム）で、
+      数値出力が正です。静的シーンでは時刻は無視されます。
+    </p>
+  </aside>
+</main>
+<script>
+'use strict';
+/* llvm-dcc browser playground host (v0.65).
+ *
+ * The scene is a freestanding wasm32 module (base64 below) built by
+ * tools/wasm/playground.py. This host reads the parameter metadata
+ * through the dcc_param_* exports, builds the UI from it, writes
+ * values back with dcc_set_param, re-evaluates with dcc_eval(t),
+ * parses the numeric text output, and draws an isometric preview
+ * on Canvas 2D (painter's algorithm, like preview_iso.py's SVG
+ * mode; the numeric output remains the source of truth).
+ *
+ * Pure helpers (md5, shapeColor, parseOutput, collectFaces,
+ * drawScene) are exported for the Node test harness; DOM wiring
+ * only runs in a browser.
+ */
+const WASM_B64 = __WASM_B64__;
+const SCENE_NAME = __SCENE_NAME_JSON__;
+
+/* ---------- base64 / md5 / colors ---------- */
+
+function b64ToBytes(b64) {
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  return new Uint8Array(Buffer.from(b64, 'base64'));
+}
+
+/* MD5 (RFC 1321), needed to reproduce preview_iso.py's hashed
+ * shape colors: hue = md5(name)[:6 hex] / 0xffffff. */
+function md5hex(input) {
+  const bytes = new TextEncoder().encode(input);
+  const S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+             5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+             4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+             6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
+  const K = [];
+  for (let i = 0; i < 64; i++) {
+    K.push(Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296));
+  }
+  const bitLen = bytes.length * 8;
+  const padded = new Uint8Array(
+    (((bytes.length + 9 + 63) >> 6) << 6));
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, bitLen >>> 0, true);
+  dv.setUint32(padded.length - 4,
+               Math.floor(bitLen / 4294967296), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const rotl = (x, c) => (x << c) | (x >>> (32 - c));
+  for (let off = 0; off < padded.length; off += 64) {
+    const M = [];
+    for (let i = 0; i < 16; i++) {
+      M.push(dv.getUint32(off + 4 * i, true));
+    }
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + K[i] + M[g]) | 0;
+      A = D; D = C; C = B;
+      B = (B + rotl(F, S[i])) | 0;
+    }
+    a0 = (a0 + A) | 0; b0 = (b0 + B) | 0;
+    c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
+  }
+  let hex = '';
+  for (const w of [a0, b0, c0, d0]) {
+    for (let i = 0; i < 4; i++) {
+      hex += ((w >>> (8 * i)) & 0xff).toString(16).padStart(2, '0');
+    }
+  }
+  return hex;
+}
+
+/* Shape-name palette, copied from tools/preview_iso.py. */
+const PALETTE = {
+  seat: [196, 132, 74], leg: [146, 96, 52], back_post: [146, 96, 52],
+  back_slat: [176, 116, 64], stretcher: [126, 84, 46],
+  desk_top: [180, 140, 96], desk_top_walnut: [105, 72, 48],
+  rug: [140, 95, 95], rug_red: [170, 60, 55], wall: [205, 200, 190],
+  desk_leg: [110, 110, 118], desk_drawer: [160, 120, 84],
+  floor: [150, 150, 158], whiteboard: [235, 238, 240],
+  roof: [120, 90, 80], pillar: [170, 170, 180], tread: [196, 150, 96],
+  riser: [160, 116, 72], stringer: [110, 78, 50],
+  handrail: [70, 74, 84], baluster: [130, 134, 144],
+  center_pole: [90, 92, 102], landing: [176, 132, 88],
+  frame: [110, 114, 124], rod: [70, 74, 84], bob: [206, 164, 76],
+  shoulder: [200, 120, 80], elbow: [120, 180, 120],
+  hand: [120, 140, 220],
+};
+
+function shapeKind(name) {
+  if (!name) return name;
+  const i = name.lastIndexOf('/');
+  return i < 0 ? name : name.slice(i + 1);
+}
+
+/* colorsys.hls_to_rgb(h, 0.58, 0.45) as in preview_iso.py. */
+function hlsToRgb255(h, l, s) {
+  const m2 = l <= 0.5 ? l * (1 + s) : l + s - l * s;
+  const m1 = 2 * l - m2;
+  const hue = (hh) => {
+    hh = ((hh % 1) + 1) % 1;
+    if (hh < 1 / 6) return m1 + (m2 - m1) * hh * 6;
+    if (hh < 0.5) return m2;
+    if (hh < 2 / 3) return m1 + (m2 - m1) * (2 / 3 - hh) * 6;
+    return m1;
+  };
+  return [hue(h + 1 / 3), hue(h), hue(h - 1 / 3)]
+    .map((c) => Math.trunc(c * 255));
+}
+
+function shapeColor(name) {
+  const kind = shapeKind(name);
+  if (kind && Object.prototype.hasOwnProperty.call(PALETTE, kind)) {
+    return PALETTE[kind].slice();
+  }
+  if (!kind) return [160, 160, 170];
+  const h = parseInt(md5hex(kind).slice(0, 6), 16) / 0xffffff;
+  return hlsToRgb255(h, 0.58, 0.45);
+}
+
+function linearToSrgb255(color) {
+  return color.map((c) => {
+    c = Math.min(Math.max(c, 0), 1);
+    const s = c <= 0.0031308 ? c * 12.92
+      : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    return Math.round(s * 255);
+  });
+}
+
+function srgb255ToLinear(rgb) {
+  return rgb.map((v) => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92
+      : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+}
+
+/* ---------- numeric output parsing ---------- */
+
+/* Parse one evaluation's stdout (SPEC "出力形式"). Instances keep
+ * their material line; geometry blocks keep materials/verts/faces;
+ * splats keep center/covariance diag/opacity/color. Assert and
+ * require failures, notes and output lines are collected raw. */
+function parseOutput(text) {
+  const parsed = {
+    instances: [], geometries: [], splats: [],
+    outputs: [], notes: [], assertOk: 0, assertFails: [],
+    requireFails: [],
+  };
+  let geo = null;
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    const head = parts[0];
+    if (head === 'instance') {
+      let rest = parts.slice(1);
+      let name = null;
+      if (rest.length && Number.isNaN(Number(rest[0]))) {
+        name = rest[0];
+        rest = rest.slice(1);
+      }
+      parsed.instances.push({
+        name, m: rest.slice(0, 16).map(Number), material: null,
+      });
+      geo = null;
+    } else if (head === 'material' && parsed.instances.length) {
+      const v = parts.slice(1).map(Number);
+      while (v.length < 8) v.push(0);
+      parsed.instances[parsed.instances.length - 1].material = v;
+    } else if (head === 'geometry') {
+      geo = {
+        name: parts[1] === '(none)' ? null : parts[1],
+        materials: [], verts: [], faces: [],
+      };
+      parsed.geometries.push(geo);
+    } else if (head === 'geometry_material' && geo) {
+      const v = parts.slice(1).map(Number);
+      while (v.length < 8) v.push(0);
+      geo.materials.push(v);
+    } else if (head === 'vertex' && geo) {
+      geo.verts.push(parts.slice(1, 4).map(Number));
+    } else if (head === 'face' && geo) {
+      geo.faces.push({
+        idx: parts.slice(1, 4).map(Number),
+        slot: parts.length > 4 ? Number(parts[4]) : -1,
+      });
+    } else if (head === 'splat') {
+      const v = parts.slice(1).map(Number);
+      parsed.splats.push({
+        pos: v.slice(0, 3), covDiag: [v[3], v[6], v[8]],
+        opacity: v[9], color: v.slice(10, 13),
+      });
+      geo = null;
+    } else if (head === 'assert') {
+      if (parts[1] === 'ok') parsed.assertOk++;
+      else parsed.assertFails.push(line);
+    } else if (head === 'require') {
+      parsed.requireFails.push(line);
+    } else if (head === 'note') {
+      parsed.notes.push(line);
+    } else if (head === 'output') {
+      parsed.outputs.push(line);
+    }
+    /* frame / summary / overlap lines: not produced by dcc_eval,
+     * ignored if present. */
+  }
+  return parsed;
+}
+
+/* ---------- isometric preview (preview_iso.py, simplified) ---------- */
+
+const CORNERS = [];
+for (const x of [-0.5, 0.5]) {
+  for (const y of [-0.5, 0.5]) {
+    for (const z of [-0.5, 0.5]) CORNERS.push([x, y, z]);
+  }
+}
+/* corner index bits: x*4 + y*2 + z, same as preview_iso.py */
+const BOX_FACES = [
+  [0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1],
+  [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3],
+];
+const LIGHT = (() => {
+  const v = [-0.4, 1.0, 0.35];
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return v.map((c) => c / n);
+})();
+
+function transformPoint(m, p) {
+  return [
+    m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+    m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+    m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+  ];
+}
+
+/* Camera basis for azimuth/elevation (degrees). Default
+ * (45, 31) matches preview_iso.py's fixed view direction
+ * (1, 0.85, 1): +X right-down, +Z left-down, +Y up. */
+function cameraBasis(view) {
+  const az = view.azimuth * Math.PI / 180;
+  const el = view.elevation * Math.PI / 180;
+  const dir = [Math.cos(el) * Math.sin(az), Math.sin(el),
+               Math.cos(el) * Math.cos(az)];
+  const right = [Math.cos(az), 0, -Math.sin(az)];
+  const up = [
+    dir[1] * right[2] - dir[2] * right[1],
+    dir[2] * right[0] - dir[0] * right[2],
+    dir[0] * right[1] - dir[1] * right[0],
+  ];
+  return { dir, right, up };
+}
+
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/* Collect shaded, backface-culled faces (instances + geometry),
+ * splat discs, ground grid and world bounds, projected to 2D.
+ * Depth is the camera-axis coordinate (larger = nearer); drawing
+ * sorts far-to-near (painter's algorithm), so large panels can
+ * misorder against small parts in front of them, exactly like
+ * preview_iso.py's SVG mode. */
+function collectFaces(parsed, view) {
+  const cam = cameraBasis(view);
+  const project = (p) => [dot3(p, cam.right), -dot3(p, cam.up)];
+  const faces = [];
+  const discs = [];
+  let min = [Infinity, Infinity, Infinity];
+  let max = [-Infinity, -Infinity, -Infinity];
+  const grow = (p) => {
+    for (let i = 0; i < 3; i++) {
+      if (p[i] < min[i]) min[i] = p[i];
+      if (p[i] > max[i]) max[i] = p[i];
+    }
+  };
+  const addFace = (pts, base, glow, alpha) => {
+    const e1 = pts[1].map((c, i) => c - pts[0][i]);
+    const e2 = pts[pts.length - 1].map((c, i) => c - pts[0][i]);
+    const n = [
+      e1[1] * e2[2] - e1[2] * e2[1],
+      e1[2] * e2[0] - e1[0] * e2[2],
+      e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    if (dot3(n, cam.dir) <= 0) return; /* back face */
+    const nn = Math.hypot(n[0], n[1], n[2]) || 1;
+    const shade = 0.45 + 0.55 * Math.max(0, dot3(n, LIGHT) / nn);
+    const rgb = base.map((c, i) =>
+      Math.min(255, Math.trunc(c * shade) + (glow ? glow[i] : 0)));
+    const center = [0, 1, 2].map((i) =>
+      pts.reduce((s, p) => s + p[i], 0) / pts.length);
+    faces.push({
+      pts: pts.map(project), depth: dot3(center, cam.dir),
+      rgb, alpha,
+    });
+  };
+  const materialColors = (material, name) => {
+    if (material) {
+      return {
+        base: linearToSrgb255(material.slice(0, 3)),
+        glow: linearToSrgb255(material.slice(5, 8)),
+        alpha: material[3],
+      };
+    }
+    return { base: shapeColor(name), glow: null, alpha: 1 };
+  };
+  for (const inst of parsed.instances) {
+    const corners = CORNERS.map((c) => transformPoint(inst.m, c));
+    corners.forEach(grow);
+    const { base, glow, alpha } =
+      materialColors(inst.material, inst.name);
+    for (const f of BOX_FACES) {
+      addFace(f.map((i) => corners[i]), base, glow, alpha);
+    }
+  }
+  for (const geo of parsed.geometries) {
+    geo.verts.forEach(grow);
+    for (const face of geo.faces) {
+      const material = face.slot >= 0
+        ? geo.materials[face.slot] : null;
+      const { base, glow, alpha } = materialColors(material, geo.name);
+      addFace(face.idx.map((i) => geo.verts[i]), base, glow, alpha);
+    }
+  }
+  for (const splat of parsed.splats) {
+    grow(splat.pos);
+    /* Disc approximation: radius from the largest covariance
+     * diagonal (full 2D covariance projection is preview_splats.py's
+     * job; here splats just need to be visible). */
+    const sigma = Math.sqrt(Math.max(0, ...splat.covDiag));
+    discs.push({
+      pt: project(splat.pos), depth: dot3(splat.pos, cam.dir),
+      radius: 2 * sigma, rgb: linearToSrgb255(splat.color),
+      alpha: Math.min(Math.max(splat.opacity, 0), 1),
+    });
+  }
+  const grid = [];
+  if (Number.isFinite(min[0])) {
+    const span = Math.max(max[0] - min[0], max[2] - min[2], 1);
+    const step = Math.pow(10, Math.floor(Math.log10(span)));
+    const loX = Math.floor(min[0] / step) * step;
+    const hiX = Math.ceil(max[0] / step) * step;
+    const loZ = Math.floor(min[2] / step) * step;
+    const hiZ = Math.ceil(max[2] / step) * step;
+    for (let x = loX; x <= hiX + 1e-9; x += step) {
+      grid.push([project([x, 0, loZ]), project([x, 0, hiZ])]);
+    }
+    for (let z = loZ; z <= hiZ + 1e-9; z += step) {
+      grid.push([project([loX, 0, z]), project([hiX, 0, z])]);
+    }
+  }
+  return { faces, discs, grid, bounds: { min, max } };
+}
+
+function computeFit(collected, width, height) {
+  const pts = [];
+  for (const f of collected.faces) pts.push(...f.pts);
+  for (const d of collected.discs) pts.push(d.pt);
+  for (const line of collected.grid) pts.push(...line);
+  if (!pts.length) return { cx: 0, cy: 0, scale: 100 };
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+    minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+  }
+  const pad = 28;
+  const scale = Math.min(
+    (width - 2 * pad) / Math.max(maxX - minX, 1e-6),
+    (height - 2 * pad) / Math.max(maxY - minY, 1e-6));
+  return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, scale };
+}
+
+/* Draw one parsed evaluation. fit may be null (compute and return
+ * it, so parameter changes do not rescale the view every frame);
+ * view.zoom multiplies the fit scale. Returns draw statistics. */
+function drawScene(ctx, width, height, parsed, view, fit) {
+  const collected = collectFaces(parsed, view);
+  if (!fit) fit = computeFit(collected, width, height);
+  const scale = fit.scale * (view.zoom || 1);
+  const px = (p) => [
+    (p[0] - fit.cx) * scale + width / 2,
+    (p[1] - fit.cy) * scale + height / 2,
+  ];
+  ctx.fillStyle = '#181a1e';
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = '#2c2f36';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const line of collected.grid) {
+    const a = px(line[0]), b = px(line[1]);
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+  }
+  ctx.stroke();
+  const opaque = collected.faces.filter((f) => f.alpha >= 1)
+    .sort((a, b) => a.depth - b.depth);
+  const transparent = collected.faces.filter((f) => f.alpha < 1)
+    .sort((a, b) => a.depth - b.depth);
+  const edges = collected.faces.length <= 20000;
+  let drawn = 0;
+  for (const face of [...opaque, ...transparent]) {
+    ctx.beginPath();
+    face.pts.forEach((p, i) => {
+      const q = px(p);
+      if (i === 0) ctx.moveTo(q[0], q[1]);
+      else ctx.lineTo(q[0], q[1]);
+    });
+    ctx.closePath();
+    ctx.globalAlpha = face.alpha;
+    ctx.fillStyle = `rgb(${face.rgb[0]},${face.rgb[1]},${face.rgb[2]})`;
+    ctx.fill();
+    if (edges) {
+      ctx.strokeStyle = 'rgba(16,17,20,0.55)';
+      ctx.stroke();
+    }
+    drawn++;
+  }
+  ctx.globalAlpha = 1;
+  const discs = collected.discs.slice()
+    .sort((a, b) => a.depth - b.depth);
+  for (const disc of discs) {
+    const q = px(disc.pt);
+    ctx.beginPath();
+    ctx.arc(q[0], q[1], Math.max(1, disc.radius * scale),
+            0, Math.PI * 2);
+    ctx.globalAlpha = disc.alpha;
+    ctx.fillStyle = `rgb(${disc.rgb[0]},${disc.rgb[1]},${disc.rgb[2]})`;
+    ctx.fill();
+    drawn++;
+  }
+  ctx.globalAlpha = 1;
+  if (!collected.faces.length && !collected.discs.length
+      && ctx.fillText) {
+    ctx.fillStyle = '#9a978e';
+    ctx.font = '14px sans-serif';
+    ctx.fillText('描画できる instance / geometry / splat がありません',
+                 24, 40);
+  }
+  return {
+    fit, drawnFaces: drawn,
+    faceCount: collected.faces.length,
+    discCount: collected.discs.length,
+  };
+}
+
+/* ---------- browser host ---------- */
+
+const PARAM_TYPES = ['f32', 'i32', 'bool', 'vec3'];
+
+function formatValue(v) {
+  if (!Number.isFinite(v)) return String(v);
+  return String(Number(v.toPrecision(6)));
+}
+
+async function initPlayground() {
+  const $ = (id) => document.getElementById(id);
+  const statusEl = $('status');
+  const messagesEl = $('messages');
+  const outputsEl = $('outputs');
+  const canvas = $('view');
+  const ctx = canvas.getContext('2d');
+
+  let memory = null;
+  let stdout = '';
+  let stderr = '';
+  const decoder = new TextDecoder();
+  class ExitError extends Error {
+    constructor(code) { super('exit ' + code); this.code = code; }
+  }
+  const imports = {
+    env: {
+      host_write(fd, ptr, len) {
+        const text = decoder.decode(
+          new Uint8Array(memory.buffer, ptr, len));
+        if (fd === 2) stderr += text; else stdout += text;
+      },
+      host_exit(code) { throw new ExitError(code); },
+    },
+  };
+
+  let exports_;
+  try {
+    const { instance } = await WebAssembly.instantiate(
+      b64ToBytes(WASM_B64), imports);
+    memory = instance.exports.memory;
+    exports_ = instance.exports;
+  } catch (e) {
+    statusEl.textContent = 'Wasm の読み込みに失敗: ' + e.message;
+    statusEl.classList.add('bad');
+    return;
+  }
+  const e = exports_;
+  const cstr = (ptr) => {
+    const buf = new Uint8Array(memory.buffer);
+    let end = ptr;
+    while (buf[end] !== 0) end++;
+    return decoder.decode(buf.subarray(ptr, end));
+  };
+
+  /* Parameter metadata from the module itself (v0.64 exports);
+   * the UI below is generated from it, nothing is baked into
+   * this page per-scene except the module and the source text. */
+  const params = [];
+  for (let i = 0; i < e.dcc_param_count(); i++) {
+    params.push({
+      index: i,
+      name: cstr(e.dcc_param_name(i)),
+      type: e.dcc_param_type(i),
+      def: [0, 1, 2].map((k) => e.dcc_param_default(i, k)),
+      hasRange: e.dcc_param_has_range(i) !== 0,
+      lo: e.dcc_param_range_lo(i),
+      hi: e.dcc_param_range_hi(i),
+      value: null, /* [x, y, z], filled below */
+      sync: null,  /* () => write value into the controls */
+    });
+  }
+  for (const p of params) p.value = p.def.slice();
+
+  const state = {
+    time: 0,
+    view: { azimuth: 45, elevation: 31, zoom: 1 },
+    fit: null,
+    parsed: null,
+    playing: false,
+    evalQueued: false,
+  };
+
+  function scheduleEval() {
+    if (state.evalQueued) return;
+    state.evalQueued = true;
+    requestAnimationFrame(() => {
+      state.evalQueued = false;
+      evaluate();
+    });
+  }
+
+  function evaluate() {
+    const invalid = [];
+    for (const p of params) {
+      const ok = e.dcc_set_param(
+        p.index, p.value[0], p.value[1], p.value[2]);
+      if (ok !== 0) invalid.push(p.name);
+    }
+    if (invalid.length) {
+      statusEl.textContent =
+        '範囲外のため評価しません: ' + invalid.join(', ')
+        + '（値はクランプされません）';
+      statusEl.classList.add('bad');
+      return;
+    }
+    stdout = '';
+    stderr = '';
+    const t0 = performance.now();
+    let code;
+    try {
+      code = e.dcc_eval(state.time);
+    } catch (err) {
+      statusEl.textContent = '評価中に終了: ' + err.message;
+      statusEl.classList.add('bad');
+      if (stderr) messagesEl.textContent = stderr;
+      return;
+    }
+    const ms = performance.now() - t0;
+    state.parsed = parseOutput(stdout);
+    redraw();
+    const parsed = state.parsed;
+    const geoFaces = parsed.geometries
+      .reduce((s, g) => s + g.faces.length, 0);
+    const fails = parsed.assertFails.length
+      + parsed.requireFails.length;
+    statusEl.textContent =
+      `t=${formatValue(state.time)}  評価 ${ms.toFixed(1)} ms  ` +
+      `instance ${parsed.instances.length}  ` +
+      `geometry面 ${geoFaces}  splat ${parsed.splats.length}  ` +
+      `assert ok ${parsed.assertOk}` +
+      (fails ? `  FAIL ${fails}` : '') +
+      (code !== 0 ? `  (eval code ${code})` : '');
+    statusEl.classList.toggle('bad', fails > 0 || code !== 0);
+    messagesEl.textContent =
+      [...parsed.assertFails, ...parsed.requireFails,
+       ...(stderr ? [stderr.trimEnd()] : [])].join('\n');
+    outputsEl.textContent =
+      [...parsed.outputs, ...parsed.notes].join('\n')
+      || '(なし)';
+  }
+
+  function redraw() {
+    if (!state.parsed) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr)
+        || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const stats = drawScene(ctx, w, h, state.parsed,
+                            state.view, state.fit);
+    state.fit = stats.fit;
+  }
+
+  /* --- parameter UI generation --- */
+  const paramsEl = $('params');
+  if (!params.length) {
+    const p = document.createElement('p');
+    p.className = 'foot';
+    p.textContent = 'このシーンにはシーン引数がありません'
+      + '（時刻だけが入力です）。';
+    paramsEl.appendChild(p);
+  }
+  for (const p of params) {
+    const wrap = document.createElement('div');
+    wrap.className = 'param';
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('label');
+    label.textContent = p.name;
+    const type = document.createElement('span');
+    type.className = 'type';
+    type.textContent = PARAM_TYPES[p.type] || ('type ' + p.type);
+    const valueEl = document.createElement('span');
+    valueEl.className = 'value';
+    row.append(label, type, valueEl);
+    wrap.appendChild(row);
+    const showValue = () => {
+      valueEl.textContent = p.type === 2
+        ? (p.value[0] ? 'true' : 'false')
+        : p.type === 3
+          ? p.value.map(formatValue).join(', ')
+          : formatValue(p.value[0]);
+    };
+
+    if (p.type === 2) { /* bool */
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.addEventListener('change', () => {
+        p.value[0] = box.checked ? 1 : 0;
+        showValue();
+        scheduleEval();
+      });
+      const nums = document.createElement('div');
+      nums.className = 'nums';
+      nums.appendChild(box);
+      wrap.appendChild(nums);
+      p.sync = () => { box.checked = p.value[0] !== 0; showValue(); };
+    } else if (p.type === 3) { /* vec3: numbers + color picker */
+      const nums = document.createElement('div');
+      nums.className = 'nums';
+      const inputs = [];
+      ['x', 'y', 'z'].forEach((axis, k) => {
+        const axisEl = document.createElement('span');
+        axisEl.className = 'axis';
+        axisEl.textContent = axis;
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.step = 'any';
+        input.addEventListener('input', () => {
+          const v = Number(input.value);
+          input.classList.toggle(
+            'invalid', input.value === '' || !Number.isFinite(v));
+          if (Number.isFinite(v)) {
+            p.value[k] = v;
+            syncColor();
+            showValue();
+            scheduleEval();
+          }
+        });
+        inputs.push(input);
+        nums.append(axisEl, input);
+      });
+      const color = document.createElement('input');
+      color.type = 'color';
+      color.title = '色として選ぶ（線形RGBへ変換）';
+      const syncColor = () => {
+        const rgb = linearToSrgb255(p.value);
+        color.value = '#' + rgb
+          .map((c) => c.toString(16).padStart(2, '0')).join('');
+      };
+      color.addEventListener('input', () => {
+        const rgb = [1, 3, 5].map((i) =>
+          parseInt(color.value.slice(i, i + 2), 16));
+        p.value = srgb255ToLinear(rgb);
+        inputs.forEach((input, k) => {
+          input.value = formatValue(p.value[k]);
+          input.classList.remove('invalid');
+        });
+        showValue();
+        scheduleEval();
+      });
+      nums.appendChild(color);
+      wrap.appendChild(nums);
+      p.sync = () => {
+        inputs.forEach((input, k) => {
+          input.value = formatValue(p.value[k]);
+          input.classList.remove('invalid');
+        });
+        syncColor();
+        showValue();
+      };
+    } else { /* f32 / i32: slider when a range is declared */
+      const nums = document.createElement('div');
+      nums.className = 'nums';
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.step = p.type === 1 ? '1' : 'any';
+      let slider = null;
+      if (p.hasRange) {
+        slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = p.lo;
+        slider.max = p.hi;
+        slider.step = p.type === 1 ? 1 : (p.hi - p.lo) / 400;
+        slider.addEventListener('input', () => {
+          p.value[0] = Number(slider.value);
+          input.value = formatValue(p.value[0]);
+          input.classList.remove('invalid');
+          showValue();
+          scheduleEval();
+        });
+        wrap.appendChild(slider);
+      }
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        const bad = input.value === '' || !Number.isFinite(v)
+          || (p.type === 1 && !Number.isInteger(v));
+        input.classList.toggle('invalid', bad);
+        if (!bad) {
+          p.value[0] = v;
+          if (slider) slider.value = v;
+          showValue();
+          scheduleEval();
+        }
+      });
+      nums.appendChild(input);
+      wrap.appendChild(nums);
+      p.sync = () => {
+        input.value = formatValue(p.value[0]);
+        input.classList.remove('invalid');
+        if (slider) slider.value = p.value[0];
+        showValue();
+      };
+    }
+    p.sync();
+    paramsEl.appendChild(wrap);
+  }
+
+  /* --- time / buttons / view controls --- */
+  const timeRange = $('time-range');
+  const timeValue = $('time-value');
+  const showTime = () => {
+    timeValue.textContent = formatValue(state.time);
+    timeRange.value = state.time;
+  };
+  timeRange.addEventListener('input', () => {
+    state.time = Number(timeRange.value);
+    showTime();
+    scheduleEval();
+  });
+  const playBtn = $('play');
+  let lastStamp = null;
+  const playStep = (stamp) => {
+    if (!state.playing) return;
+    if (lastStamp !== null) {
+      state.time += (stamp - lastStamp) / 1000;
+      const max = Number(timeRange.max);
+      if (state.time > max) state.time = 0;
+      showTime();
+      evaluate();
+    }
+    lastStamp = stamp;
+    requestAnimationFrame(playStep);
+  };
+  playBtn.addEventListener('click', () => {
+    state.playing = !state.playing;
+    playBtn.textContent = state.playing ? '⏸ 停止' : '▶ 再生';
+    lastStamp = null;
+    if (state.playing) requestAnimationFrame(playStep);
+  });
+  $('reset').addEventListener('click', () => {
+    for (const p of params) {
+      p.value = p.def.slice();
+      p.sync();
+    }
+    state.time = 0;
+    showTime();
+    scheduleEval();
+  });
+  $('fit').addEventListener('click', () => {
+    state.fit = null;
+    redraw();
+  });
+
+  let drag = null;
+  canvas.addEventListener('pointerdown', (ev) => {
+    drag = { x: ev.clientX, y: ev.clientY };
+    canvas.setPointerCapture(ev.pointerId);
+  });
+  canvas.addEventListener('pointermove', (ev) => {
+    if (!drag) return;
+    state.view.azimuth += (ev.clientX - drag.x) * 0.4;
+    state.view.elevation = Math.max(-80, Math.min(80,
+      state.view.elevation + (ev.clientY - drag.y) * 0.4));
+    drag = { x: ev.clientX, y: ev.clientY };
+    redraw();
+  });
+  canvas.addEventListener('pointerup', () => { drag = null; });
+  canvas.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    state.view.zoom = Math.max(0.1, Math.min(20,
+      state.view.zoom * Math.exp(-ev.deltaY * 0.001)));
+    redraw();
+  }, { passive: false });
+  canvas.addEventListener('dblclick', () => {
+    state.view = { azimuth: 45, elevation: 31, zoom: 1 };
+    state.fit = null;
+    redraw();
+  });
+  window.addEventListener('resize', redraw);
+
+  showTime();
+  evaluate();
+}
+
+if (typeof document !== 'undefined'
+    && document.getElementById('app')) {
+  initPlayground();
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    WASM_B64, SCENE_NAME, b64ToBytes, md5hex, shapeKind, shapeColor,
+    linearToSrgb255, srgb255ToLinear, parseOutput, collectFaces,
+    computeFit, drawScene, formatValue,
+  };
+}
+</script>
+</body>
+</html>

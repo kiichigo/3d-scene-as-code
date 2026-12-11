@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""Tests for the browser playground generator (v0.65).
+
+Generates the single-file HTML for examples/scene_params.scene,
+checks it is self-contained (no external references), then runs
+the embedded script under Node: pure helpers (md5 / shape colors
+against preview_iso.py, numeric-output parsing), the embedded
+Wasm module end to end (metadata -> set -> eval -> parse), and
+drawScene against a stub 2D context. DOM wiring and real-browser
+rendering are not covered here (no browser in the VM); the page
+itself is the deliverable for that check.
+
+Skips cleanly when node or the LLVM toolchain is not available.
+Run: python3 tests/test_playground.py
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import preview_iso  # noqa: E402
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    print(f"{'ok' if cond else 'FAIL'}: {name}"
+          + (f" ({detail})" if detail and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+HARNESS = r"""
+const fs = require('node:fs');
+const pg = require(process.argv[2]);
+const expectedColors = JSON.parse(process.argv[3]);
+const result = {};
+
+// md5 test vectors (RFC 1321)
+result.md5Empty = pg.md5hex('');
+result.md5Abc = pg.md5hex('abc');
+// shape colors must match preview_iso.py exactly (palette + hash)
+result.colors = {};
+for (const name of Object.keys(expectedColors)) {
+  result.colors[name] = pg.shapeColor(name);
+}
+result.linearWhite = pg.linearToSrgb255([1, 1, 1]);
+result.srgbRoundTrip = pg.srgb255ToLinear(
+  pg.linearToSrgb255([0.8, 0.25, 0.2]));
+
+// parser: instance+material, geometry block, splat, assert/note
+const sample = [
+  'instance room/chair1/leg 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1',
+  'material 0.8 0.25 0.2 1 0.6',
+  'instance 1 0 0 0 0 1 0 0 0 0 1 0 2 0 0 1',
+  'geometry vase 3 1',
+  'geometry_material 0.1 0.35 0.55 1 0.08 0.1 0.05 0.0',
+  'vertex 0 0 0',
+  'vertex 1 0 0',
+  'vertex 0 1 0',
+  'face 0 1 2 0',
+  'splat 0 1 0 0.01 0 0 0.01 0 0.01 0.5 1 0 0',
+  'output i32 12',
+  'assert ok "fine"',
+  'assert FAIL "bad": 1 == 2 is false',
+  'require FAIL chair "seat_h > 0": -1 > 0 is false',
+  'note params "hello"',
+].join('\n');
+const parsed = pg.parseOutput(sample);
+result.parsed = {
+  instances: parsed.instances.length,
+  material: parsed.instances[0].material,
+  unnamed: parsed.instances[1].name,
+  geometries: parsed.geometries.length,
+  geoFaces: parsed.geometries[0].faces.length,
+  geoSlot: parsed.geometries[0].faces[0].slot,
+  splats: parsed.splats.length,
+  assertOk: parsed.assertOk,
+  assertFails: parsed.assertFails.length,
+  requireFails: parsed.requireFails.length,
+  notes: parsed.notes.length,
+  outputs: parsed.outputs.length,
+};
+
+// embedded wasm end to end, exactly as the page drives it
+(async () => {
+  let memory = null;
+  let stdout = '';
+  const decoder = new TextDecoder();
+  class ExitError extends Error {
+    constructor(code) { super('exit'); this.code = code; }
+  }
+  const imports = { env: {
+    host_write(fd, ptr, len) {
+      const s = decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+      if (fd !== 2) stdout += s;
+    },
+    host_exit(code) { throw new ExitError(code); },
+  } };
+  const bytes = pg.b64ToBytes(pg.WASM_B64);
+  result.wasmMagic = [...bytes.slice(0, 4)];
+  result.wasmSize = bytes.length;
+  const { instance } = await WebAssembly.instantiate(bytes, imports);
+  memory = instance.exports.memory;
+  const e = instance.exports;
+  const cstr = (ptr) => {
+    const buf = new Uint8Array(memory.buffer);
+    let end = ptr;
+    while (buf[end] !== 0) end++;
+    return decoder.decode(buf.subarray(ptr, end));
+  };
+  result.meta = [];
+  for (let i = 0; i < e.dcc_param_count(); i++) {
+    result.meta.push({
+      name: cstr(e.dcc_param_name(i)), type: e.dcc_param_type(i),
+      def: [0, 1, 2].map((k) => e.dcc_param_default(i, k)),
+      hasRange: e.dcc_param_has_range(i),
+      lo: e.dcc_param_range_lo(i), hi: e.dcc_param_range_hi(i),
+    });
+  }
+  result.rejected = e.dcc_set_param(0, 2.0, 0, 0);
+  result.sets = [e.dcc_set_param(0, 0.7, 0, 0),
+                 e.dcc_set_param(1, 16, 0, 0),
+                 e.dcc_set_param(2, 0.2, 0.4, 0.9),
+                 e.dcc_set_param(3, 0, 0, 0)];
+  result.evalCode = e.dcc_eval(0.0);
+  const evaluated = pg.parseOutput(stdout);
+  result.evalInstances = evaluated.instances.length;
+  result.evalAssertOk = evaluated.assertOk;
+  result.evalOutputs = evaluated.outputs;
+
+  // drawScene against a stub 2D context
+  let fills = 0, strokes = 0, arcs = 0;
+  const ctx = {
+    fillStyle: '', strokeStyle: '', globalAlpha: 1, lineWidth: 1,
+    font: '',
+    fillRect() { fills++; },
+    beginPath() {}, moveTo() {}, lineTo() {}, closePath() {},
+    fill() { fills++; }, stroke() { strokes++; },
+    arc() { arcs++; }, fillText() {},
+  };
+  const view = { azimuth: 45, elevation: 31, zoom: 1 };
+  const stats = pg.drawScene(ctx, 900, 600, evaluated, view, null);
+  result.draw = { fills, strokes, arcs,
+                  drawnFaces: stats.drawnFaces,
+                  faceCount: stats.faceCount,
+                  fitScale: stats.fit.scale };
+  // re-draw with the returned fit (parameter-change path) and a
+  // rotated view must not throw and must keep the fit
+  const stats2 = pg.drawScene(
+    ctx, 900, 600, evaluated,
+    { azimuth: 120, elevation: 10, zoom: 1.5 }, stats.fit);
+  result.draw2FitSame = stats2.fit === stats.fit;
+  // sample scene (geometry + splat) also draws
+  const stats3 = pg.drawScene(ctx, 900, 600, parsed, view, null);
+  result.sampleDrawn = stats3.drawnFaces;
+
+  process.stdout.write(JSON.stringify(result) + '\n');
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err) + '\n');
+  process.exit(1);
+});
+"""
+
+
+DOM_HARNESS = r"""
+// Minimal DOM stub: run the page script's initPlayground (UI
+// generation from metadata, slider re-evaluation, out-of-range
+// handling, reset) without a browser. Canvas is a recording stub.
+class El {
+  constructor(tag) {
+    this.tagName = tag; this.children = []; this.listeners = {};
+    this.textContent = ''; this.value = ''; this.checked = false;
+    this.type = ''; this.className = ''; this.title = '';
+    this.clientWidth = 900; this.clientHeight = 600;
+    this.width = 0; this.height = 0;
+    const classes = new Set();
+    this.classList = {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          classes.has(c) ? classes.delete(c) : classes.add(c);
+        } else if (force) classes.add(c); else classes.delete(c);
+      },
+      contains: (c) => classes.has(c),
+    };
+  }
+  append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.children.push(node); return node; }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type) {
+    for (const fn of this.listeners[type] || []) fn({ target: this });
+  }
+  setPointerCapture() {}
+  getContext() {
+    return {
+      fillStyle: '', strokeStyle: '', globalAlpha: 1, lineWidth: 1,
+      font: '', setTransform() {}, fillRect() {}, beginPath() {},
+      moveTo() {}, lineTo() {}, closePath() {}, fill() {},
+      stroke() {}, arc() {}, fillText() {},
+    };
+  }
+}
+const registry = {};
+for (const id of ['app', 'params', 'status', 'messages', 'outputs',
+                  'view', 'time-range', 'time-value', 'play',
+                  'reset', 'fit']) {
+  registry[id] = new El(id === 'view' ? 'canvas' : 'div');
+}
+registry['time-range'].max = '10';
+global.document = {
+  getElementById: (id) => registry[id] || null,
+  createElement: (tag) => new El(tag),
+};
+global.window = { devicePixelRatio: 1, addEventListener() {} };
+let rafQueue = [];
+global.requestAnimationFrame = (cb) => { rafQueue.push(cb); return 1; };
+const flushRaf = () => {
+  const queue = rafQueue; rafQueue = [];
+  for (const cb of queue) cb(performance.now());
+};
+const walk = (el, out = []) => {
+  out.push(el);
+  for (const child of el.children) walk(child, out);
+  return out;
+};
+(async () => {
+  require(process.argv[2]);  // triggers initPlayground via DOM stub
+  await new Promise((r) => setTimeout(r, 200));
+  const result = {};
+  result.paramWraps = registry.params.children.length;
+  result.initialStatus = registry.status.textContent;
+  result.initialOutputs = registry.outputs.textContent;
+  const els = walk(registry.params);
+  const ranges = els.filter((e) => e.type === 'range');
+  const numbers = els.filter((e) => e.type === 'number');
+  result.controls = {
+    ranges: ranges.length, numbers: numbers.length,
+    checkboxes: els.filter((e) => e.type === 'checkbox').length,
+    colors: els.filter((e) => e.type === 'color').length,
+  };
+  // steps slider 12 -> 20: instances 13 + (4*20+6) = 99
+  ranges[1].value = '20';
+  ranges[1].dispatch('input');
+  flushRaf();
+  result.afterSliderStatus = registry.status.textContent;
+  // seat_w number out of declared range: no eval, message shown
+  numbers[0].value = '2';
+  numbers[0].dispatch('input');
+  flushRaf();
+  result.outOfRangeStatus = registry.status.textContent;
+  // reset restores defaults: 13 + (4*12+6) = 67
+  registry.reset.dispatch('click');
+  flushRaf();
+  result.afterResetStatus = registry.status.textContent;
+  // play then stop must not hang or throw
+  registry.play.dispatch('click');
+  flushRaf();
+  registry.play.dispatch('click');
+  flushRaf();
+  result.playLabel = registry.play.textContent;
+  process.stdout.write(JSON.stringify(result) + '\n');
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err) + '\n');
+  process.exit(1);
+});
+"""
+
+
+def main():
+    llvm_bin = os.environ.get(
+        "LLVM_BIN", os.path.expanduser("~/workspace/tools/llvm/bin"))
+    if not shutil.which("node"):
+        print("skip: node not available")
+        return 0
+    if not os.path.exists(os.path.join(llvm_bin, "llc")):
+        print("skip: LLVM toolchain not available")
+        return 0
+    with tempfile.TemporaryDirectory() as tmp:
+        out_html = os.path.join(tmp, "scene_params_playground.html")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "wasm", "playground.py"),
+             os.path.join(ROOT, "examples", "scene_params.scene"),
+             "-o", out_html],
+            capture_output=True, text=True, timeout=300)
+        check("playground generator runs", r.returncode == 0,
+              r.stderr[:300])
+        if r.returncode != 0:
+            print("FAILURES:", failures)
+            return 1
+        with open(out_html, encoding="utf-8") as f:
+            page = f.read()
+        size = os.path.getsize(out_html)
+        check("playground html size sane", 10_000 < size < 1024 * 1024,
+              f"{size} bytes")
+        check("playground is self-contained",
+              "http://" not in page and "https://" not in page
+              and "<script src" not in page and "<link" not in page
+              and "url(" not in page)
+        check("playground embeds wasm + ui + source",
+              "WASM_B64" in page and 'id="params"' in page
+              and 'id="view"' in page and "scene_params" in page
+              and "seat_w" in page)
+        m = re.search(r"<script>\n(.*)\n</script>", page, re.S)
+        check("playground script extractable", m is not None)
+        if not m:
+            print("FAILURES:", failures)
+            return 1
+        script = os.path.join(tmp, "playground.js")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(m.group(1))
+        harness = os.path.join(tmp, "harness.cjs")
+        with open(harness, "w", encoding="utf-8") as f:
+            f.write(HARNESS)
+        names = ["seat", "leg", "room/chair1/leg", "book_red",
+                 "zzz_unknown", "glass", "tread"]
+        expected = {n: list(preview_iso.shape_color(n)) for n in names}
+        r = subprocess.run(
+            ["node", harness, script, json.dumps(expected)],
+            capture_output=True, text=True, timeout=120)
+        check("playground node harness runs", r.returncode == 0,
+              r.stderr[:500])
+        if r.returncode != 0:
+            print("FAILURES:", failures)
+            return 1
+        info = json.loads(r.stdout)
+        check("md5 vectors",
+              info["md5Empty"]
+              == "d41d8cd98f00b204e9800998ecf8427e"
+              and info["md5Abc"]
+              == "900150983cd24fb0d6963f7d28e17f72",
+              str(info["md5Empty"]))
+        check("shape colors match preview_iso.py",
+              info["colors"] == expected,
+              f"{info['colors']} vs {expected}")
+        check("linear/srgb conversion",
+              info["linearWhite"] == [255, 255, 255]
+              and all(abs(a - b) < 0.01 for a, b in zip(
+                  info["srgbRoundTrip"], [0.8, 0.25, 0.2])),
+              str(info["srgbRoundTrip"]))
+        p = info["parsed"]
+        check("parseOutput counts",
+              p["instances"] == 2 and p["geometries"] == 1
+              and p["geoFaces"] == 1 and p["geoSlot"] == 0
+              and p["splats"] == 1 and p["assertOk"] == 1
+              and p["assertFails"] == 1 and p["requireFails"] == 1
+              and p["notes"] == 1 and p["outputs"] == 1
+              and p["unnamed"] is None,
+              str(p))
+        check("parseOutput material attached + zero-padded",
+              p["material"] == [0.8, 0.25, 0.2, 1, 0.6, 0, 0, 0],
+              str(p["material"]))
+        check("embedded wasm magic + size",
+              info["wasmMagic"] == [0, 0x61, 0x73, 0x6d]
+              and 0 < info["wasmSize"] < 512 * 1024,
+              f"{info['wasmMagic']} {info['wasmSize']}")
+        check("embedded wasm metadata",
+              [(m["name"], m["type"]) for m in info["meta"]] == [
+                  ("seat_w", 0), ("steps", 1), ("tint", 3),
+                  ("with_back", 2)]
+              and info["meta"][0]["hasRange"] == 1
+              and info["meta"][1]["def"][0] == 12,
+              str(info["meta"]))
+        check("embedded wasm set/eval reflects values",
+              info["rejected"] == -1
+              and info["sets"] == [0, 0, 0, 0]
+              and info["evalCode"] == 0
+              and info["evalInstances"] == 13 + 4 * 16 + 6
+              and info["evalAssertOk"] == 3
+              and "output i32 16" in info["evalOutputs"]
+              and "output bool 0" in info["evalOutputs"],
+              str({k: info[k] for k in
+                   ("rejected", "sets", "evalCode", "evalInstances")}))
+        d = info["draw"]
+        check("drawScene paints faces",
+              d["drawnFaces"] > 0 and d["faceCount"] > 0
+              and d["fills"] > d["drawnFaces"]
+              and d["fitScale"] > 0,
+              str(d))
+        check("drawScene fit reuse + sample geometry/splat draw",
+              info["draw2FitSame"] and info["sampleDrawn"] > 0,
+              f"{info['draw2FitSame']} {info['sampleDrawn']}")
+        # DOM-stub run of the page script itself: UI generation
+        # from metadata, slider re-evaluation, range rejection,
+        # reset, play/stop.
+        dom_harness = os.path.join(tmp, "dom_harness.cjs")
+        with open(dom_harness, "w", encoding="utf-8") as f:
+            f.write(DOM_HARNESS)
+        r = subprocess.run(["node", dom_harness, script],
+                           capture_output=True, text=True, timeout=120)
+        check("playground dom harness runs", r.returncode == 0,
+              r.stderr[:500])
+        if r.returncode == 0:
+            dom = json.loads(r.stdout)
+            check("dom ui generated from metadata",
+                  dom["paramWraps"] == 4
+                  and dom["controls"] == {"ranges": 2, "numbers": 5,
+                                          "checkboxes": 1,
+                                          "colors": 1},
+                  str(dom))
+            check("dom initial eval + outputs",
+                  "instance 67" in dom["initialStatus"]
+                  and "output i32 12" in dom["initialOutputs"],
+                  dom["initialStatus"])
+            check("dom slider re-evaluates",
+                  "instance 99" in dom["afterSliderStatus"],
+                  dom["afterSliderStatus"])
+            check("dom out-of-range rejected without eval",
+                  "範囲外" in dom["outOfRangeStatus"],
+                  dom["outOfRangeStatus"])
+            check("dom reset + play/stop",
+                  "instance 67" in dom["afterResetStatus"]
+                  and "再生" in dom["playLabel"],
+                  dom["afterResetStatus"] + " / " + dom["playLabel"])
+    print("FAILURES:" if failures else "all ok", failures or "")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

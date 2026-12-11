@@ -2258,6 +2258,30 @@ python3 dcc.py run examples/scene_params.scene \
   --param seat_w=0.7 --param steps=16 --param with_back=false \
   --param tint=0.2,0.4,0.9
 
+# ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
+# Wasmモジュール（base64埋め込み）とホストJSだけの自己完結
+# ファイルで、外部リクエストなしに file:// で開ける。
+# パラメータUIはモジュールの dcc_param_* メタデータから
+# 生成される（範囲付き f32/i32 はスライダー＋数値入力、
+# 範囲なしは数値入力、bool はチェックボックス、vec3 は
+# 成分数値入力＋カラーピッカー。カラーピッカーは線形RGBへ
+# 変換して書く）。変更のたびに dcc_set_param（範囲外は
+# 評価せずエラー表示。クランプしない）＋ dcc_eval(t) で
+# 再評価し、数値出力をパースして Canvas 2D 等角投影
+# プレビュー（画家アルゴリズム、preview_iso.py のSVG方式
+# 相当。形状名パレット＋ハッシュ色も同じ）を描く。
+# instance（箱）・geometry（面）・splat（円盤近似）が対象で、
+# assert/require 失敗・output・note も表示する。時刻スライダー
+# （0〜10秒）と再生、ドラッグ回転・ホイールズーム・
+# ダブルクリック視点リセット、既定値リセット、全体表示付き。
+# シーンプログラム本文も埋め込む（--no-source で省略。
+# import 先は含まない）。既定出力
+# build/<シーン名>_playground.html、-o で変更可。
+# コンパイラはブラウザに入らず、パラメータ変更で再コンパイル
+# はしない（評価のみ）。WebGPU描画・構造化出力は将来課題。
+# 数値出力が正で、プレイグラウンドはそのビュー
+python3 tools/wasm/playground.py examples/scene_params.scene
+
 # 構造的差分（v0.21、剛体グループ対応付け v0.29）：2シーンを実行し、
 # instance行を完全名（由来パス＋形状名。パス無しは形状名のみ、
 # 名前なしは (none)）をキーに比較する。分類は unchanged /

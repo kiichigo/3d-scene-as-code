@@ -2695,9 +2695,13 @@ python3 dcc.py run examples/scene_params.scene \
 # 成分数値入力＋カラーピッカー。カラーピッカーは線形RGBへ
 # 変換して書く）。変更のたびに dcc_set_param（範囲外は
 # 評価せずエラー表示。クランプしない）＋ dcc_eval(t) で
-# 再評価し、数値出力をパースして Canvas 2D 等角投影
-# プレビュー（画家アルゴリズム、preview_iso.py のSVG方式
-# 相当。形状名パレット＋ハッシュ色も同じ）を描く。
+# 再評価し、数値出力をパースして等角投影プレビューを描く。
+# 描画は WebGPU（WGSL、深度バッファ付き、不透明／透明は
+# 別ドロー、材質色・透明・発光対応。v0.79）が既定で、
+# WebGPU 非対応・初期化失敗・デバイス喪失時は Canvas 2D
+# （画家アルゴリズム、preview_iso.py のSVG方式相当。
+# 形状名パレット＋ハッシュ色も同じ）にフォールバックする。
+# どちらで描いているかはページ上部に表示される。
 # instance（箱）・geometry（面）・splat（円盤近似）が対象で、
 # assert/require 失敗・output・note も表示する。時刻スライダー
 # （0〜10秒）と再生、ドラッグ回転・ホイールズーム・
@@ -2706,7 +2710,8 @@ python3 dcc.py run examples/scene_params.scene \
 # import 先は含まない）。既定出力
 # build/<シーン名>_playground.html、-o で変更可。
 # コンパイラはブラウザに入らず、パラメータ変更で再コンパイル
-# はしない（評価のみ）。WebGPU描画・構造化出力は将来課題。
+# はしない（評価のみ）。構造化出力は将来課題
+# （テキストパースが支配的でない実測は DESIGN v0.79 節）。
 # 数値出力が正で、プレイグラウンドはそのビュー
 python3 tools/wasm/playground.py examples/scene_params.scene
 

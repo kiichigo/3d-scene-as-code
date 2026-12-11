@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Browser playground generator (v0.65): one self-contained HTML
-file per scene -- the freestanding wasm32 module (v0.63, base64)
-plus a host page whose parameter UI is generated in the browser
-from the module's own dcc_param_* metadata (v0.64). Changing a
-control calls dcc_set_param + dcc_eval and redraws the numeric
-output as a Canvas 2D isometric preview (painter's algorithm,
-like preview_iso.py's SVG mode). No compiler in the browser, no
-external requests: the file works from file:// as-is.
+"""Browser playground generator (v0.65, WebGPU preview v0.79):
+one self-contained HTML file per scene -- the freestanding
+wasm32 module (v0.63, base64) plus a host page whose parameter
+UI is generated in the browser from the module's own
+dcc_param_* metadata (v0.64). Changing a control calls
+dcc_set_param + dcc_eval and redraws the numeric output as an
+isometric preview: WebGPU with a depth buffer when available,
+Canvas 2D (painter's algorithm, like preview_iso.py's SVG
+mode) as fallback. No compiler in the browser, no external
+requests: the file works from file:// as-is.
 
 Usage: python3 tools/wasm/playground.py <scene> [-o out.html]
        [--title TITLE] [--no-source]

@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Tests for the browser playground generator (v0.65).
+"""Tests for the browser playground generator (v0.65, WebGPU
+preview v0.79).
 
 Generates the single-file HTML for examples/scene_params.scene,
 checks it is self-contained (no external references), then runs
 the embedded script under Node: pure helpers (md5 / shape colors
 against preview_iso.py, numeric-output parsing), the embedded
-Wasm module end to end (metadata -> set -> eval -> parse), and
-drawScene against a stub 2D context. DOM wiring and real-browser
-rendering are not covered here (no browser in the VM); the page
+Wasm module end to end (metadata -> set -> eval -> parse),
+drawScene against a stub 2D context, vertex-buffer construction
+and view-projection math, and the WebGPU renderer against a
+recording stub GPU (pipeline descriptors, WGSL entry points,
+draw calls). DOM wiring runs against a stub DOM, which has no
+navigator.gpu, so the Canvas 2D fallback path is exercised.
+Real-browser rendering and real WGSL compilation are not
+covered here (no browser / WGSL validator in the VM); the page
 itself is the deliverable for that check.
 
 Skips cleanly when node or the LLVM toolchain is not available.
@@ -160,6 +166,160 @@ result.parsed = {
   const stats3 = pg.drawScene(ctx, 900, 600, parsed, view, null);
   result.sampleDrawn = stats3.drawnFaces;
 
+  // --- WebGPU vertex data (v0.79) ---
+  const vd = pg.buildVertexData(parsed, view);
+  result.vertexCounts = vd.counts;
+  result.vertexStride = pg.VERTEX_STRIDE;
+  result.boundsMin = vd.bounds.min;
+  result.boundsMax = vd.bounds.max;
+  // transparent + emissive instance goes to the transparent set
+  const glass = pg.parseOutput([
+    'instance glass 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1',
+    'material 0.5 0.6 0.7 0.3 0.1 2.0 1.0 0.5',
+    'instance lamp 1 0 0 0 0 1 0 0 0 0 1 0 3 0 0 1',
+    'material 0.1 0.1 0.1 1 0.5 3.0 2.0 1.0',
+  ].join('\n'));
+  const gvd = pg.buildVertexData(glass, view);
+  result.glassCounts = gvd.counts;
+  result.glassAlpha = gvd.transparent[9];
+  result.glassEmissive = [...gvd.transparent.slice(10, 13)];
+  result.lampEmissive = [...gvd.opaque.slice(10, 13)];
+  // view-projection: azimuth/elevation 0 looks down -Z from +Z;
+  // center maps to NDC origin at z=0.5, nearer point to z=0
+  const fit = { center: [0, 0, 0], radius: 2 };
+  const mvp = pg.makeViewProjection(
+    fit, { azimuth: 0, elevation: 0, zoom: 1 }, 1);
+  const apply = (p) => [0, 1, 2, 3].map((row) =>
+    mvp[row] * p[0] + mvp[4 + row] * p[1]
+    + mvp[8 + row] * p[2] + mvp[12 + row]);
+  result.mvpCenter = apply([0, 0, 0]);
+  result.mvpNear = apply([0, 0, 2]);
+  result.mvpFar = apply([0, 0, -2]);
+  result.mvpRight = apply([2, 0, 0]);
+  result.gpuFit = pg.computeGpuFit(vd.bounds);
+  result.wgslHasEntryPoints =
+    pg.WGSL_SOURCE.includes('@vertex')
+    && pg.WGSL_SOURCE.includes('fn vs_main')
+    && pg.WGSL_SOURCE.includes('@fragment')
+    && pg.WGSL_SOURCE.includes('fn fs_main')
+    && pg.WGSL_SOURCE.includes('@builtin(front_facing)');
+
+  // --- WebGPU renderer against a recording stub GPU ---
+  const gpuLog = { pipelines: [], draws: [], submits: 0,
+                   writeBuffers: [], shaderCode: null,
+                   configured: null, depthTextures: 0 };
+  const stubBuffer = () => ({ destroy() {} });
+  const stubDevice = {
+    lost: new Promise(() => {}),
+    queue: {
+      writeBuffer(buf, offset, data) {
+        gpuLog.writeBuffers.push(data.byteLength);
+      },
+      submit(cmds) { gpuLog.submits += cmds.length; },
+    },
+    createShaderModule(desc) {
+      gpuLog.shaderCode = desc.code;
+      return {};
+    },
+    createBindGroupLayout(desc) { return { desc }; },
+    createPipelineLayout(desc) { return { desc }; },
+    createRenderPipeline(desc) {
+      gpuLog.pipelines.push(desc);
+      return { desc };
+    },
+    createBuffer(desc) { return stubBuffer(); },
+    createBindGroup(desc) { return { desc }; },
+    createTexture(desc) {
+      gpuLog.depthTextures++;
+      gpuLog.depthDesc = desc;
+      return { createView: () => ({}), destroy() {} };
+    },
+    createCommandEncoder() {
+      return {
+        beginRenderPass(desc) {
+          gpuLog.passDesc = desc;
+          return {
+            setBindGroup() {},
+            setPipeline(p) { this.pipeline = p; },
+            setVertexBuffer() {},
+            draw(count) {
+              gpuLog.draws.push({
+                topology: this.pipeline.desc.primitive.topology,
+                depthWrite: this.pipeline.desc.depthStencil
+                  .depthWriteEnabled,
+                blend: Boolean(this.pipeline.desc.fragment
+                  .targets[0].blend),
+                count,
+              });
+            },
+            end() {},
+          };
+        },
+        finish() { return {}; },
+      };
+    },
+  };
+  const stubGpu = {
+    requestAdapter: async () => ({
+      requestDevice: async () => stubDevice,
+    }),
+    getPreferredCanvasFormat: () => 'bgra8unorm',
+  };
+  const stubCanvas = {
+    width: 0, height: 0,
+    getContext(kind) {
+      if (kind !== 'webgpu') return null;
+      return {
+        configure(desc) { gpuLog.configured = desc; },
+        getCurrentTexture: () => ({ createView: () => ({}) }),
+      };
+    },
+  };
+  const renderer = await pg.createWebGpuRenderer(
+    stubCanvas, stubGpu, null);
+  const sceneData = renderer.setScene(evaluated, view);
+  result.gpuSceneCounts = sceneData.counts;
+  const drawCounts = renderer.draw(
+    view, pg.computeGpuFit(sceneData.bounds), 900, 600);
+  result.gpuDrawCounts = drawCounts;
+  // second draw at same size reuses the depth texture
+  renderer.draw(view, pg.computeGpuFit(sceneData.bounds), 900, 600);
+  result.gpu = {
+    pipelines: gpuLog.pipelines.map((p) => ({
+      topology: p.primitive.topology,
+      cullMode: p.primitive.cullMode,
+      depthFormat: p.depthStencil.format,
+      depthWrite: p.depthStencil.depthWriteEnabled,
+      blend: Boolean(p.fragment.targets[0].blend),
+      vertexEntry: p.vertex.entryPoint,
+      fragmentEntry: p.fragment.entryPoint,
+      stride: p.vertex.buffers[0].arrayStride,
+      locations: p.vertex.buffers[0].attributes
+        .map((a) => a.shaderLocation),
+    })),
+    draws: gpuLog.draws.slice(),
+    submits: gpuLog.submits,
+    writeBuffers: gpuLog.writeBuffers,
+    shaderMatches: gpuLog.shaderCode === pg.WGSL_SOURCE,
+    configuredFormat: gpuLog.configured.format,
+    depthTextures: gpuLog.depthTextures,
+    depthDescFormat: gpuLog.depthDesc.format,
+    clearValue: gpuLog.passDesc.colorAttachments[0].clearValue,
+    depthClear: gpuLog.passDesc.depthStencilAttachment
+      .depthClearValue,
+  };
+  // transparent scene: grid + opaque + transparent draws
+  const drawsBeforeGlass = gpuLog.draws.length;
+  const glassData = renderer.setScene(glass, view);
+  renderer.draw(view, pg.computeGpuFit(glassData.bounds), 900, 600);
+  result.gpuGlassDraws = gpuLog.draws.slice(drawsBeforeGlass);
+  // unavailable WebGPU must throw (caller falls back to 2D)
+  let gpuError = null;
+  try {
+    await pg.createWebGpuRenderer(stubCanvas, null, null);
+  } catch (err) { gpuError = err.message; }
+  result.gpuUnavailableThrows = gpuError !== null;
+
   process.stdout.write(JSON.stringify(result) + '\n');
 })().catch((err) => {
   process.stderr.write(String(err && err.stack || err) + '\n');
@@ -211,10 +371,12 @@ class El {
 }
 const registry = {};
 for (const id of ['app', 'params', 'status', 'messages', 'outputs',
-                  'view', 'time-range', 'time-value', 'play',
+                  'view', 'view-gpu', 'renderer-status',
+                  'time-range', 'time-value', 'play',
                   'reset', 'fit']) {
-  registry[id] = new El(id === 'view' ? 'canvas' : 'div');
+  registry[id] = new El(id.startsWith('view') ? 'canvas' : 'div');
 }
+registry['view-gpu'].hidden = true;
 registry['time-range'].max = '10';
 global.document = {
   getElementById: (id) => registry[id] || null,
@@ -237,6 +399,8 @@ const walk = (el, out = []) => {
   await new Promise((r) => setTimeout(r, 200));
   const result = {};
   result.paramWraps = registry.params.children.length;
+  result.rendererStatus = registry['renderer-status'].textContent;
+  result.gpuCanvasHidden = registry['view-gpu'].hidden === true;
   result.initialStatus = registry.status.textContent;
   result.initialOutputs = registry.outputs.textContent;
   const els = walk(registry.params);
@@ -308,7 +472,8 @@ def main():
               and "url(" not in page)
         check("playground embeds wasm + ui + source",
               "WASM_B64" in page and 'id="params"' in page
-              and 'id="view"' in page and "scene_params" in page
+              and 'id="view"' in page and 'id="view-gpu"' in page
+              and "scene_params" in page
               and "seat_w" in page)
         m = re.search(r"<script>\n(.*)\n</script>", page, re.S)
         check("playground script extractable", m is not None)
@@ -389,6 +554,74 @@ def main():
         check("drawScene fit reuse + sample geometry/splat draw",
               info["draw2FitSame"] and info["sampleDrawn"] > 0,
               f"{info['draw2FitSame']} {info['sampleDrawn']}")
+        vc = info["vertexCounts"]
+        check("buildVertexData counts (2 boxes + 1 face opaque, "
+              "splat billboard transparent)",
+              vc["opaqueVertices"] == 36 + 36 + 3
+              and vc["transparentVertices"] == 6
+              and vc["gridVertices"] > 0
+              and vc["gridVertices"] % 2 == 0
+              and info["vertexStride"] == 13,
+              str(vc))
+        gc = info["glassCounts"]
+        check("buildVertexData transparent/emissive split",
+              gc["transparentVertices"] == 36
+              and gc["opaqueVertices"] == 36
+              and abs(info["glassAlpha"] - 0.3) < 1e-6
+              and info["glassEmissive"] == [2.0, 1.0, 0.5]
+              and info["lampEmissive"] == [3.0, 2.0, 1.0],
+              f"{gc} {info['glassEmissive']} {info['lampEmissive']}")
+        check("view-projection maps center/near/far/right",
+              info["mvpCenter"] == [0, 0, 0.5, 1]
+              and abs(info["mvpNear"][2]) < 1e-6
+              and abs(info["mvpFar"][2] - 1) < 1e-6
+              and abs(info["mvpRight"][0] - 1) < 1e-6,
+              f"{info['mvpCenter']} {info['mvpNear']} "
+              f"{info['mvpFar']} {info['mvpRight']}")
+        check("WGSL entry points present",
+              info["wgslHasEntryPoints"])
+        gpu = info["gpu"]
+        check("webgpu pipelines (grid/opaque/transparent)",
+              [p["topology"] for p in gpu["pipelines"]]
+              == ["line-list", "triangle-list", "triangle-list"]
+              and [p["depthWrite"] for p in gpu["pipelines"]]
+              == [False, True, False]
+              and [p["blend"] for p in gpu["pipelines"]]
+              == [False, False, True]
+              and all(p["cullMode"] == "none"
+                      and p["depthFormat"] == "depth24plus"
+                      and p["vertexEntry"] == "vs_main"
+                      and p["fragmentEntry"] == "fs_main"
+                      and p["stride"] == 52
+                      and p["locations"] == [0, 1, 2, 3]
+                      for p in gpu["pipelines"]),
+              str(gpu["pipelines"]))
+        check("webgpu draw calls + submit + depth texture reuse",
+              len(gpu["draws"]) == 4  # grid+opaque (no transparent
+              # parts in scene_params) x 2 frames
+              and [d["topology"] for d in gpu["draws"]]
+              == ["line-list", "triangle-list"] * 2
+              and gpu["submits"] == 2
+              and gpu["depthTextures"] == 1
+              and gpu["depthDescFormat"] == "depth24plus"
+              and gpu["depthClear"] == 1
+              and gpu["configuredFormat"] == "bgra8unorm"
+              and gpu["shaderMatches"],
+              str({k: gpu[k] for k in
+                   ("draws", "submits", "depthTextures")}))
+        check("webgpu counts match evaluated scene",
+              info["gpuSceneCounts"]["opaqueVertices"] > 0
+              and info["gpuDrawCounts"] == info["gpuSceneCounts"],
+              str(info["gpuSceneCounts"]))
+        check("webgpu transparent draw (blend, no depth write)",
+              [d["count"] for d in info["gpuGlassDraws"]][-2:]
+              == [36, 36]
+              and info["gpuGlassDraws"][-1]["blend"]
+              and not info["gpuGlassDraws"][-1]["depthWrite"]
+              and info["gpuGlassDraws"][-2]["depthWrite"],
+              str(info["gpuGlassDraws"]))
+        check("webgpu unavailable throws for fallback",
+              info["gpuUnavailableThrows"])
         # DOM-stub run of the page script itself: UI generation
         # from metadata, slider re-evaluation, range rejection,
         # reset, play/stop.
@@ -421,6 +654,10 @@ def main():
                   "instance 67" in dom["afterResetStatus"]
                   and "再生" in dom["playLabel"],
                   dom["afterResetStatus"] + " / " + dom["playLabel"])
+            check("dom falls back to Canvas 2D without WebGPU",
+                  "Canvas 2D" in dom["rendererStatus"]
+                  and dom["gpuCanvasHidden"],
+                  dom["rendererStatus"])
     print("FAILURES:" if failures else "all ok", failures or "")
     return 1 if failures else 0
 

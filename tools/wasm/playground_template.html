@@ -27,6 +27,8 @@
   canvas { display: block; width: 100%; height: calc(100vh - 150px);
            min-height: 420px; cursor: grab; touch-action: none; }
   canvas:active { cursor: grabbing; }
+  canvas[hidden] { display: none; }
+  #renderer-status { color: #9a978e; font-size: 0.82rem; }
   aside {
     flex: 0 0 320px; padding: 6px 18px 18px 6px;
     font-size: 0.9rem;
@@ -100,12 +102,13 @@
 <body>
 <header>
   <h1>__TITLE__</h1>
-  <span class="hint">llvm-dcc ブラウザプレイグラウンド（v0.65）。
+  <span class="hint">llvm-dcc ブラウザプレイグラウンド（v0.79）。
     ドラッグで回転、ホイールでズーム、ダブルクリックで視点リセット。</span>
+  <span id="renderer-status"></span>
 </header>
 <main id="app">
   <section id="stage">
-    <div id="canvas-wrap"><canvas id="view"></canvas></div>
+    <div id="canvas-wrap"><canvas id="view-gpu" hidden></canvas><canvas id="view"></canvas></div>
   </section>
   <aside>
     <h2>パラメータ</h2>
@@ -139,26 +142,30 @@
       シーンは Wasm モジュール（__WASM_SIZE__ バイト）として
       このファイルに埋め込まれ、ブラウザ内で評価されます。
       コンパイラは含まれません。描画は数値出力の等角投影
-      プレビュー（Canvas 2D、画家アルゴリズム）で、
+      プレビュー（WebGPU、深度バッファ付き。非対応環境では
+      Canvas 2D 画家アルゴリズムにフォールバック）で、
       数値出力が正です。静的シーンでは時刻は無視されます。
     </p>
   </aside>
 </main>
 <script>
 'use strict';
-/* llvm-dcc browser playground host (v0.65).
+/* llvm-dcc browser playground host (v0.65, WebGPU preview v0.79).
  *
  * The scene is a freestanding wasm32 module (base64 below) built by
  * tools/wasm/playground.py. This host reads the parameter metadata
  * through the dcc_param_* exports, builds the UI from it, writes
  * values back with dcc_set_param, re-evaluates with dcc_eval(t),
- * parses the numeric text output, and draws an isometric preview
- * on Canvas 2D (painter's algorithm, like preview_iso.py's SVG
- * mode; the numeric output remains the source of truth).
+ * parses the numeric text output, and draws an isometric preview:
+ * WebGPU with a depth buffer when available (v0.79), otherwise
+ * Canvas 2D (painter's algorithm, like preview_iso.py's SVG
+ * mode; the numeric output remains the source of truth either
+ * way).
  *
  * Pure helpers (md5, shapeColor, parseOutput, collectFaces,
- * drawScene) are exported for the Node test harness; DOM wiring
- * only runs in a browser.
+ * drawScene, buildVertexData, computeGpuFit, makeViewProjection,
+ * createWebGpuRenderer) are exported for the Node test harness;
+ * DOM wiring only runs in a browser.
  */
 const WASM_B64 = __WASM_B64__;
 const SCENE_NAME = __SCENE_NAME_JSON__;
@@ -598,6 +605,463 @@ function drawScene(ctx, width, height, parsed, view, fit) {
   };
 }
 
+/* ---------- WebGPU preview (v0.79) ----------
+ *
+ * Same parsed numeric output, drawn with a depth buffer instead
+ * of the painter's algorithm: instances/geometry become flat-
+ * shaded triangles, splats become camera-facing billboard quads,
+ * ground grid becomes line-list. Material color/opacity/emissive
+ * ride per-vertex; opaque and transparent triangles are separate
+ * draws (transparent sorted far-to-near at buffer-build time,
+ * depth-write off). The numeric output remains the source of
+ * truth; this is only a view. Environments without WebGPU (or
+ * where adapter/device/context creation fails) fall back to the
+ * Canvas 2D path above.
+ *
+ * Vertex layout, 13 floats: position xyz, normal xyz,
+ * base color rgba (linear RGB + opacity), emissive rgb (linear,
+ * may exceed 1). Shading matches collectFaces: 0.45 + 0.55 *
+ * max(dot(n, LIGHT), 0), emissive added, linear -> sRGB in the
+ * fragment shader. Two-sided lighting (normal flipped for back
+ * faces) so open meshes (cloth) stay readable from behind;
+ * cullMode is 'none' and the depth buffer does occlusion.
+ */
+const VERTEX_STRIDE = 13;
+
+const WGSL_SOURCE = `
+struct Uniforms {
+  mvp: mat4x4<f32>,
+  light_dir: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct VsIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) color: vec4<f32>,
+  @location(3) emissive: vec3<f32>,
+}
+struct VsOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) normal: vec3<f32>,
+  @location(1) color: vec4<f32>,
+  @location(2) emissive: vec3<f32>,
+}
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+  var out: VsOut;
+  out.clip = u.mvp * vec4<f32>(in.pos, 1.0);
+  out.normal = in.normal;
+  out.color = in.color;
+  out.emissive = in.emissive;
+  return out;
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+  let lo = c * 12.92;
+  let hi = 1.055 * pow(max(c, vec3<f32>(0.0)),
+                       vec3<f32>(1.0 / 2.4)) - 0.055;
+  return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs_main(in: VsOut, @builtin(front_facing) front: bool)
+    -> @location(0) vec4<f32> {
+  var n = normalize(in.normal);
+  if (!front) { n = -n; }
+  let shade = 0.45 + 0.55 * max(dot(n, u.light_dir.xyz), 0.0);
+  let col = in.color.rgb * shade + in.emissive;
+  return vec4<f32>(
+    clamp(linear_to_srgb(col), vec3<f32>(0.0), vec3<f32>(1.0)),
+    in.color.a);
+}
+`;
+
+/* Growable Float32Array sink: pushing a million numbers into a
+ * plain JS array (78k vertices for a 2k-instance scene) was the
+ * dominant cost of buffer building. */
+function makeVertexSink() {
+  return {
+    data: new Float32Array(8192),
+    len: 0,
+    ensure(extra) {
+      if (this.len + extra <= this.data.length) return;
+      let cap = this.data.length;
+      while (cap < this.len + extra) cap *= 2;
+      const next = new Float32Array(cap);
+      next.set(this.data);
+      this.data = next;
+    },
+    finish() { return this.data.slice(0, this.len); },
+  };
+}
+
+function buildVertexData(parsed, view) {
+  const cam = cameraBasis(view);
+  const opaque = makeVertexSink();
+  const transparent = []; /* {depth, verts} sorted below */
+  const grid = makeVertexSink();
+  let min = [Infinity, Infinity, Infinity];
+  let max = [-Infinity, -Infinity, -Infinity];
+  const grow = (p) => {
+    for (let i = 0; i < 3; i++) {
+      if (p[i] < min[i]) min[i] = p[i];
+      if (p[i] > max[i]) max[i] = p[i];
+    }
+  };
+  const nameMatCache = new Map();
+  const materialLinear = (material, name) => {
+    if (material) {
+      return {
+        base: material.slice(0, 3), alpha: material[3],
+        emissive: material.slice(5, 8),
+      };
+    }
+    /* shapeColor hashes the name (md5); cache per name so tens
+     * of thousands of same-shape parts stay cheap. */
+    if (!nameMatCache.has(name)) {
+      nameMatCache.set(name, {
+        base: srgb255ToLinear(shapeColor(name)), alpha: 1,
+        emissive: [0, 0, 0],
+      });
+    }
+    return nameMatCache.get(name);
+  };
+  const pushTri = (sink, a, b, c, n, mat) => {
+    sink.ensure(3 * VERTEX_STRIDE);
+    const d = sink.data;
+    let o = sink.len;
+    for (const p of [a, b, c]) {
+      d[o++] = p[0]; d[o++] = p[1]; d[o++] = p[2];
+      d[o++] = n[0]; d[o++] = n[1]; d[o++] = n[2];
+      d[o++] = mat.base[0]; d[o++] = mat.base[1];
+      d[o++] = mat.base[2]; d[o++] = mat.alpha;
+      d[o++] = mat.emissive[0]; d[o++] = mat.emissive[1];
+      d[o++] = mat.emissive[2];
+    }
+    sink.len = o;
+  };
+  const addFace = (pts, mat) => {
+    const e1 = pts[1].map((c, i) => c - pts[0][i]);
+    const e2 = pts[pts.length - 1].map((c, i) => c - pts[0][i]);
+    let n = [
+      e1[1] * e2[2] - e1[2] * e2[1],
+      e1[2] * e2[0] - e1[0] * e2[2],
+      e1[0] * e2[1] - e1[1] * e2[0],
+    ];
+    const nn = Math.hypot(n[0], n[1], n[2]);
+    n = nn > 0 ? n.map((c) => c / nn) : [0, 1, 0];
+    const tris = pts.length === 4
+      ? [[pts[0], pts[1], pts[2]], [pts[0], pts[2], pts[3]]]
+      : [[pts[0], pts[1], pts[2]]];
+    if (mat.alpha >= 1) {
+      for (const t of tris) pushTri(opaque, t[0], t[1], t[2], n, mat);
+    } else {
+      const verts = makeVertexSink();
+      for (const t of tris) pushTri(verts, t[0], t[1], t[2], n, mat);
+      const center = [0, 1, 2].map((i) =>
+        pts.reduce((s, p) => s + p[i], 0) / pts.length);
+      transparent.push({ depth: dot3(center, cam.dir),
+                         verts: verts.finish() });
+    }
+  };
+  for (const inst of parsed.instances) {
+    const corners = CORNERS.map((c) => transformPoint(inst.m, c));
+    corners.forEach(grow);
+    const mat = materialLinear(inst.material, inst.name);
+    for (const f of BOX_FACES) {
+      addFace(f.map((i) => corners[i]), mat);
+    }
+  }
+  for (const geo of parsed.geometries) {
+    geo.verts.forEach(grow);
+    for (const face of geo.faces) {
+      const material = face.slot >= 0
+        ? geo.materials[face.slot] : null;
+      addFace(face.idx.map((i) => geo.verts[i]),
+              materialLinear(material, geo.name));
+    }
+  }
+  for (const splat of parsed.splats) {
+    grow(splat.pos);
+    const sigma = Math.sqrt(Math.max(0, ...splat.covDiag));
+    const r = 2 * sigma;
+    const corner = (sr, su) => [0, 1, 2].map((i) =>
+      splat.pos[i] + cam.right[i] * r * sr + cam.up[i] * r * su);
+    const mat = {
+      base: splat.color.slice(0, 3),
+      alpha: Math.min(Math.max(splat.opacity, 0), 1),
+      emissive: [0, 0, 0],
+    };
+    const verts = makeVertexSink();
+    pushTri(verts, corner(-1, -1), corner(1, -1), corner(1, 1),
+            cam.dir, mat);
+    pushTri(verts, corner(-1, -1), corner(1, 1), corner(-1, 1),
+            cam.dir, mat);
+    transparent.push({ depth: dot3(splat.pos, cam.dir),
+                       verts: verts.finish() });
+  }
+  if (Number.isFinite(min[0])) {
+    const span = Math.max(max[0] - min[0], max[2] - min[2], 1);
+    const step = Math.pow(10, Math.floor(Math.log10(span)));
+    const loX = Math.floor(min[0] / step) * step;
+    const hiX = Math.ceil(max[0] / step) * step;
+    const loZ = Math.floor(min[2] / step) * step;
+    const hiZ = Math.ceil(max[2] / step) * step;
+    const mat = {
+      base: srgb255ToLinear([44, 47, 54]), alpha: 1,
+      emissive: [0, 0, 0],
+    };
+    const line = (a, b) => {
+      grid.ensure(2 * VERTEX_STRIDE);
+      const d = grid.data;
+      let o = grid.len;
+      for (const p of [a, b]) {
+        d[o++] = p[0]; d[o++] = p[1]; d[o++] = p[2];
+        d[o++] = 0; d[o++] = 1; d[o++] = 0;
+        d[o++] = mat.base[0]; d[o++] = mat.base[1];
+        d[o++] = mat.base[2]; d[o++] = 1;
+        d[o++] = 0; d[o++] = 0; d[o++] = 0;
+      }
+      grid.len = o;
+    };
+    for (let x = loX; x <= hiX + 1e-9; x += step) {
+      line([x, 0, loZ], [x, 0, hiZ]);
+    }
+    for (let z = loZ; z <= hiZ + 1e-9; z += step) {
+      line([loX, 0, z], [hiX, 0, z]);
+    }
+  }
+  /* Far-to-near for alpha blending (depth = camera-axis
+   * coordinate, larger = nearer, as in collectFaces). */
+  transparent.sort((a, b) => a.depth - b.depth);
+  const transparentSink = makeVertexSink();
+  for (const t of transparent) {
+    transparentSink.ensure(t.verts.length);
+    transparentSink.data.set(t.verts, transparentSink.len);
+    transparentSink.len += t.verts.length;
+  }
+  const data = {
+    opaque: opaque.finish(),
+    transparent: transparentSink.finish(),
+    grid: grid.finish(),
+    bounds: { min, max },
+  };
+  data.counts = {
+    opaqueVertices: data.opaque.length / VERTEX_STRIDE,
+    transparentVertices: data.transparent.length / VERTEX_STRIDE,
+    gridVertices: data.grid.length / VERTEX_STRIDE,
+  };
+  return data;
+}
+
+/* Fit = bounding sphere of the scene bounds. Computed once per
+ * fit request (like the Canvas 2D fit) so parameter changes do
+ * not rescale the view. */
+function computeGpuFit(bounds) {
+  if (!Number.isFinite(bounds.min[0])) {
+    return { center: [0, 0, 0], radius: 1 };
+  }
+  const center = [0, 1, 2].map(
+    (i) => (bounds.min[i] + bounds.max[i]) / 2);
+  const half = [0, 1, 2].map(
+    (i) => (bounds.max[i] - bounds.min[i]) / 2);
+  const radius = Math.max(Math.hypot(half[0], half[1], half[2]),
+                          0.05);
+  return { center, radius };
+}
+
+/* Orthographic view-projection (column-major, WebGPU clip space:
+ * x/y in [-1, 1], z in [0, 1] with 0 = nearest). Same camera
+ * convention as cameraBasis: +X right-down, +Z left-down at the
+ * default azimuth/elevation. */
+function makeViewProjection(fit, view, aspect) {
+  const cam = cameraBasis(view);
+  const zoom = view.zoom || 1;
+  const halfH = fit.radius
+    * Math.max(1, 1 / Math.max(aspect, 1e-6)) / zoom;
+  const halfW = halfH * aspect;
+  const r = fit.radius;
+  const c = fit.center;
+  return new Float32Array([
+    cam.right[0] / halfW, cam.up[0] / halfH, -cam.dir[0] / (2 * r), 0,
+    cam.right[1] / halfW, cam.up[1] / halfH, -cam.dir[1] / (2 * r), 0,
+    cam.right[2] / halfW, cam.up[2] / halfH, -cam.dir[2] / (2 * r), 0,
+    -dot3(cam.right, c) / halfW, -dot3(cam.up, c) / halfH,
+    0.5 + dot3(cam.dir, c) / (2 * r), 1,
+  ]);
+}
+
+/* Create a WebGPU renderer bound to canvas. gpu is injectable
+ * (navigator.gpu in the browser, a recording stub in Node
+ * tests). Throws when WebGPU is unavailable at any step; the
+ * caller falls back to Canvas 2D. */
+async function createWebGpuRenderer(canvas, gpu, onLost) {
+  if (!gpu || typeof gpu.requestAdapter !== 'function') {
+    throw new Error('navigator.gpu がありません');
+  }
+  const adapter = await gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU アダプタがありません');
+  const device = await adapter.requestDevice();
+  const context = canvas.getContext('webgpu');
+  if (!context) throw new Error('webgpu コンテキストが取れません');
+  const format = gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque' });
+  if (device.lost && typeof device.lost.then === 'function') {
+    device.lost.then((info) => {
+      if (onLost) onLost(info && info.message);
+    });
+  }
+  const BU = (typeof GPUBufferUsage !== 'undefined')
+    ? GPUBufferUsage : { VERTEX: 32, UNIFORM: 64, COPY_DST: 8 };
+  const TU = (typeof GPUTextureUsage !== 'undefined')
+    ? GPUTextureUsage : { RENDER_ATTACHMENT: 16 };
+  const module = device.createShaderModule({ code: WGSL_SOURCE });
+  const bindGroupLayout = device.createBindGroupLayout({
+    entries: [{
+      binding: 0,
+      visibility: 1 | 2, /* GPUShaderStage.VERTEX | FRAGMENT */
+      buffer: { type: 'uniform' },
+    }],
+  });
+  const pipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [bindGroupLayout],
+  });
+  const vertexLayout = {
+    arrayStride: VERTEX_STRIDE * 4,
+    attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x4' },
+      { shaderLocation: 3, offset: 40, format: 'float32x3' },
+    ],
+  };
+  const makePipeline = (topology, depthWrite, blend) =>
+    device.createRenderPipeline({
+      layout: pipelineLayout,
+      vertex: {
+        module, entryPoint: 'vs_main', buffers: [vertexLayout],
+      },
+      fragment: {
+        module, entryPoint: 'fs_main',
+        targets: [{ format, ...(blend ? { blend } : {}) }],
+      },
+      primitive: { topology, cullMode: 'none' },
+      depthStencil: {
+        format: 'depth24plus',
+        depthWriteEnabled: depthWrite,
+        depthCompare: 'less-equal',
+      },
+    });
+  const alphaBlend = {
+    color: {
+      srcFactor: 'src-alpha',
+      dstFactor: 'one-minus-src-alpha',
+      operation: 'add',
+    },
+    alpha: {
+      srcFactor: 'one',
+      dstFactor: 'one-minus-src-alpha',
+      operation: 'add',
+    },
+  };
+  const pipelines = {
+    grid: makePipeline('line-list', false, null),
+    opaque: makePipeline('triangle-list', true, null),
+    transparent: makePipeline('triangle-list', false, alphaBlend),
+  };
+  const uniformBuffer = device.createBuffer({
+    size: 80, usage: BU.UNIFORM | BU.COPY_DST,
+  });
+  const bindGroup = device.createBindGroup({
+    layout: bindGroupLayout,
+    entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+  });
+  let buffers = null;   /* {opaque, transparent, grid, counts} */
+  let depthTexture = null;
+  let depthSize = [0, 0];
+
+  function upload(data) {
+    const buf = device.createBuffer({
+      size: Math.max(4, data.byteLength),
+      usage: BU.VERTEX | BU.COPY_DST,
+    });
+    if (data.byteLength) device.queue.writeBuffer(buf, 0, data);
+    return buf;
+  }
+
+  return {
+    /* Rebuild vertex buffers from a fresh evaluation. view is
+     * used for splat billboards and transparent sorting; rotating
+     * afterwards only updates the uniform (transparent order and
+     * billboard orientation refresh on the next setScene). */
+    setScene(parsed, view) {
+      const data = buildVertexData(parsed, view);
+      if (buffers) {
+        for (const key of ['opaque', 'transparent', 'grid']) {
+          if (buffers[key].destroy) buffers[key].destroy();
+        }
+      }
+      buffers = {
+        opaque: upload(data.opaque),
+        transparent: upload(data.transparent),
+        grid: upload(data.grid),
+        counts: data.counts,
+        bounds: data.bounds,
+      };
+      return data;
+    },
+    draw(view, fit, width, height) {
+      const aspect = width / Math.max(height, 1);
+      const uniform = new Float32Array(20);
+      uniform.set(makeViewProjection(fit, view, aspect), 0);
+      uniform.set([LIGHT[0], LIGHT[1], LIGHT[2], 0], 16);
+      device.queue.writeBuffer(uniformBuffer, 0, uniform);
+      if (depthSize[0] !== width || depthSize[1] !== height) {
+        if (depthTexture && depthTexture.destroy) {
+          depthTexture.destroy();
+        }
+        depthTexture = device.createTexture({
+          size: [width, height],
+          format: 'depth24plus',
+          usage: TU.RENDER_ATTACHMENT,
+        });
+        depthSize = [width, height];
+      }
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: context.getCurrentTexture().createView(),
+          clearValue: { r: 24 / 255, g: 26 / 255, b: 30 / 255, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        }],
+        depthStencilAttachment: {
+          view: depthTexture.createView(),
+          depthClearValue: 1,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      });
+      pass.setBindGroup(0, bindGroup);
+      const counts = buffers ? buffers.counts
+        : { gridVertices: 0, opaqueVertices: 0,
+            transparentVertices: 0 };
+      for (const key of ['grid', 'opaque', 'transparent']) {
+        const count = counts[key + 'Vertices'];
+        if (!count) continue;
+        pass.setPipeline(pipelines[key]);
+        pass.setVertexBuffer(0, buffers[key]);
+        pass.draw(count);
+      }
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      return counts;
+    },
+  };
+}
+
 /* ---------- browser host ---------- */
 
 const PARAM_TYPES = ['f32', 'i32', 'bool', 'vec3'];
@@ -613,6 +1077,8 @@ async function initPlayground() {
   const messagesEl = $('messages');
   const outputsEl = $('outputs');
   const canvas = $('view');
+  const gpuCanvas = $('view-gpu');
+  const rendererStatus = $('renderer-status');
   const ctx = canvas.getContext('2d');
 
   let memory = null;
@@ -675,6 +1141,9 @@ async function initPlayground() {
     time: 0,
     view: { azimuth: 45, elevation: 31, zoom: 1 },
     fit: null,
+    gpuFit: null,
+    gpu: null,        /* WebGPU renderer, null = Canvas 2D */
+    gpuSceneFor: null, /* parsed object buffers were built from */
     parsed: null,
     playing: false,
     evalQueued: false,
@@ -739,9 +1208,62 @@ async function initPlayground() {
       || '(なし)';
   }
 
+  function setRendererStatus(text) {
+    if (rendererStatus) rendererStatus.textContent = text;
+  }
+
+  /* WebGPU is progressive enhancement: any failure (no
+   * navigator.gpu, no adapter, context creation, device lost)
+   * leaves the Canvas 2D path in charge. */
+  async function setupWebGpu() {
+    if (!gpuCanvas || typeof navigator === 'undefined'
+        || !navigator.gpu) {
+      setRendererStatus('描画: Canvas 2D（WebGPU 非対応環境）');
+      return;
+    }
+    try {
+      const renderer = await createWebGpuRenderer(
+        gpuCanvas, navigator.gpu, (message) => {
+          state.gpu = null;
+          state.gpuSceneFor = null;
+          gpuCanvas.hidden = true;
+          canvas.hidden = false;
+          setRendererStatus('描画: Canvas 2D（WebGPU デバイス喪失'
+            + (message ? ': ' + message : '') + '）');
+          redraw();
+        });
+      state.gpu = renderer;
+      state.gpuSceneFor = null;
+      gpuCanvas.hidden = false;
+      canvas.hidden = true;
+      setRendererStatus('描画: WebGPU（深度バッファ）');
+      redraw();
+    } catch (err) {
+      setRendererStatus('描画: Canvas 2D（WebGPU 初期化失敗: '
+        + err.message + '）');
+    }
+  }
+
   function redraw() {
     if (!state.parsed) return;
     const dpr = window.devicePixelRatio || 1;
+    if (state.gpu && gpuCanvas) {
+      const w = Math.max(1, Math.round(gpuCanvas.clientWidth * dpr));
+      const h = Math.max(1, Math.round(gpuCanvas.clientHeight * dpr));
+      if (gpuCanvas.width !== w || gpuCanvas.height !== h) {
+        gpuCanvas.width = w;
+        gpuCanvas.height = h;
+      }
+      if (state.gpuSceneFor !== state.parsed) {
+        const data = state.gpu.setScene(state.parsed, state.view);
+        state.gpuSceneFor = state.parsed;
+        if (!state.gpuFit) {
+          state.gpuFit = computeGpuFit(data.bounds);
+        }
+      }
+      state.gpu.draw(state.view, state.gpuFit, w, h);
+      return;
+    }
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
     if (canvas.width !== Math.round(w * dpr)
@@ -943,38 +1465,56 @@ async function initPlayground() {
   });
   $('fit').addEventListener('click', () => {
     state.fit = null;
+    state.gpuFit = null;
+    state.gpuSceneFor = null; /* rebuild: bounds -> new fit */
     redraw();
   });
 
   let drag = null;
-  canvas.addEventListener('pointerdown', (ev) => {
-    drag = { x: ev.clientX, y: ev.clientY };
-    canvas.setPointerCapture(ev.pointerId);
-  });
-  canvas.addEventListener('pointermove', (ev) => {
-    if (!drag) return;
-    state.view.azimuth += (ev.clientX - drag.x) * 0.4;
-    state.view.elevation = Math.max(-80, Math.min(80,
-      state.view.elevation + (ev.clientY - drag.y) * 0.4));
-    drag = { x: ev.clientX, y: ev.clientY };
-    redraw();
-  });
-  canvas.addEventListener('pointerup', () => { drag = null; });
-  canvas.addEventListener('wheel', (ev) => {
-    ev.preventDefault();
-    state.view.zoom = Math.max(0.1, Math.min(20,
-      state.view.zoom * Math.exp(-ev.deltaY * 0.001)));
-    redraw();
-  }, { passive: false });
-  canvas.addEventListener('dblclick', () => {
-    state.view = { azimuth: 45, elevation: 31, zoom: 1 };
-    state.fit = null;
-    redraw();
-  });
+  const attachViewControls = (el) => {
+    if (!el) return;
+    el.addEventListener('pointerdown', (ev) => {
+      drag = { x: ev.clientX, y: ev.clientY };
+      el.setPointerCapture(ev.pointerId);
+    });
+    el.addEventListener('pointermove', (ev) => {
+      if (!drag) return;
+      state.view.azimuth += (ev.clientX - drag.x) * 0.4;
+      state.view.elevation = Math.max(-80, Math.min(80,
+        state.view.elevation + (ev.clientY - drag.y) * 0.4));
+      drag = { x: ev.clientX, y: ev.clientY };
+      redraw();
+    });
+    el.addEventListener('pointerup', () => {
+      drag = null;
+      /* Transparent sort order and splat billboards are baked at
+       * buffer-build time; refresh them for the settled view. */
+      if (state.gpu) {
+        state.gpuSceneFor = null;
+        redraw();
+      }
+    });
+    el.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      state.view.zoom = Math.max(0.1, Math.min(20,
+        state.view.zoom * Math.exp(-ev.deltaY * 0.001)));
+      redraw();
+    }, { passive: false });
+    el.addEventListener('dblclick', () => {
+      state.view = { azimuth: 45, elevation: 31, zoom: 1 };
+      state.fit = null;
+      state.gpuFit = null;
+      state.gpuSceneFor = null;
+      redraw();
+    });
+  };
+  attachViewControls(canvas);
+  attachViewControls(gpuCanvas);
   window.addEventListener('resize', redraw);
 
   showTime();
   evaluate();
+  setupWebGpu();
 }
 
 if (typeof document !== 'undefined'
@@ -987,6 +1527,8 @@ if (typeof module !== 'undefined' && module.exports) {
     WASM_B64, SCENE_NAME, b64ToBytes, md5hex, shapeKind, shapeColor,
     linearToSrgb255, srgb255ToLinear, parseOutput, collectFaces,
     computeFit, drawScene, formatValue,
+    WGSL_SOURCE, VERTEX_STRIDE, buildVertexData, computeGpuFit,
+    makeViewProjection, createWebGpuRenderer,
   };
 }
 </script>

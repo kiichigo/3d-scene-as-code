@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the browser playground generator (v0.65, WebGPU
-preview v0.79).
+preview v0.79, prototype expansion v1.13).
 
 Generates the single-file HTML for examples/scene_params.scene,
 checks it is self-contained (no external references), then runs
@@ -106,7 +106,7 @@ result.decodeChunksEmpty = pg.decodeChunks([]);
 const sample2 = [
   'instanced 1 2',
   'prototype leg 3 1',
-  'prototype_material 0.2 0.1 0.05 1 0.6',
+  'prototype_material 0.9 0.8 0.7 1 0.6',
   'prototype_vertex 0 0 0 0.25 0.75',
   'prototype_vertex 1 0 0',
   'prototype_vertex 0 1 0',
@@ -126,6 +126,9 @@ const sample2 = [
 const parsed2 = pg.parseOutput(sample2);
 result.parsed2 = {
   instances: parsed2.instances.length,
+  prototypes: parsed2.prototypes.length,
+  expandedFaces: parsed2.expandedFaces,
+  bound: parsed2.instances.map((i) => i.prototype !== null),
   emissive: parsed2.instances[0].material.slice(5, 8),
   geometries: parsed2.geometries.length,
   geoName: parsed2.geometries[0].name,
@@ -133,6 +136,128 @@ result.parsed2 = {
   geoSlot: parsed2.geometries[0].faces[0].slot,
   assertOk: parsed2.assertOk,
 };
+
+// v1.13 prototype expansion: partial paint (cover + cover/band
+// take the element material, pages keep the prototype's), no
+// element material (prototype materials, shape-name fallback
+// for a material-less face), empty prototype (suppressed, not
+// boxed), unbound element (box), and a plain instance with a
+// bound shape name outside the block (still a box: binding is
+// scoped to the block).
+const ident = '1 0 0 0 0 1 0 0 0 0 1 0';
+const sample3 = [
+  'instanced 2 4',
+  'prototype book 6 3',
+  'prototype_paint cover',
+  'prototype_material 0.72 0.64 0.47 1 0.9',
+  'prototype_material 0.5 0.4 0.1 1 0.35',
+  'prototype_path cover',
+  'prototype_path pages',
+  'prototype_path cover/band',
+  'prototype_vertex 0 0 0',
+  'prototype_vertex 1 0 0',
+  'prototype_vertex 0 1 0',
+  'prototype_vertex 2 0 0',
+  'prototype_vertex 3 0 0',
+  'prototype_vertex 2 1 0',
+  'prototype_face 0 1 2 0 1',
+  'prototype_face 3 4 5 -1 0',
+  'prototype_face 0 1 2 1 2',
+  'prototype empty 0 0',
+  `instance a/book ${ident} 0 0 0 1`,
+  'material 0.8 0.1 0.1 1 0.6',
+  `instance b/book ${ident} 5 0 0 1`,
+  `instance shelf/empty ${ident} 9 0 0 1`,
+  `instance shelf/rock ${ident} 12 0 0 1`,
+  `instance other/book ${ident} 20 0 0 1`,
+].join('\n');
+const parsed3 = pg.parseOutput(sample3);
+const vd3 = pg.buildVertexData(
+  parsed3, { azimuth: 45, elevation: 31, zoom: 1 });
+const faceColor = (vd, f) => [...vd.opaque.slice(f * 39 + 6, f * 39 + 9)];
+result.paint = {
+  instances: parsed3.instances.length,
+  prototypes: parsed3.prototypes.length,
+  paintPath: parsed3.prototypes[0].paint,
+  expandedFaces: parsed3.expandedFaces,
+  bound: parsed3.instances.map((i) => i.prototype !== null),
+  opaqueVertices: vd3.counts.opaqueVertices,
+  transparentVertices: vd3.counts.transparentVertices,
+  // book1: pages keep prototype, cover + cover/band painted
+  book1Colors: [faceColor(vd3, 0), faceColor(vd3, 1),
+                faceColor(vd3, 2)],
+  // book2 (no element material): pages + band keep prototype,
+  // material-less cover falls back to the shape-name color
+  book2Colors: [faceColor(vd3, 3), faceColor(vd3, 4),
+                faceColor(vd3, 5)],
+  book2Fallback: pg.srgb255ToLinear(pg.shapeColor('b/book')),
+  boundsMax: vd3.bounds.max,
+  collectedFaces: pg.collectFaces(
+    parsed3, { azimuth: 45, elevation: 31, zoom: 1 }).faces.length,
+};
+// full override (no paint path): sample2 element 1 material
+// replaces the prototype face, element 2 keeps it
+const vd2 = pg.buildVertexData(
+  parsed2, { azimuth: 45, elevation: 31, zoom: 1 });
+result.fullOverride = {
+  opaqueVertices: vd2.counts.opaqueVertices,
+  colors: [faceColor(vd2, 0), faceColor(vd2, 1)],
+  emissive: [...vd2.opaque.slice(10, 13)],
+};
+// transparent element material under partial paint: only the
+// painted face goes to the transparent set
+const sample4 = [
+  'instanced 1 1',
+  'prototype book 6 2',
+  'prototype_paint cover',
+  'prototype_material 0.72 0.64 0.47 1 0.9',
+  'prototype_path cover',
+  'prototype_path pages',
+  'prototype_vertex 0 0 0',
+  'prototype_vertex 1 0 0',
+  'prototype_vertex 0 1 0',
+  'prototype_vertex 2 0 0',
+  'prototype_vertex 3 0 0',
+  'prototype_vertex 2 1 0',
+  'prototype_face 0 1 2 0 1',
+  'prototype_face 3 4 5 -1 0',
+  `instance shelf/book ${ident} 0 0 0 1`,
+  'material 0.8 0.1 0.1 0.3 0.6',
+].join('\n');
+const vd4 = pg.buildVertexData(
+  pg.parseOutput(sample4), { azimuth: 45, elevation: 31, zoom: 1 });
+result.paintTransparent = {
+  opaqueVertices: vd4.counts.opaqueVertices,
+  transparentVertices: vd4.counts.transparentVertices,
+  alpha: vd4.transparent[9],
+};
+// mirrored element: winding flips (bake semantics), so the
+// Canvas backface cull keeps both triangles; bounds come from
+// prototype vertices, not the unit box
+const sample5 = [
+  'instanced 1 2',
+  'prototype tri 3 1',
+  'prototype_vertex 0 0 0',
+  'prototype_vertex 1 0 0',
+  'prototype_vertex 0 1 0',
+  'prototype_face 0 1 2',
+  `instance a/tri ${ident} 0 0 0 1`,
+  'instance b/tri -1 0 0 0 0 1 0 0 0 0 1 0 3 0 0 1',
+].join('\n');
+const parsed5 = pg.parseOutput(sample5);
+const vd5 = pg.buildVertexData(
+  parsed5, { azimuth: 45, elevation: 31, zoom: 1 });
+result.mirror = {
+  opaqueVertices: vd5.counts.opaqueVertices,
+  boundsMin: vd5.bounds.min,
+  boundsMax: vd5.bounds.max,
+  collectedFaces: pg.collectFaces(
+    parsed5, { azimuth: 45, elevation: 31, zoom: 1 }).faces.length,
+};
+result.pathUnder = [
+  pg.pathUnder('cover', 'cover'), pg.pathUnder('cover/band', 'cover'),
+  pg.pathUnder('cover2', 'cover'), pg.pathUnder(null, 'cover'),
+];
 
 // embedded wasm end to end, exactly as the page drives it
 (async () => {
@@ -480,6 +605,52 @@ const walk = (el, out = []) => {
 """
 
 
+CHAIRS_HARNESS = r"""
+// v1.13 end to end: the instanced_chairs playground module
+// evaluates, parses, and expands bound elements to prototype
+// triangles in both draw paths.
+const pg = require(process.argv[2]);
+(async () => {
+  let memory = null;
+  const chunks = [];
+  class ExitError extends Error {
+    constructor(code) { super('exit'); this.code = code; }
+  }
+  const imports = { env: {
+    host_write(fd, ptr, len) {
+      if (fd !== 2) {
+        chunks.push(new Uint8Array(memory.buffer, ptr, len).slice());
+      }
+    },
+    host_exit(code) { throw new ExitError(code); },
+  } };
+  const { instance } = await WebAssembly.instantiate(
+    pg.b64ToBytes(pg.WASM_B64), imports);
+  memory = instance.exports.memory;
+  const code = instance.exports.dcc_eval(0.0);
+  const parsed = pg.parseOutput(pg.decodeChunks(chunks));
+  const view = { azimuth: 45, elevation: 31, zoom: 1 };
+  const vd = pg.buildVertexData(parsed, view);
+  const collected = pg.collectFaces(parsed, view);
+  process.stdout.write(JSON.stringify({
+    code,
+    instances: parsed.instances.length,
+    prototypes: parsed.prototypes.length,
+    expandedFaces: parsed.expandedFaces,
+    bound: parsed.instances.filter((i) => i.prototype).length,
+    opaqueVertices: vd.counts.opaqueVertices,
+    transparentVertices: vd.counts.transparentVertices,
+    collectedFaces: collected.faces.length,
+    assertOk: parsed.assertOk,
+    assertFails: parsed.assertFails.length,
+  }) + '\n');
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err) + '\n');
+  process.exit(1);
+});
+"""
+
+
 def main():
     llvm_bin = os.environ.get(
         "LLVM_BIN", os.path.expanduser("~/workspace/tools/llvm/bin"))
@@ -579,6 +750,51 @@ def main():
               and p2["geoSlot"] == 0
               and p2["assertOk"] == 1,
               str(p2))
+        check("parseOutput prototype binding (v1.13)",
+              p2["prototypes"] == 1 and p2["expandedFaces"] == 2
+              and p2["bound"] == [True, True],
+              str(p2))
+        pt = info["paint"]
+        check("partial paint expansion (v1.13)",
+              pt["instances"] == 5 and pt["prototypes"] == 2
+              and pt["paintPath"] == "cover"
+              and pt["expandedFaces"] == 6
+              and pt["bound"] == [True, True, True, False, False]
+              and pt["opaqueVertices"] == 90
+              and pt["transparentVertices"] == 0
+              and pt["collectedFaces"] == 12,
+              str(pt))
+        def close3(a, b):
+            return all(abs(x - y) < 1e-6 for x, y in zip(a, b))
+        check("partial paint material resolution (v1.13)",
+              close3(pt["book1Colors"][0], [0.72, 0.64, 0.47])
+              and close3(pt["book1Colors"][1], [0.8, 0.1, 0.1])
+              and close3(pt["book1Colors"][2], [0.8, 0.1, 0.1])
+              and close3(pt["book2Colors"][0], [0.72, 0.64, 0.47])
+              and close3(pt["book2Colors"][1], pt["book2Fallback"])
+              and close3(pt["book2Colors"][2], [0.5, 0.4, 0.1]),
+              str(pt["book1Colors"]) + " " + str(pt["book2Colors"]))
+        fo = info["fullOverride"]
+        check("full override vs prototype material (v1.13)",
+              fo["opaqueVertices"] == 6
+              and close3(fo["colors"][0], [0.2, 0.1, 0.05])
+              and close3(fo["colors"][1], [0.9, 0.8, 0.7])
+              and fo["emissive"] == [0.5, 0.25, 0],
+              str(fo))
+        ptr = info["paintTransparent"]
+        check("partial paint transparent split (v1.13)",
+              ptr["opaqueVertices"] == 3
+              and ptr["transparentVertices"] == 3
+              and abs(ptr["alpha"] - 0.3) < 1e-6,
+              str(ptr))
+        mir = info["mirror"]
+        check("mirrored element winding + prototype bounds (v1.13)",
+              mir["opaqueVertices"] == 6
+              and mir["collectedFaces"] == 2
+              and mir["boundsMin"] == [0, 0, 0]
+              and mir["boundsMax"] == [3, 1, 0]
+              and info["pathUnder"] == [True, True, False, False],
+              str(mir))
         check("embedded wasm magic + size",
               info["wasmMagic"] == [0, 0x61, 0x73, 0x6d]
               and 0 < info["wasmSize"] < 512 * 1024,
@@ -713,6 +929,47 @@ def main():
                   "Canvas 2D" in dom["rendererStatus"]
                   and dom["gpuCanvasHidden"],
                   dom["rendererStatus"])
+        # v1.13: instanced_chairs playground end to end (313
+        # elements, 5 prototypes, 90,432 expanded faces + one
+        # unbound box = 90,444 triangles, the bake face count)
+        chairs_html = os.path.join(tmp, "instanced_chairs.html")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "wasm", "playground.py"),
+             os.path.join(ROOT, "examples",
+                          "instanced_chairs.scene"),
+             "-o", chairs_html],
+            capture_output=True, text=True, timeout=300)
+        check("instanced_chairs playground generates",
+              r.returncode == 0, r.stderr[:300])
+        if r.returncode == 0:
+            with open(chairs_html, encoding="utf-8") as f:
+                chairs_page = f.read()
+            m = re.search(r"<script>\n(.*)\n</script>",
+                          chairs_page, re.S)
+            chairs_js = os.path.join(tmp, "chairs.js")
+            with open(chairs_js, "w", encoding="utf-8") as f:
+                f.write(m.group(1))
+            chairs_harness = os.path.join(tmp, "chairs_harness.cjs")
+            with open(chairs_harness, "w", encoding="utf-8") as f:
+                f.write(CHAIRS_HARNESS)
+            r = subprocess.run(["node", chairs_harness, chairs_js],
+                               capture_output=True, text=True,
+                               timeout=120)
+            check("instanced_chairs node harness runs",
+                  r.returncode == 0, r.stderr[:500])
+            if r.returncode == 0:
+                ch = json.loads(r.stdout)
+                check("instanced_chairs expands prototypes (v1.13)",
+                      ch["code"] == 0 and ch["instances"] == 313
+                      and ch["prototypes"] == 5
+                      and ch["expandedFaces"] == 90432
+                      and ch["bound"] == 312
+                      and ch["opaqueVertices"]
+                      + ch["transparentVertices"] == 90444 * 3
+                      and 30000 < ch["collectedFaces"] <= 90444
+                      and ch["assertFails"] == 0,
+                      str(ch))
     print("FAILURES:" if failures else "all ok", failures or "")
     return 1 if failures else 0
 

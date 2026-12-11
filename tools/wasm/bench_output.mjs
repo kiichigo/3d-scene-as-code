@@ -1,6 +1,7 @@
 /* Measure the playground text path (v1.12 structured-output
- * decision): per-chunk decode vs decodeChunks, parseOutput,
- * buildVertexData, on numeric output files.
+ * decision; v1.13 adds instanced prototype expansion):
+ * per-chunk decode vs decodeChunks, parseOutput,
+ * buildVertexData, collectFaces, on numeric output files.
  *
  * Usage:
  *   python3 dcc.py build experiments/exp_k_library.scene -o /tmp/lib
@@ -62,6 +63,8 @@ for (const path of process.argv.slice(2)) {
     bytes: bytes.length,
     lines: chunks.length,
     instances: parsed.instances.length,
+    prototypes: parsed.prototypes.length,
+    expandedFaces: parsed.expandedFaces,
     geoFaces: parsed.geometries.reduce((s, g) => s + g.faces.length, 0),
     chunkDecodeMs: bench(() => {
       let s = '';
@@ -71,5 +74,6 @@ for (const path of process.argv.slice(2)) {
     decodeChunksMs: bench(() => pg.decodeChunks(chunks).length, reps),
     parseMs: bench(() => pg.parseOutput(text), reps),
     vertexMs: bench(() => pg.buildVertexData(parsed, view), reps),
+    collectMs: bench(() => pg.collectFaces(parsed, view), reps),
   }));
 }

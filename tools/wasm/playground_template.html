@@ -102,7 +102,7 @@
 <body>
 <header>
   <h1>__TITLE__</h1>
-  <span class="hint">llvm-dcc ブラウザプレイグラウンド（v0.79）。
+  <span class="hint">llvm-dcc ブラウザプレイグラウンド。
     ドラッグで回転、ホイールでズーム、ダブルクリックで視点リセット。</span>
   <span id="renderer-status"></span>
 </header>
@@ -144,13 +144,15 @@
       コンパイラは含まれません。描画は数値出力の等角投影
       プレビュー（WebGPU、深度バッファ付き。非対応環境では
       Canvas 2D 画家アルゴリズムにフォールバック）で、
+      instanced の要素はプロトタイプ実体を展開して描きます。
       数値出力が正です。静的シーンでは時刻は無視されます。
     </p>
   </aside>
 </main>
 <script>
 'use strict';
-/* llvm-dcc browser playground host (v0.65, WebGPU preview v0.79).
+/* llvm-dcc browser playground host (v0.65, WebGPU preview v0.79,
+ * prototype expansion v1.13).
  *
  * The scene is a freestanding wasm32 module (base64 below) built by
  * tools/wasm/playground.py. This host reads the parameter metadata
@@ -162,8 +164,9 @@
  * mode; the numeric output remains the source of truth either
  * way).
  *
- * Pure helpers (md5, shapeColor, parseOutput, collectFaces,
- * drawScene, buildVertexData, computeGpuFit, makeViewProjection,
+ * Pure helpers (md5, shapeColor, parseOutput, expandInstance,
+ * collectFaces, drawScene, buildVertexData, computeGpuFit,
+ * makeViewProjection,
  * createWebGpuRenderer) are exported for the Node test harness;
  * DOM wiring only runs in a browser.
  */
@@ -318,18 +321,52 @@ function decodeChunks(chunks) {
   return new TextDecoder().decode(bytes);
 }
 
+/* Segment-boundary prefix match for prototype-internal paths,
+ * mirroring the runtime's geometry_path_matches and
+ * export_usd.path_under: "cover" matches "cover" and
+ * "cover/band" but not "cover2"; a pathless face never matches. */
+function pathUnder(path, query) {
+  return path != null
+    && (path === query || path.startsWith(query + '/'));
+}
+
+/* Effective material of one prototype face under an element
+ * material (bake semantics, shared with the USD/glTF/render
+ * exits via export_usd.prototype_face_materials): the element
+ * material replaces every face, or only the faces under the
+ * binding's paint path for a partial-paint binding (v1.02);
+ * no element material keeps the prototype's own face material.
+ * Returns the material array or null (shape-name color). */
+function prototypeFaceMaterial(proto, face, override) {
+  if (override && (proto.paint === null || pathUnder(
+      face.pathSlot >= 0 ? proto.paths[face.pathSlot] : null,
+      proto.paint))) {
+    return override;
+  }
+  return face.slot >= 0 && face.slot < proto.materials.length
+    ? proto.materials[face.slot] : null;
+}
+
 /* Parse one evaluation's stdout (SPEC "出力形式"). Instances keep
  * their material line; geometry blocks keep materials/verts/faces;
- * splats keep center/covariance diag/opacity/color. Assert and
- * require failures, notes and output lines are collected raw.
- * Fields are single-space separated (SPEC), so the fast path
- * splits on ' ' and converts in place instead of regex-splitting
- * every line and slicing/mapping arrays (v1.12: parse of the
- * 83,500-face study output 99 -> 66ms, library 5.1 -> 3.2ms,
- * result identical). */
+ * splats keep center/covariance diag/opacity/color. Instanced
+ * blocks (v0.98) keep their prototype definitions, and each
+ * element instance whose shape name (final segment) is bound in
+ * its block carries a `prototype` reference so the preview can
+ * expand the real shape instead of the unit box (v1.13);
+ * unbound elements and plain instances keep prototype null and
+ * draw as boxes. Binding is scoped to the block: the same shape
+ * name in another block (or outside any block) is a different
+ * binding. Assert and require failures, notes and output lines
+ * are collected raw. Fields are single-space separated (SPEC),
+ * so the fast path splits on ' ' and converts in place instead
+ * of regex-splitting every line and slicing/mapping arrays
+ * (v1.12: parse of the 83,500-face study output 99 -> 66ms,
+ * library 5.1 -> 3.2ms, result identical). */
 function parseOutput(text) {
   const parsed = {
-    instances: [], geometries: [], splats: [],
+    instances: [], geometries: [], splats: [], prototypes: [],
+    expandedFaces: 0,
     outputs: [], notes: [], assertOk: 0, assertFails: [],
     requireFails: [],
   };
@@ -341,6 +378,11 @@ function parseOutput(text) {
     return v;
   };
   let geo = null;
+  /* Instanced block state: prototype definitions first, then
+   * exactly elementCount element instance lines (SPEC output
+   * format). Counts are trusted the same way the exporters'
+   * parse_instanced_block trusts them. */
+  let block = null;
   let start = 0;
   const n = text.length;
   while (start < n) {
@@ -360,8 +402,56 @@ function parseOutput(text) {
         }
         const m = new Array(16);
         for (let k = 0; k < 16; k++) m[k] = Number(parts[i + k]);
-        parsed.instances.push({ name, m, material: null });
+        const inst = { name, m, material: null, prototype: null };
+        if (block && block.elementsLeft > 0) {
+          block.elementsLeft--;
+          const kind = shapeKind(name);
+          if (kind && block.prototypes.has(kind)) {
+            inst.prototype = block.prototypes.get(kind);
+            parsed.expandedFaces += inst.prototype.faces.length;
+          }
+          if (block.elementsLeft === 0) block = null;
+        }
+        parsed.instances.push(inst);
         geo = null;
+      } else if (head === 'instanced') {
+        const parts = line.split(' ');
+        block = {
+          prototypes: new Map(),
+          elementsLeft: Number(parts[2]),
+          proto: null,
+        };
+        geo = null;
+      } else if (head === 'prototype' && block) {
+        const parts = line.split(' ');
+        const proto = {
+          shape: parts[1], paint: null,
+          materials: [], paths: [], verts: [], faces: [],
+        };
+        block.proto = proto;
+        block.prototypes.set(proto.shape, proto);
+        parsed.prototypes.push(proto);
+        geo = null;
+      } else if (head === 'prototype_paint' && block && block.proto) {
+        block.proto.paint = line.split(' ')[1];
+      } else if (head === 'prototype_material'
+                 && block && block.proto) {
+        block.proto.materials.push(materialOf(line.split(' ')));
+      } else if (head === 'prototype_path' && block && block.proto) {
+        block.proto.paths.push(line.split(' ')[1]);
+      } else if (head === 'prototype_vertex'
+                 && block && block.proto) {
+        const parts = line.split(' ');
+        block.proto.verts.push([Number(parts[1]), Number(parts[2]),
+                                Number(parts[3])]);
+      } else if (head === 'prototype_face' && block && block.proto) {
+        const parts = line.split(' ');
+        block.proto.faces.push({
+          idx: [Number(parts[1]), Number(parts[2]),
+                Number(parts[3])],
+          slot: parts.length > 4 ? Number(parts[4]) : -1,
+          pathSlot: parts.length > 5 ? Number(parts[5]) : -1,
+        });
       } else if (head === 'material' && parsed.instances.length) {
         parsed.instances[parsed.instances.length - 1].material =
           materialOf(line.split(' '));
@@ -406,9 +496,7 @@ function parseOutput(text) {
       } else if (head === 'output') {
         parsed.outputs.push(line);
       }
-      /* instanced/prototype blocks: elements arrive as ordinary
-       * instance lines and are drawn as boxes (v0.98 limit);
-       * frame / summary / overlap lines are not produced by
+      /* frame / summary / overlap lines are not produced by
        * dcc_eval and are ignored if present. */
     }
     start = end + 1;
@@ -441,6 +529,47 @@ function transformPoint(m, p) {
     m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
     m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
   ];
+}
+
+/* Determinant of the upper 3x3 (column-major m). Negative means
+ * a mirrored element: bake semantics flip the winding so the
+ * outward side stays outward (SPEC prototype binding). */
+function det3(m) {
+  return m[0] * (m[5] * m[10] - m[6] * m[9])
+    - m[1] * (m[4] * m[10] - m[6] * m[8])
+    + m[2] * (m[4] * m[9] - m[5] * m[8]);
+}
+
+/* Emit one instance's faces in world space: the prototype's
+ * triangles under the element transform when bound (v1.13),
+ * otherwise the unit box. emit(pts, material, name) receives
+ * 3-4 world points, the resolved material array or null
+ * (shape-name color), and the element name for that fallback.
+ * grow(p) sees every world vertex for bounds -- prototype
+ * vertices, not box corners, since a prototype may exceed the
+ * unit box (no clamping, SPEC). An empty prototype emits
+ * nothing: the element is suppressed, not boxed. */
+function expandInstance(inst, grow, emit) {
+  const proto = inst.prototype;
+  if (!proto) {
+    const corners = CORNERS.map((c) => transformPoint(inst.m, c));
+    corners.forEach(grow);
+    for (const f of BOX_FACES) {
+      emit(f.map((i) => corners[i]), inst.material, inst.name);
+    }
+    return;
+  }
+  const verts = proto.verts.map((v) => transformPoint(inst.m, v));
+  verts.forEach(grow);
+  const mirror = det3(inst.m) < 0;
+  for (const face of proto.faces) {
+    const pts = face.idx.map((i) => verts[i]);
+    if (mirror) {
+      const tmp = pts[1]; pts[1] = pts[2]; pts[2] = tmp;
+    }
+    emit(pts, prototypeFaceMaterial(proto, face, inst.material),
+         inst.name);
+  }
 }
 
 /* Camera basis for azimuth/elevation (degrees). Default
@@ -481,44 +610,65 @@ function collectFaces(parsed, view) {
       if (p[i] > max[i]) max[i] = p[i];
     }
   };
+  /* Scalar math, no per-face array churn: expanded prototypes
+   * reach ~100k faces here (v1.13 measurement). */
   const addFace = (pts, base, glow, alpha) => {
-    const e1 = pts[1].map((c, i) => c - pts[0][i]);
-    const e2 = pts[pts.length - 1].map((c, i) => c - pts[0][i]);
-    const n = [
-      e1[1] * e2[2] - e1[2] * e2[1],
-      e1[2] * e2[0] - e1[0] * e2[2],
-      e1[0] * e2[1] - e1[1] * e2[0],
+    const a = pts[0], b = pts[1], d = pts[pts.length - 1];
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+    const e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    if (nx * cam.dir[0] + ny * cam.dir[1] + nz * cam.dir[2] <= 0) {
+      return; /* back face */
+    }
+    const nn = Math.hypot(nx, ny, nz) || 1;
+    const shade = 0.45 + 0.55 * Math.max(0,
+      (nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]) / nn);
+    const rgb = [
+      Math.min(255, Math.trunc(base[0] * shade)
+               + (glow ? glow[0] : 0)),
+      Math.min(255, Math.trunc(base[1] * shade)
+               + (glow ? glow[1] : 0)),
+      Math.min(255, Math.trunc(base[2] * shade)
+               + (glow ? glow[2] : 0)),
     ];
-    if (dot3(n, cam.dir) <= 0) return; /* back face */
-    const nn = Math.hypot(n[0], n[1], n[2]) || 1;
-    const shade = 0.45 + 0.55 * Math.max(0, dot3(n, LIGHT) / nn);
-    const rgb = base.map((c, i) =>
-      Math.min(255, Math.trunc(c * shade) + (glow ? glow[i] : 0)));
-    const center = [0, 1, 2].map((i) =>
-      pts.reduce((s, p) => s + p[i], 0) / pts.length);
+    let cx = 0, cy = 0, cz = 0;
+    const projected = new Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      cx += pts[i][0]; cy += pts[i][1]; cz += pts[i][2];
+      projected[i] = project(pts[i]);
+    }
     faces.push({
-      pts: pts.map(project), depth: dot3(center, cam.dir),
+      pts: projected,
+      depth: (cx * cam.dir[0] + cy * cam.dir[1]
+              + cz * cam.dir[2]) / pts.length,
       rgb, alpha,
     });
   };
+  /* Cache by material identity (element/prototype table entry)
+   * or fallback name: expanded prototypes reach tens of
+   * thousands of faces sharing few materials, and the sRGB
+   * conversion is a pow per channel (v1.13). */
+  const colorCache = new Map();
   const materialColors = (material, name) => {
-    if (material) {
-      return {
+    const key = material || ('name:' + name);
+    let colors = colorCache.get(key);
+    if (!colors) {
+      colors = material ? {
         base: linearToSrgb255(material.slice(0, 3)),
         glow: linearToSrgb255(material.slice(5, 8)),
         alpha: material[3],
-      };
+      } : { base: shapeColor(name), glow: null, alpha: 1 };
+      colorCache.set(key, colors);
     }
-    return { base: shapeColor(name), glow: null, alpha: 1 };
+    return colors;
   };
   for (const inst of parsed.instances) {
-    const corners = CORNERS.map((c) => transformPoint(inst.m, c));
-    corners.forEach(grow);
-    const { base, glow, alpha } =
-      materialColors(inst.material, inst.name);
-    for (const f of BOX_FACES) {
-      addFace(f.map((i) => corners[i]), base, glow, alpha);
-    }
+    expandInstance(inst, grow, (pts, material, name) => {
+      const { base, glow, alpha } = materialColors(material, name);
+      addFace(pts, base, glow, alpha);
+    });
   }
   for (const geo of parsed.geometries) {
     geo.verts.forEach(grow);
@@ -654,7 +804,8 @@ function drawScene(ctx, width, height, parsed, view, fit) {
 /* ---------- WebGPU preview (v0.79) ----------
  *
  * Same parsed numeric output, drawn with a depth buffer instead
- * of the painter's algorithm: instances/geometry become flat-
+ * of the painter's algorithm: instances (bound elements expanded
+ * to their prototype triangles, v1.13) and geometry become flat-
  * shaded triangles, splats become camera-facing billboard quads,
  * ground grid becomes line-list. Material color/opacity/emissive
  * ride per-vertex; opaque and transparent triangles are separate
@@ -757,12 +908,20 @@ function buildVertexData(parsed, view) {
     }
   };
   const nameMatCache = new Map();
+  const matCache = new Map();
   const materialLinear = (material, name) => {
     if (material) {
-      return {
-        base: material.slice(0, 3), alpha: material[3],
-        emissive: material.slice(5, 8),
-      };
+      /* Identity cache: one element material / prototype table
+       * entry serves every expanded face (v1.13). */
+      let mat = matCache.get(material);
+      if (!mat) {
+        mat = {
+          base: material.slice(0, 3), alpha: material[3],
+          emissive: material.slice(5, 8),
+        };
+        matCache.set(material, mat);
+      }
+      return mat;
     }
     /* shapeColor hashes the name (md5); cache per name so tens
      * of thousands of same-shape parts stay cheap. */
@@ -774,13 +933,13 @@ function buildVertexData(parsed, view) {
     }
     return nameMatCache.get(name);
   };
-  const pushTri = (sink, a, b, c, n, mat) => {
+  const pushTri = (sink, a, b, c, nx, ny, nz, mat) => {
     sink.ensure(3 * VERTEX_STRIDE);
     const d = sink.data;
     let o = sink.len;
     for (const p of [a, b, c]) {
       d[o++] = p[0]; d[o++] = p[1]; d[o++] = p[2];
-      d[o++] = n[0]; d[o++] = n[1]; d[o++] = n[2];
+      d[o++] = nx; d[o++] = ny; d[o++] = nz;
       d[o++] = mat.base[0]; d[o++] = mat.base[1];
       d[o++] = mat.base[2]; d[o++] = mat.alpha;
       d[o++] = mat.emissive[0]; d[o++] = mat.emissive[1];
@@ -788,37 +947,42 @@ function buildVertexData(parsed, view) {
     }
     sink.len = o;
   };
+  /* Scalar math, no per-face array churn: expanded prototypes
+   * reach ~100k faces here (v1.13 measurement). */
   const addFace = (pts, mat) => {
-    const e1 = pts[1].map((c, i) => c - pts[0][i]);
-    const e2 = pts[pts.length - 1].map((c, i) => c - pts[0][i]);
-    let n = [
-      e1[1] * e2[2] - e1[2] * e2[1],
-      e1[2] * e2[0] - e1[0] * e2[2],
-      e1[0] * e2[1] - e1[1] * e2[0],
-    ];
-    const nn = Math.hypot(n[0], n[1], n[2]);
-    n = nn > 0 ? n.map((c) => c / nn) : [0, 1, 0];
-    const tris = pts.length === 4
-      ? [[pts[0], pts[1], pts[2]], [pts[0], pts[2], pts[3]]]
-      : [[pts[0], pts[1], pts[2]]];
+    const a = pts[0], b = pts[1], d = pts[pts.length - 1];
+    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+    const e2x = d[0] - a[0], e2y = d[1] - a[1], e2z = d[2] - a[2];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const nn = Math.hypot(nx, ny, nz);
+    if (nn > 0) { nx /= nn; ny /= nn; nz /= nn; }
+    else { nx = 0; ny = 1; nz = 0; }
     if (mat.alpha >= 1) {
-      for (const t of tris) pushTri(opaque, t[0], t[1], t[2], n, mat);
+      pushTri(opaque, pts[0], pts[1], pts[2], nx, ny, nz, mat);
+      if (pts.length === 4) {
+        pushTri(opaque, pts[0], pts[2], pts[3], nx, ny, nz, mat);
+      }
     } else {
       const verts = makeVertexSink();
-      for (const t of tris) pushTri(verts, t[0], t[1], t[2], n, mat);
-      const center = [0, 1, 2].map((i) =>
-        pts.reduce((s, p) => s + p[i], 0) / pts.length);
-      transparent.push({ depth: dot3(center, cam.dir),
-                         verts: verts.finish() });
+      pushTri(verts, pts[0], pts[1], pts[2], nx, ny, nz, mat);
+      if (pts.length === 4) {
+        pushTri(verts, pts[0], pts[2], pts[3], nx, ny, nz, mat);
+      }
+      let cx = 0, cy = 0, cz = 0;
+      for (const p of pts) { cx += p[0]; cy += p[1]; cz += p[2]; }
+      transparent.push({
+        depth: (cx * cam.dir[0] + cy * cam.dir[1]
+                + cz * cam.dir[2]) / pts.length,
+        verts: verts.finish(),
+      });
     }
   };
   for (const inst of parsed.instances) {
-    const corners = CORNERS.map((c) => transformPoint(inst.m, c));
-    corners.forEach(grow);
-    const mat = materialLinear(inst.material, inst.name);
-    for (const f of BOX_FACES) {
-      addFace(f.map((i) => corners[i]), mat);
-    }
+    expandInstance(inst, grow, (pts, material, name) => {
+      addFace(pts, materialLinear(material, name));
+    });
   }
   for (const geo of parsed.geometries) {
     geo.verts.forEach(grow);
@@ -842,9 +1006,9 @@ function buildVertexData(parsed, view) {
     };
     const verts = makeVertexSink();
     pushTri(verts, corner(-1, -1), corner(1, -1), corner(1, 1),
-            cam.dir, mat);
+            cam.dir[0], cam.dir[1], cam.dir[2], mat);
     pushTri(verts, corner(-1, -1), corner(1, 1), corner(-1, 1),
-            cam.dir, mat);
+            cam.dir[0], cam.dir[1], cam.dir[2], mat);
     transparent.push({ depth: dot3(splat.pos, cam.dir),
                        verts: verts.finish() });
   }
@@ -1246,7 +1410,10 @@ async function initPlayground() {
     statusEl.textContent =
       `t=${formatValue(state.time)}  評価 ${ms.toFixed(1)} ms  ` +
       `instance ${parsed.instances.length}  ` +
-      `geometry面 ${geoFaces}  splat ${parsed.splats.length}  ` +
+      `geometry面 ${geoFaces}  ` +
+      (parsed.expandedFaces
+        ? `instanced展開面 ${parsed.expandedFaces}  ` : '') +
+      `splat ${parsed.splats.length}  ` +
       `assert ok ${parsed.assertOk}` +
       (fails ? `  FAIL ${fails}` : '') +
       (code !== 0 ? `  (eval code ${code})` : '');
@@ -1577,7 +1744,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     WASM_B64, SCENE_NAME, b64ToBytes, md5hex, shapeKind, shapeColor,
     linearToSrgb255, srgb255ToLinear, decodeChunks, parseOutput,
-    collectFaces,
+    pathUnder, prototypeFaceMaterial, expandInstance, collectFaces,
     computeFit, drawScene, formatValue,
     WGSL_SOURCE, VERTEX_STRIDE, buildVertexData, computeGpuFit,
     makeViewProjection, createWebGpuRenderer,

@@ -2101,9 +2101,32 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   言語テスト264ケース（新規2件）全合格。境界消去維持。
   組み込みは175本。
 
+## 2026-12-11 v0.77 家具ライブラリの拡充
+
+- 実験7（書斎）の摩擦への対処。lib/furniture.scene に
+  writing_desk（幅・奥行き・高さ、seat_frame 公開）・
+  desk_chair（座面高、seat_y / seat_frame 公開）・
+  desk_lamp（高さ、head_frame 公開）を追加。材質は色
+  パラメータ、面グループ由来パス（top / drawers / seat /
+  shade 等）付き。
+- bookshelf_mesh の本スロット数を slots パラメータ化
+  （従来7固定。呼び出し側全件更新、slots=7 で面数不変、
+  花瓶位置は右端2スロット中心に追随）。frame / books /
+  vase の由来パスも付与。realistic_room は10スロットに。
+- lib/parts.scene に塗装済み変種 *_painted（color +
+  roughness）を7部品分追加。基本部品への色パラメータ
+  追加は見送り（理由は DESIGN.md v0.77 節）。
+- 実例 examples/desk_set.scene（assert 15件、レンダ目視
+  確認）。実験7のローカル writing_desk / desk_chair は
+  lib への取り込みで名前衝突するため study_desk /
+  study_chair に改名（出力形状は不変、本棚のパス付与と
+  花瓶位置の追随で数値出力は変わる）。言語テスト265
+  ケース（新規1件）全合格。
+  境界消去維持。
+
 ## 現在の状態
 
-- テスト264ケース全合格＋プレビューZバッファの単体確認
+- テスト265ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証13件＋実USD（pxr）検証11件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証35件（v0.72）
   ＋glTFエクスポート検証8件

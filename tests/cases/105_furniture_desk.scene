@@ -1,0 +1,92 @@
+// Furniture library expansion (v0.77): writing desk, desk
+// chair and desk lamp are closed, fully materialed, fully
+// pathed meshes with documented heights; bookshelf book
+// slots are a parameter, so face count scales with slots
+// and a wide shelf keeps book-like slot width; painted parts
+// variants carry their material.
+import "../../lib/furniture.scene";
+import "../../lib/parts.scene";
+
+scene {
+  let wood = vec3(0.17, 0.09, 0.045);
+  let oak = vec3(0.34, 0.20, 0.09);
+  let brass = vec3(0.55, 0.36, 0.10);
+
+  let d = writing_desk(1.70, 0.78, 0.76, wood, brass);
+  assert "desk closed" geometry_closed(d.parts);
+  assert "desk materialed"
+    geometry_unmaterialed_face_count(d.parts) == 0.0;
+  assert "desk pathed"
+    geometry_unpathed_face_count(d.parts) == 0.0;
+  assert "desk stands"
+    abs(geometry_bounds_min(d.parts).y) < 0.001;
+  assert "desk top height"
+    abs(geometry_bounds_max(d.parts).y - d.top_y) < 0.001;
+  assert "desk params echoed"
+    d.width == 1.70 && d.depth == 0.78 && d.height == 0.76;
+  assert "desk groups named"
+    geometry_count_path(d.parts, "top") > 0.0
+      && geometry_count_path(d.parts, "drawers") > 0.0
+      && geometry_count_path(d.parts, "handles") > 0.0;
+
+  let c = desk_chair(0.47, wood, vec3(0.20, 0.09, 0.05),
+                     brass);
+  assert "desk chair closed" geometry_closed(c.parts);
+  assert "desk chair materialed"
+    geometry_unmaterialed_face_count(c.parts) == 0.0;
+  assert "desk chair pathed"
+    geometry_unpathed_face_count(c.parts) == 0.0;
+  assert "desk chair seat height"
+    abs(geometry_bounds_max(
+          geometry_filter_path(c.parts, "seat")).y
+        - c.seat_y) < 0.01;
+  assert "desk chair top is finial"
+    abs(geometry_bounds_max(c.parts).y - c.top_y) < 0.01;
+
+  let l = desk_lamp(0.52, brass, vec3(0.10, 0.28, 0.20),
+                    vec3(1.6, 1.05, 0.5));
+  assert "desk lamp closed" geometry_closed(l.parts);
+  assert "desk lamp materialed"
+    geometry_unmaterialed_face_count(l.parts) == 0.0;
+  assert "desk lamp pathed"
+    geometry_unpathed_face_count(l.parts) == 0.0;
+  assert "desk lamp stands on base"
+    abs(geometry_bounds_min(l.parts).y) < 0.001;
+  assert "desk lamp shade and bulb glow"
+    geometry_emissive_face_count(l.parts)
+      == geometry_count_path(l.parts, "shade")
+        + geometry_count_path(l.parts, "bulb");
+  assert "desk lamp reach toward +x"
+    geometry_bounds_max(l.parts).x > 0.35;
+
+  // book slots parameterize: same shelf, 7 vs 14 slots --
+  // more books, same frame, slot width halves
+  let b7 = bookshelf_mesh(2.2, 0.34, 2.05, 4, 7, oak, 7.0);
+  let b14 = bookshelf_mesh(2.2, 0.34, 2.05, 4, 14, oak, 7.0);
+  assert "bookshelf closed" geometry_closed(b14.parts);
+  assert "bookshelf pathed"
+    geometry_unpathed_face_count(b14.parts) == 0.0;
+  assert "more slots more book faces"
+    geometry_count_path(b14.parts, "books")
+      > geometry_count_path(b7.parts, "books") * 1.8;
+  assert "frame unchanged by slots"
+    geometry_count_path(b14.parts, "frame")
+      == geometry_count_path(b7.parts, "frame");
+
+  // painted parts variant carries material and ports
+  let leg = turned_leg_painted(0.6, 0.04, 18.0, wood, 0.42);
+  assert "painted leg materialed"
+    geometry_unmaterialed_face_count(leg.parts) == 0.0;
+  assert "painted leg top"
+    abs(geometry_bounds_max(leg.parts).y - leg.top_y) < 0.001;
+  let handle = pull_handle_painted(0.18, 0.04, 0.008, 12.0,
+                                   brass, 0.30);
+  assert "painted handle materialed"
+    geometry_unmaterialed_face_count(handle.parts) == 0.0;
+  assert "painted handle span" handle.mount_span == 0.18;
+
+  output geometry_face_count(d.parts);
+  output geometry_face_count(c.parts);
+  output geometry_face_count(l.parts);
+  output geometry_face_count(b14.parts);
+}

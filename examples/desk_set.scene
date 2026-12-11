@@ -1,0 +1,142 @@
+// Desk set (v0.77): the furniture experiment 7 had to build
+// locally -- writing desk, desk chair, desk lamp -- now from
+// lib/furniture.scene, plus a wide bookshelf whose book slots
+// are parameterized (14 slots on 2.2 m, so the books stay
+// book-thick instead of fat blocks). The chair is placed by
+// the desk's seat_frame, the lamp stands on the desk's
+// top_frame height; every piece is named with geometry_prefix
+// so the merged mesh keeps per-piece (and per-group) identity.
+
+import "../lib/furniture.scene";
+import "../lib/parts.scene";
+
+scene {
+  let walnut = vec3(0.16, 0.08, 0.04);
+  let oak = vec3(0.34, 0.20, 0.09);
+  let leather = vec3(0.20, 0.09, 0.05);
+  let brass = vec3(0.55, 0.36, 0.10);
+
+  // floor and rug: the honest boxes / cushion
+  let floor = geometry_prefix(geometry_material(
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * geometry_rounded_box(vec3(5.2, 0.05, 3.4), 0.01, 2.0),
+    vec3(0.30, 0.20, 0.12), 1.0, 0.7), "room/floor");
+  let rug = geometry_prefix(geometry_material(
+    mat4_translation(vec3(-0.55, 0.0, 0.35))
+      * cushion(vec3(2.6, 0.025, 1.9), 0.012, 2.0).parts,
+    vec3(0.30, 0.10, 0.09), 1.0, 0.95), "room/rug");
+  let rug_top = 0.025;
+
+  // desk against the back, chair placed by its seat_frame,
+  // lamp on the desktop reaching over the writing surface
+  let desk = writing_desk(1.70, 0.78, 0.76, walnut, brass);
+  let desk_at = mat4_translation(vec3(-0.85, rug_top, -0.55));
+  let desk_g = geometry_prefix(desk_at * desk.parts,
+                               "room/desk");
+  let chair = desk_chair(0.47, walnut, leather, brass);
+  let chair_g = geometry_prefix(
+    desk_at * desk.seat_frame * chair.parts, "room/chair");
+  let lamp = desk_lamp(0.52, brass, vec3(0.10, 0.28, 0.20),
+                       vec3(1.6, 1.05, 0.5));
+  let lamp_g = geometry_prefix(
+    desk_at * mat4_translation(vec3(-0.62, desk.top_y, -0.18))
+      * mat4_rotation_y(0.5) * lamp.parts, "room/lamp");
+
+  // a book and mug on the desk, painted parts for the mug
+  let book = geometry_prefix(geometry_material(
+    desk_at * mat4_translation(vec3(0.15, desk.top_y + 0.02,
+                                    0.05))
+      * mat4_rotation_y(-0.3)
+      * geometry_rounded_box(vec3(0.30, 0.04, 0.22),
+                             0.012, 2.0),
+    vec3(0.14, 0.24, 0.32), 1.0, 0.8), "room/book");
+  let mug = geometry_prefix(
+    desk_at * mat4_translation(vec3(0.55, desk.top_y, 0.12))
+      * (geometry_material(
+           mat4_translation(vec3(0.0, 0.045, 0.0))
+             * geometry_cylinder(0.042, 0.09, 20.0),
+           vec3(0.45, 0.30, 0.12), 1.0, 0.35)
+         + mat4_translation(vec3(0.045, 0.045, 0.0))
+           * mat4_rotation_y(pi * 0.5)
+           * pull_handle_painted(0.055, 0.030, 0.007, 10.0,
+                                 vec3(0.45, 0.30, 0.12),
+                                 0.35).parts),
+    "room/mug");
+
+  // wide bookshelf: 14 slots keep the books thin at 2.2 m
+  let shelf = bookshelf_mesh(2.2, 0.34, 2.05, 4, 14, oak, 7.0);
+  let shelf_g = geometry_prefix(
+    mat4_translation(vec3(1.55, 0.0, -1.05))
+      * mat4_rotation_y(-0.12) * shelf.parts, "room/shelf");
+
+  let room = floor + rug + desk_g + chair_g + lamp_g + book
+    + mug + shelf_g;
+  geometry room;
+
+  note "desk_set" "chair placed by writing_desk seat_frame";
+  note "room/shelf" "role" "14 slots: books stay book-thick";
+
+  // every piece closed, materialed, named
+  assert "room closed" geometry_closed(room);
+  assert "room fully materialed"
+    geometry_unmaterialed_face_count(room) == 0.0;
+  assert "room fully pathed"
+    geometry_unpathed_face_count(room) == 0.0;
+
+  // desk dimensions from the shape, not the parameters
+  assert "desk top height"
+    abs(geometry_bounds_max(
+          geometry_filter_path(room, "room/desk/top")).y
+        - (rug_top + 0.76)) < 0.001;
+  assert "desk width"
+    abs(geometry_bounds_max(
+          geometry_filter_path(room, "room/desk")).x
+        - geometry_bounds_min(
+            geometry_filter_path(room, "room/desk")).x
+        - desk.width) < 0.01;
+  assert "desk drawers named"
+    geometry_count_path(room, "room/desk/drawers") > 0.0;
+  assert "desk handles proud"
+    geometry_bounds_max(
+      geometry_filter_path(room, "room/desk/handles")).z
+      > geometry_bounds_max(
+          geometry_filter_path(room, "room/desk/top")).z
+        - 0.10;
+
+  // chair seat height and placement in front of the desk
+  assert "chair seat height"
+    abs(geometry_bounds_max(
+          geometry_filter_path(room, "room/chair/seat")).y
+        - (rug_top + chair.seat_y)) < 0.01;
+  assert "chair in front of desk"
+    geometry_bounds_min(
+      geometry_filter_path(room, "room/chair")).z
+      > geometry_bounds_max(
+          geometry_filter_path(room, "room/desk/top")).z
+        - 0.35;
+
+  // lamp glows, and only the lamp
+  assert "lamp shade and bulb emissive"
+    geometry_emissive_face_count(
+      geometry_filter_path(room, "room/lamp")) > 0.0;
+  assert "nothing else emissive"
+    geometry_emissive_face_count(
+      geometry_without_path(room, "room/lamp")) == 0.0;
+  assert "lamp on desktop"
+    abs(geometry_bounds_min(
+          geometry_filter_path(room, "room/lamp/base")).y
+        - (rug_top + desk.top_y)) < 0.001;
+
+  // bookshelf: 4 rows x 14 slots minus the vase gap = 54
+  // books; slot width stays book-like at this width
+  assert "shelf height"
+    abs(geometry_bounds_max(
+          geometry_filter_path(room, "room/shelf")).y - 2.05)
+      < 0.01;
+  assert "books present"
+    geometry_count_path(room, "room/shelf/books") > 3000.0;
+  assert "vase named"
+    geometry_count_path(room, "room/shelf/vase") > 0.0;
+
+  output geometry_face_count(room);
+}

@@ -8,16 +8,15 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.76、2026-12-11）
+## 現在地（v0.77、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン76件（v0.1〜v0.76、タグ70件）を積んだ時点。
-直近は材質の値の問い合わせ（v0.76：発光数・透明数・
-最大発光・最小不透明度の集計を instances / geometry
-対称に。実験7で観測した「発光の有無・強さが assert
-できない」摩擦への対処）。その前はgeometryの由来パス
-（v0.75）と記述しやすさの実験7（v0.74：造形部品主体の
-書斎）。
+マイルストーン77件（v0.1〜v0.77、タグ71件）を積んだ時点。
+直近は家具ライブラリの拡充（v0.77：机・デスクチェア・
+デスクランプ追加、本棚の本スロット数パラメータ化、
+塗装済み部品変種。実験7で自作になった家具の取り込み）。
+その前は材質の値の問い合わせ（v0.76）とgeometryの
+由来パス（v0.75）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
@@ -74,7 +73,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   シーンの改修、未踏ドメインの新規制作＝日本庭園、
   造形部品主体の新規制作＝書斎）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト264ケース全合格＋ツール検証群18本
+- 規模：言語テスト265ケース全合格＋ツール検証群18本
   （USD 13＋実USD pxr 11 / glTF 8 / OBJ 4 / PLY 6 /
   テクスチャベイク 35 /
   レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
@@ -193,6 +192,11 @@ python3 tools/render.py examples/rounded_chair.scene \
 python3 dcc.py run examples/realistic_room.scene --summary
 python3 tools/render.py examples/realistic_room.scene \
   --azimuth 33 --elevation 26 --distance 8.2
+
+# 机セット（v0.77）: writing_desk + desk_chair（seat_frame
+# 配置）+ desk_lamp + 幅広本棚（本スロット数パラメータ）
+python3 tools/render.py examples/desk_set.scene \
+  --azimuth 28 --elevation 24 --distance 4.2
 
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \

@@ -2492,6 +2492,12 @@ compound curved_rail(length: f32, rise: f32, tube_r: f32,
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // XY 平面の弧レール。両端 x=+-length/2・y=0、
     // 頂部 y=rise（椅子の笠木等）
+// 上記7部品には塗装済み変種 *_painted(..., color: vec3,
+// roughness: f32) がある（v0.77）。同じポートを返し、
+// 不透明度1の明示材質付き。単品配置の
+// geometry_material(..., 1.0, roughness) の定型を省く。
+// 複数部品を同材質でまとめて塗る場合は従来通り
+// geometry_material で一括する方が材質表も読みも良い
 
 // lib/furniture.scene — 造形家具一式（v0.70）。parts の
 // 部品で組んだ家具で、材質は色パラメータ（木／布／真鍮）、
@@ -2513,14 +2519,43 @@ compound cabinet(width: f32, depth: f32, height: f32,
     // 饅頭脚＋引き出し2杯（取っ手）＋框扉2枚（ノブ）＋
     // コーニス/台輪モールディング
 compound bookshelf_mesh(width: f32, depth: f32, height: f32,
-                        rows: i32, wood: vec3, seed: f32)
+                        rows: i32, slots: i32, wood: vec3,
+                        seed: f32)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 丸み棚板＋本の列（決定的パレット、傾いた本、花瓶）。
-    // seed で本の寸法・色が変わる（面数は不変）
+    // slots は1段の本スロット数（v0.77。内寸/slots が
+    // 0.10〜0.20 程度になるよう選ぶ。1.5m 幅で約10）。
+    // seed で本の寸法・色が変わる（面数は不変）。
+    // 面グループ由来パス frame / books / vase 付き
 compound floor_lamp(height: f32, brass: vec3, shade: vec3,
                     glow: vec3)
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // 回転体ベース＋真鍮ステム＋発光シェード（閉じた回転体）
+compound writing_desk(width: f32, depth: f32, height: f32,
+                      wood: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4,
+        seat_frame: mat4, width: f32, depth: f32,
+        height: f32)
+    // 書き物机（v0.77）：丸み天板＋モールディング幕板＋
+    // 旋盤脚＋引き出し3杯の台座（取っ手）＋浅い引き出し。
+    // seat_frame は椅子の置き場所（床・前面・机向き）。
+    // 面グループ由来パス top / legs / aprons / pedestal /
+    // drawers / handles 付き
+compound desk_chair(seat_h: f32, wood: vec3, leather: vec3,
+                    brass: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4,
+        seat_y: f32, seat_frame: mat4)
+    // デスクチェア（v0.77）：旋盤脚＋革クッション＋曲線
+    // 笠木＋真鍮フィニアル。前面 +Z（座る人が向く向き）。
+    // 面グループ由来パス frame / seat / back / finials 付き
+compound desk_lamp(height: f32, brass: vec3, shade: vec3,
+                   glow: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4,
+        head_frame: mat4)
+    // デスクランプ（v0.77）：回転体ベース＋弧アーム
+    // （+X へ届く）＋発光シェード＋電球。底面 y=0 で
+    // 机上に置く。面グループ由来パス base / arm / shade /
+    // bulb 付き
 
 ## 最小の実例
 

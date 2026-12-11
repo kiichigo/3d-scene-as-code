@@ -21,13 +21,16 @@ import "../lib/geometry.scene";
 
 // ----------------------------------------------------------------
 // Local compounds.  All return fully materialed geometry.
+// (v0.77: study_desk / study_chair renamed from writing_desk /
+// desk_chair, which moved into lib/furniture.scene; the local
+// versions stay as the experiment record.)
 // Origin at floor center, front +Z, unless noted.
 // ----------------------------------------------------------------
 
 // Writing desk: rounded top, molding aprons, turned legs, a
 // three-drawer pedestal on the right with swept pull handles,
 // one shallow drawer on the left.  Top surface y = 0.76.
-compound writing_desk(wood: vec3, brass: vec3)
+compound study_desk(wood: vec3, brass: vec3)
     -> (parts: geometry, top_y: f32) {
   let top = mat4_translation(vec3(0.0, 0.735, 0.0))
     * geometry_rounded_box(vec3(1.70, 0.05, 0.78), 0.02, 3.0);
@@ -79,7 +82,7 @@ compound writing_desk(wood: vec3, brass: vec3)
 // Desk chair: turned front legs, tall turned rear posts, leather
 // seat/back cushions, curved top rail, cylinder stretchers.
 // Seat top about y = 0.54, back top about y = 0.98.
-compound desk_chair(wood: vec3, leather: vec3, brass: vec3)
+compound study_chair(wood: vec3, leather: vec3, brass: vec3)
     -> (parts: geometry, top_y: f32) {
   let front_legs = collect i in range(2) {
     let sx = if i == 0 { 1.0 } else { -1.0 };
@@ -521,7 +524,7 @@ scene {
   let rug = mat4_translation(vec3(0.45, 0.0, -0.5))
     * rug_mesh().parts;
 
-  let desk = writing_desk(walnut, brass);
+  let desk = study_desk(walnut, brass);
   let desk_geo = mat4_translation(vec3(-0.55, 0.0, -1.55))
     * desk.parts;
   let props_geo = mat4_translation(vec3(-0.50, desk.top_y, -1.52))
@@ -532,12 +535,12 @@ scene {
     * mat4_rotation_y(-0.35)
     * mat4_scale(vec3(1.18, 1.18, 1.18)) * lamp.parts;
 
-  let chair = desk_chair(dark_wood, vec3(0.30, 0.13, 0.05),
+  let chair = study_chair(dark_wood, vec3(0.30, 0.13, 0.05),
                          brass);
   let chair_geo = mat4_translation(vec3(-0.55, 0.024, -0.82))
     * mat4_rotation_y(pi) * chair.parts;
 
-  let shelf = bookshelf_mesh(1.6, 0.34, 2.1, 4, dark_wood, 3.0);
+  let shelf = bookshelf_mesh(1.6, 0.34, 2.1, 4, 7, dark_wood, 3.0);
   let shelf_geo = mat4_translation(vec3(-2.15, 0.0, -0.9))
     * mat4_rotation_y(pi * 0.5) * shelf.parts;
 

@@ -190,3 +190,89 @@ compound curved_rail(length: f32, rise: f32, tube_r: f32,
           top_y: rise + tube_r,
           top_frame: mat4_translation(vec3(0.0, rise, 0.0)));
 }
+
+// Painted variants (v0.77): the same parts with an explicit
+// material (color + roughness, opacity 1) applied, for the
+// common single-part placement where wrapping the call in
+// geometry_material(..., 1.0, roughness) is pure boilerplate
+// (experiment 7 wrote that wrapper around parts calls
+// throughout). The unpainted originals stay: painting a whole
+// group of parts in one geometry_material call is still the
+// better form when several parts share a material (one entry
+// in the material table, and the grouping reads as the design
+// decision it is), and transparent / emissive parts need
+// geometry_material's full form anyway. Color parameters on
+// the base compounds were rejected: they would break every
+// existing call site (including experiment records) to save
+// the same wrapper the variants save.
+compound turned_leg_painted(height: f32, radius: f32,
+                            segments: f32, color: vec3,
+                            roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  let leg = turned_leg(height, radius, segments);
+  return (parts: geometry_material(leg.parts, color, 1.0,
+                                   roughness),
+          top_y: leg.top_y, top_frame: leg.top_frame);
+}
+
+compound bun_foot_painted(radius: f32, height: f32,
+                          segments: f32, color: vec3,
+                          roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  let foot = bun_foot(radius, height, segments);
+  return (parts: geometry_material(foot.parts, color, 1.0,
+                                   roughness),
+          top_y: foot.top_y, top_frame: foot.top_frame);
+}
+
+compound knob_painted(radius: f32, height: f32,
+                      segments: f32, color: vec3,
+                      roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  let k = knob(radius, height, segments);
+  return (parts: geometry_material(k.parts, color, 1.0,
+                                   roughness),
+          top_y: k.top_y, top_frame: k.top_frame);
+}
+
+compound pull_handle_painted(span: f32, rise: f32,
+                             tube_r: f32, segments: f32,
+                             color: vec3, roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4,
+        mount_span: f32) {
+  let handle = pull_handle(span, rise, tube_r, segments);
+  return (parts: geometry_material(handle.parts, color, 1.0,
+                                   roughness),
+          top_y: handle.top_y, top_frame: handle.top_frame,
+          mount_span: handle.mount_span);
+}
+
+compound molding_bar_painted(length: f32, height: f32,
+                             depth: f32, color: vec3,
+                             roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  let bar = molding_bar(length, height, depth);
+  return (parts: geometry_material(bar.parts, color, 1.0,
+                                   roughness),
+          top_y: bar.top_y, top_frame: bar.top_frame);
+}
+
+compound cushion_painted(size: vec3, radius: f32,
+                         segments: f32, color: vec3,
+                         roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  let c = cushion(size, radius, segments);
+  return (parts: geometry_material(c.parts, color, 1.0,
+                                   roughness),
+          top_y: c.top_y, top_frame: c.top_frame);
+}
+
+compound curved_rail_painted(length: f32, rise: f32,
+                             tube_r: f32, segments: f32,
+                             color: vec3, roughness: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4) {
+  let rail = curved_rail(length, rise, tube_r, segments);
+  return (parts: geometry_material(rail.parts, color, 1.0,
+                                   roughness),
+          top_y: rail.top_y, top_frame: rail.top_frame);
+}

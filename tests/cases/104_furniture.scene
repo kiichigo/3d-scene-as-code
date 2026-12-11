@@ -49,7 +49,7 @@ scene {
   assert "handles proud of the front"
     geometry_bounds_max(c.parts).z > 0.225;
 
-  let b = bookshelf_mesh(1.5, 0.34, 2.0, 4, oak, 11.0);
+  let b = bookshelf_mesh(1.5, 0.34, 2.0, 4, 7, oak, 11.0);
   assert "bookshelf closed" geometry_closed(b.parts);
   assert "bookshelf materialed"
     geometry_unmaterialed_face_count(b.parts) == 0.0;
@@ -59,7 +59,7 @@ scene {
     abs(geometry_bounds_min(b.parts).y) < 0.001;
   // a different seed recolors / resizes the books but the
   // frame and face budget stay
-  let b2 = bookshelf_mesh(1.5, 0.34, 2.0, 4, oak, 23.0);
+  let b2 = bookshelf_mesh(1.5, 0.34, 2.0, 4, 7, oak, 23.0);
   assert "bookshelf seed keeps face count"
     geometry_face_count(b2.parts)
       == geometry_face_count(b.parts);

@@ -2,6 +2,7 @@
 
 Types are 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
 | 'instances' | 'splats' | 'geometry' | 'field' | 'shape' | 'path'
+| 'prototypes'
 | ('struct', compound_name) | ('array', elem) with elem in
 'f32' | 'i32' | 'vec3' | 'mat4'.
 'shape' (v0.51) is a shape name as a value and 'path' (v0.52) a
@@ -42,6 +43,16 @@ claimed to be a frame) and mat4_of(frame) extracts the matrix.
 Which space a frame lives in (local vs world) is still not in
 the type; see DESIGN.md for why nominal spaces and unit types
 were not adopted and what would change that.
+'prototypes' (v0.94) is an immutable shape-name -> geometry
+binding table, built with prototypes_empty / prototypes_bind
+and applied at the conversion site:
+instances_to_geometry(parts, table) bakes each bound shape's
+prototype geometry (modelled in unit-box space) under the
+element transform instead of the unit box; unbound shapes stay
+boxes. The binding is a value, never a global registry, so a
+shape name's meaning stays local to where the table is applied
+and variants are just other tables. Rebinding a shape replaces
+the earlier entry (the chain reads in order, last wins).
 'i32' (v0.34) is the integer type for counts, step numbers and
 indices -- the values that used to be f32 with round() bridging.
 Integer-form literals (`4`) are contextually typed: i32 where an
@@ -233,7 +244,14 @@ BUILTINS = {
     # one-way bridge that lets box parts merge with mesh parts
     # and be verified / exported as a single geometry. The
     # reverse direction does not exist.
-    "instances_to_geometry": [(["instances"], "geometry")],
+    # The two-argument form (v0.94) takes a prototypes table:
+    # bound shapes bake their prototype geometry under the
+    # element transform, unbound shapes stay unit boxes.
+    "instances_to_geometry": [(["instances"], "geometry"),
+                              (["instances", "prototypes"],
+                               "geometry")],
+    "prototypes_empty": [([], "prototypes")],
+    "prototypes_count": [(["prototypes"], "f32")],
     # Queries over a part set (v0.7): axis-aligned bounds of the
     # transformed unit boxes. Empty set: min = +inf, max = -inf.
     "instances_bounds_min": [(["instances"], "vec3")],
@@ -562,6 +580,10 @@ BUILTINS = {
 #   geometry_count_path(mesh, "room/armchair")    -> f32
 #       (face-group provenance paths, v0.75; same naming and
 #        segment-boundary selection semantics as instances)
+#   prototypes_bind(table, "shape", geometry) -> prototypes
+#   prototypes_has(table, "shape") -> bool
+#       (prototype binding table, v0.94; rebinding a shape
+#        replaces the earlier entry, last wins)
 SPECIAL_BUILTINS = {"array_len", "instances_one",
                     "instances_one_material", "instances_filter",
                     "instances_without", "instances_rename",
@@ -571,7 +593,8 @@ SPECIAL_BUILTINS = {"array_len", "instances_one",
                     "instances_count_path",
                     "geometry_prefix", "geometry_prefix_numbered",
                     "geometry_filter_path", "geometry_without_path",
-                    "geometry_count_path"}
+                    "geometry_count_path",
+                    "prototypes_bind", "prototypes_has"}
 ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
 
 # Shape names appear in machine-readable output lines, so they must not
@@ -1025,6 +1048,13 @@ class Checker:
                         "field_to_geometry(<expr>, min, max, cells) "
                         "to extract a mesh",
                         stmt.expr.line, stmt.expr.col)
+                if ty == "prototypes":
+                    raise CompileError(
+                        "output does not accept a prototypes value; "
+                        "apply it with instances_to_geometry(parts, "
+                        "table) or use prototypes_count(<expr>) "
+                        "for its size",
+                        stmt.expr.line, stmt.expr.col)
                 if is_array(ty):
                     raise CompileError(
                         f"output does not accept an array value "
@@ -1422,8 +1452,8 @@ class Checker:
                     f"of numbers (f32/i32/bool/vec3/mat4, f32[]/i32[]/"
                     f"vec3[]/mat4[], or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
-                    f"instances/splats/geometry/field/shape/path "
-                    f"cannot be checkpoint-cached",
+                    f"instances/splats/geometry/field/shape/path/"
+                    f"prototypes cannot be checkpoint-cached",
                     expr.initial.line, expr.initial.col)
             captured = []
             self._free_vars(expr.body, {expr.var, expr.state_var},
@@ -1710,6 +1740,35 @@ class Checker:
             self._check_shape_arg(expr.name, shape_arg, env)
             return "f32" if expr.name == "instances_count_shape" \
                 else "instances"
+        if expr.name in ("prototypes_bind", "prototypes_has"):
+            want = 3 if expr.name == "prototypes_bind" else 2
+            if len(expr.args) != want:
+                raise CompileError(
+                    f"{expr.name} takes {want} arguments "
+                    + ("(table, \"shape_name\", geometry)"
+                       if want == 3 else "(table, \"shape_name\")")
+                    + f", got {len(expr.args)}",
+                    expr.line, expr.col)
+            table_ty = self._check_expr(expr.args[0], env)
+            if table_ty != "prototypes":
+                raise CompileError(
+                    f"{expr.name} expects a prototypes value as "
+                    f"its first argument, got "
+                    f"{type_name(table_ty)}; build one with "
+                    f"prototypes_empty() and prototypes_bind(...)",
+                    expr.args[0].line, expr.args[0].col)
+            self._check_shape_arg(expr.name, expr.args[1], env)
+            if want == 3:
+                geom_ty = self._check_expr(expr.args[2], env)
+                if geom_ty != "geometry":
+                    raise CompileError(
+                        f"prototypes_bind expects a geometry "
+                        f"prototype (modelled in unit-box space, "
+                        f"-0.5..0.5) as its third argument, got "
+                        f"{type_name(geom_ty)}",
+                        expr.args[2].line, expr.args[2].col)
+                return "prototypes"
+            return "bool"
         if expr.name in self.compounds:
             comp = self.compounds[expr.name]
             if any(e is not None for e in expr.arg_names):

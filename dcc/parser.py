@@ -7,7 +7,7 @@ Grammar (v0.6):
   compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
   ports      := IDENT ':' type (',' IDENT ':' type)*
   type       := 'f32' | 'i32' | 'bool' | 'vec3' | 'mat4' | 'frame'
-              | 'instances' | 'splats' | 'geometry' | 'field'
+              | 'instances' | 'splats' | 'geometry' | 'field' | 'prototypes'
               | 'shape' | 'path'
                 -- frame (v0.60): a rigid connection frame (origin
                    + orthonormal axes, +Z front / +Y up), a type
@@ -101,7 +101,8 @@ from .lexer import CompileError, KEYWORDS
 from . import ast_nodes as A
 
 TYPES = {"f32", "i32", "bool", "vec3", "mat4", "frame", "instances",
-         "splats", "geometry", "field", "shape", "path"}
+         "splats", "geometry", "field", "shape", "path",
+         "prototypes"}
 ARRAY_ELEM_TYPES = {"f32", "i32", "vec3", "mat4"}
 
 
@@ -202,6 +203,7 @@ class Parser:
                 self.error(
                     f"expected a type (f32, i32, bool, vec3, mat4, frame, "
                     "instances, splats, geometry, field, shape, path, "
+                    "prototypes, "
                     "or f32[] / i32[] / "
                     "vec3[] / mat4[]), "
                     f"got '{tt.text}'", tt)

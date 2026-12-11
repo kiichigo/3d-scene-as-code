@@ -187,6 +187,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `field` | 符号付き距離場の不変な式木（点→距離。内部で負）。抽出して geometry になる |
 | `shape` | 形状名の値（v0.51）。文字列リテラルでのみ構築し、受け渡しと比較だけができる |
 | `path` | 由来パスの値（v0.52）。同上。`shape` とは別型で、互いに混ざらない |
+| `prototypes` | 形状名→geometry の束縛表の不変値（v0.94）。`instances_to_geometry(parts, table)` で適用する |
 | `f32[]` / `i32[]` / `vec3[]` / `mat4[]` | 数値・ベクトル・行列の不変リスト（v0.27）。要素型はこの4つだけ |
 
 演算子（これ以外は無い）：
@@ -215,6 +216,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 - `field`: `+`（union＝距離の min）、`mat4 * field`（ドメイン変換）
 - 配列: `+`（連結。要素型が同じ場合のみ）、`a[i]`（添字）
 - `shape` / `path`: `== !=` のみ（名前の一致）。連結等の文字列操作は無い
+- `prototypes`: 演算子は無い。構築は `prototypes_empty` /
+  `prototypes_bind`、適用は `instances_to_geometry(parts, table)`
 
 定数：`pi`、`tau`（f32）。
 
@@ -1415,6 +1418,58 @@ closed / 材質カバレッジ / 由来パスの部分選択）で統一され�
 `examples/garden_mesh.scene`（石灯籠の笠＝回転体・宝珠＝球・
 松の幹＝掃引・葉＝潰した球と、箱部品の砂利・垣根・灯籠本体）。
 
+### プロトタイプ束縛（v0.94）
+
+`prototypes` 型は形状名→geometry の束縛表で、
+`instances_to_geometry(parts, table)` の2引数形で適用する。
+束縛された形状名の要素は単位箱ではなくプロトタイプ
+geometry を要素トランスフォームの下でベイクし、束縛の無い
+形状は従来通り箱になる。
+
+```text
+let table = prototypes_bind(
+  prototypes_bind(prototypes_empty(), "leg", leg_proto),
+  "seat", seat_proto);
+let mesh = instances_to_geometry(parts, table);
+```
+
+- **束縛は値**。全体登録（形状名の意味がシーン全体で
+  決まる形）は無い。同じ `"leg"` が場面ごとに違う実体に
+  なってよく、バリエーションは別の表を同じ部品集合に
+  適用すること。表はコンパウンドのポートで受け渡しできる。
+- **プロトタイプは単位箱空間で造形する**（-0.5〜0.5）。
+  要素トランスフォームは配置と寸法を兼ねるので、箱のときと
+  同じ変換がそのまま実体を形作る（脚要素のスケール
+  (0.04, 0.45, 0.04) が単位高さの旋盤脚をその脚にする）。
+  立方体へのクランプはしない：はみ出しは著者の造形判断で、
+  instances 側の bounds / 干渉は束縛の有無によらず箱
+  プロキシのまま（正確な bounds はベイク後の geometry 側）。
+  `lib/parts.scene` の部品は y=0 に立つので、中心へ
+  -0.5 ずらしてから束縛するのが定型。
+- **再束縛は置き換え**（鎖は順に読み、後が勝つ）。
+  入力の表は変わらない（値意味論）。要素に無い形状名への
+  束縛はベイク時に何もしない（`instances_filter` の
+  不在と同じ）。空の geometry を束縛するとその要素は
+  消える（抑制の明示形）。
+- **材質**：要素の明示材質はプロトタイプの全面を上書き
+  する（形状名で塗る定型がそのまま効く）。材質なし要素は
+  プロトタイプ自身の面材質を保持する。
+- **由来パス**：要素の完全名が面グループパスになり、
+  プロトタイプ内部のパスはその下に入る
+  （`room/chair1/leg/outer`）。UV は保持され、使われた
+  プロトタイプのどれかに UV があれば結果にも付き、
+  箱要素は (0, 0) で埋まる（マージと同じ規則）。
+  鏡像変換では巻き方向が反転する。
+- 要素順と要素内の面順は保持され、頂点は要素ごとに複製
+  される（共有しない）。面数は単純な和で予算が読める。
+- `prototypes_count(table)` / `prototypes_has(table, "leg")`
+  で束縛を assert できる。
+
+実例は `examples/prototype_dining.scene`（箱の椅子4脚と机を
+旋盤脚・クッション座面・モールディング笠木・丸み天板で
+ベイク。引き出しと床は未束縛で箱のまま。59要素が
+箱ベイク708面→17,348面、assert 14件）。
+
 ### スキニング（頂点ウェイトによるメッシュ変形、v0.31）
 
 線形ブレンドスキニングを値の操作として書く。意味は明示的で、
@@ -1962,6 +2017,14 @@ instances_transparent_count(a) -> f32  // 不透明度1未満の要素数
 instances_max_emissive(a) -> f32       // 発光成分の最大値（無ければ0）
 instances_min_opacity(a) -> f32        // 不透明度の最小値（材質なし・空は1）
 instances_to_geometry(a) -> geometry   // 箱部品をメッシュにベイク（v0.59）
+instances_to_geometry(a, table: prototypes) -> geometry
+    // 束縛された形状はプロトタイプ実体でベイク（v0.94）。
+    // 未束縛は箱。プロトタイプは単位箱空間で造形する
+prototypes_empty() -> prototypes       // 空の束縛表（v0.94）
+prototypes_bind(table, name: shape, proto: geometry) -> prototypes
+    // 形状名に実体を束縛（再束縛は置き換え、後が勝つ）
+prototypes_count(table) -> f32         // 束縛の個数
+prototypes_has(table, name: shape) -> bool  // 束縛があるか
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32

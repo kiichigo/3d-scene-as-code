@@ -1,0 +1,107 @@
+// prototypes (v0.94): shape-name -> geometry binding as a value.
+// instances_to_geometry(parts, table) bakes bound shapes as their
+// prototype geometry (unit-box space) under the element transform;
+// unbound shapes stay unit boxes. Rebinding replaces (last wins),
+// the input table is unchanged, an explicit element material
+// overrides prototype faces, an unmaterialed element keeps the
+// prototype's materials, internal prototype paths nest under the
+// element's full name, UVs carry through, mirror transforms flip
+// winding, and an empty prototype suppresses the element.
+compound bake_with(parts: instances, table: prototypes)
+    -> (mesh: geometry) {
+  return instances_to_geometry(parts, table);
+}
+
+scene {
+  // leg: scale (0.1, 1, 0.1) at origin, explicit red material.
+  // knob: unmaterialed, mirrored, at x = 2.
+  // top: unbound (stays a box), unmaterialed, at y = 0.6.
+  // ghost: bound to the empty geometry (suppressed).
+  let parts = instances_prefix(
+      instances_one_material("leg",
+        mat4_scale(vec3(0.1, 1.0, 0.1)),
+        vec3(0.8, 0.2, 0.1), 1.0, 0.3), "chair")
+    + instances_one("knob",
+        mat4_translation(vec3(2.0, 0.0, 0.0))
+          * mat4_scale(vec3(-0.2, 0.2, 0.2)))
+    + instances_one("top",
+        mat4_translation(vec3(0.0, 0.6, 0.0)))
+    + instances_one("ghost", mat4_identity());
+
+  // leg prototype: 12-sided cylinder r=0.5 h=1 (48 faces),
+  // painted blue -- the element's red must override it.
+  let leg_proto = geometry_material(
+    geometry_cylinder(0.5, 1.0, 12.0), vec3(0.1, 0.2, 0.8),
+    1.0, 0.5);
+  // knob prototype: sphere r=0.5 (8x4 -> 48 faces) with its own
+  // green material, an internal path, and spherical UVs.
+  let knob_proto = geometry_prefix(
+    geometry_material(
+      geometry_uv_spherical(geometry_sphere(0.5, 8.0, 4.0)),
+      vec3(0.1, 0.7, 0.2), 1.0, 0.4),
+    "ball");
+
+  let shape_name = "leg";
+  let table0 = prototypes_bind(prototypes_empty(), shape_name,
+                               leg_proto);
+  let table = prototypes_bind(
+    prototypes_bind(table0, "knob", knob_proto),
+    "ghost", geometry_empty());
+  // rebinding replaces: count stays 3, and table0 is unchanged
+  let rebound = prototypes_bind(table, "leg",
+                                geometry_box(vec3(1.0, 1.0, 1.0)));
+  output prototypes_count(table0);        // 1
+  output prototypes_count(table);         // 3
+  output prototypes_count(rebound);       // 3 (replace, not add)
+  output prototypes_has(table, "leg");    // 1
+  output prototypes_has(table, "top");    // 0 (unbound = box)
+  output prototypes_has(table0, "knob");  // 0 (value semantics)
+
+  let mesh = bake_with(parts, table).mesh;
+  // faces: leg cylinder 48 + knob sphere 48 + top box 12 + ghost 0
+  output geometry_face_count(mesh);       // 108
+  // vertices: cylinder 26 + sphere 26 + 5 UV seam duplicates
+  // (v0.89) + box 8
+  output geometry_vertex_count(mesh);     // 65
+  // volume: leg 12-gon prism (3 * 0.05^2 * 1 = 0.0075)
+  //   + knob sphere r=0.1 tessellated, mirrored (positive)
+  //   + top unit box 1
+  output geometry_volume(mesh);
+  assert "mirror keeps volume positive"
+    geometry_volume(mesh) > 1.0075;
+  assert "leg prototype is watertight"
+    geometry_closed(geometry_filter_path(mesh, "chair/leg"));
+  // the knob's UV seam split (v0.89) opens its shell, as with
+  // any UV-assigned geometry; closedness is checked pre-UV
+  assert "uv seam split opens the knob"
+    !geometry_closed(geometry_filter_path(mesh, "knob"));
+  // materials: leg red (element wins) 48 + knob green (kept) 48
+  //   + top unmaterialed 12
+  output geometry_material_face_count(mesh);    // 96
+  output geometry_unmaterialed_face_count(mesh); // 12
+  // provenance: element full names, prototype path nested
+  output geometry_count_path(mesh, "chair/leg");     // 48
+  output geometry_count_path(mesh, "knob/ball");     // 48
+  output geometry_count_path(mesh, "top");           // 12
+  output geometry_unpathed_face_count(mesh);         // 0
+  // UV attribute survives from the knob prototype
+  output geometry_has_uv(mesh);                      // 1
+  // bounds: knob sphere reaches x = 2.1, top box y = 1.1
+  assert "bounds from prototypes, not boxes"
+    abs(geometry_bounds_max(mesh).x - 2.1) < 0.000001
+    && abs(geometry_bounds_max(mesh).y - 1.1) < 0.000001;
+
+  // the rebound table bakes the leg as a box again: 12 faces
+  // instead of 48, everything else the same
+  let mesh2 = instances_to_geometry(parts, rebound);
+  output geometry_face_count(mesh2);      // 72
+
+  // an empty table is the plain box bake
+  let mesh3 = instances_to_geometry(parts, prototypes_empty());
+  output geometry_face_count(mesh3);      // 48 = 4 * 12
+  assert "empty table equals plain bake"
+    geometry_volume(mesh3)
+      == geometry_volume(instances_to_geometry(parts));
+
+  geometry "mesh" mesh;
+}

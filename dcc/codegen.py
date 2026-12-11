@@ -68,6 +68,7 @@ IR_TYPE = {
     "field": "ptr",
     "shape": "ptr",
     "path": "ptr",
+    "prototypes": "ptr",
 }
 
 
@@ -234,6 +235,11 @@ class Codegen:
             "declare float @rt_instances_max_emissive(ptr)",
             "declare float @rt_instances_min_opacity(ptr)",
             "declare ptr @rt_instances_to_geometry(ptr)",
+            "declare ptr @rt_instances_to_geometry_bound(ptr, ptr)",
+            "declare ptr @rt_prototypes_empty()",
+            "declare ptr @rt_prototypes_bind(ptr, ptr, ptr)",
+            "declare float @rt_prototypes_count(ptr)",
+            "declare i32 @rt_prototypes_has(ptr, ptr)",
             "declare ptr @rt_instances_filter(ptr, ptr)",
             "declare ptr @rt_instances_without(ptr, ptr)",
             "declare ptr @rt_instances_rename(ptr, ptr, ptr)",
@@ -1574,6 +1580,21 @@ class Codegen:
                 fb.emit(f"{t} = call float @rt_instances_count_shape"
                         f"(ptr {parts}, ptr {gname})")
             return t
+        if expr.name in ("prototypes_bind", "prototypes_has"):
+            table = self.gen_expr(fb, expr.args[0], env)
+            gname = self.gen_expr(fb, expr.args[1], env)
+            if expr.name == "prototypes_has":
+                t = fb.fresh("has")
+                fb.emit(f"{t} = call i32 @rt_prototypes_has"
+                        f"(ptr {table}, ptr {gname})")
+                b = fb.fresh("hasb")
+                fb.emit(f"{b} = icmp ne i32 {t}, 0")
+                return b
+            geom = self.gen_expr(fb, expr.args[2], env)
+            t = fb.fresh("prototypes")
+            fb.emit(f"{t} = call ptr @rt_prototypes_bind"
+                    f"(ptr {table}, ptr {gname}, ptr {geom})")
+            return t
         args = [self.gen_expr(fb, a, env) for a in expr.args]
         name = expr.name
         if name in self.compounds:
@@ -2041,13 +2062,20 @@ class Codegen:
             fb.emit(call + ")")
             return t
         if name == "instances_to_geometry":
-            # (instances) -> geometry (v0.59): bake unit boxes
+            # (instances) -> geometry (v0.59): bake unit boxes;
+            # (instances, prototypes) -> geometry (v0.94): bound
+            # shapes bake their prototype geometry instead
             t = fb.fresh("geom")
-            fb.emit(f"{t} = call ptr @rt_instances_to_geometry"
-                    f"(ptr {args[0]})")
+            if len(args) == 2:
+                fb.emit(f"{t} = call ptr "
+                        f"@rt_instances_to_geometry_bound"
+                        f"(ptr {args[0]}, ptr {args[1]})")
+            else:
+                fb.emit(f"{t} = call ptr @rt_instances_to_geometry"
+                        f"(ptr {args[0]})")
             return t
         if name in ("instances_empty", "splats_empty", "geometry_empty",
-                    "field_empty"):
+                    "field_empty", "prototypes_empty"):
             t = fb.fresh("empty")
             fb.emit(f"{t} = call ptr @rt_{name}()")
             return t
@@ -2081,7 +2109,8 @@ class Codegen:
                     "geometry_min_opacity",
                     "geometry_pathed_face_count",
                     "geometry_unpathed_face_count",
-                    "geometry_volume"):
+                    "geometry_volume",
+                    "prototypes_count"):
             t = fb.fresh("count")
             fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]})")
             return t

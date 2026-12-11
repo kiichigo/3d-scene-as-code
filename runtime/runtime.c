@@ -4865,6 +4865,76 @@ RtGeometry *rt_geometry_rounded_box(float sx, float sy, float sz,
     return gb_finish(&b);
 }
 
+/* ---- prototypes values (v0.94) ---- */
+
+/* A prototypes value is an immutable shape-name -> geometry
+ * binding table: the minimal form of prototype binding. The
+ * binding lives in a value the author builds and passes to
+ * instances_to_geometry(parts, table), never in a global
+ * registry, so a shape name's meaning stays local to the
+ * conversion site (the same "leg" can bake to a turned leg in
+ * one scene and stay a box in another, and two tables can be
+ * applied to the same part set for variants). Binding a shape
+ * that is already bound replaces the earlier entry -- the
+ * chain reads in order, last wins, like an explicit override
+ * application; the input table is unchanged (value semantics).
+ * A binding for a shape no element carries is a no-op at bake
+ * time, like instances_filter on a missing name. */
+typedef struct {
+    const char *shape;
+    RtGeometry *geom;
+} RtPrototype;
+
+typedef struct {
+    int count;
+    RtPrototype *items;
+} RtPrototypes;
+
+static RtPrototypes *prototypes_alloc(int count) {
+    RtPrototypes *r = arena_alloc(sizeof(RtPrototypes));
+    r->count = count;
+    r->items = count
+        ? arena_alloc(sizeof(RtPrototype) * (size_t)count) : NULL;
+    return r;
+}
+
+RtPrototypes *rt_prototypes_empty(void) {
+    return prototypes_alloc(0);
+}
+
+static int prototypes_find(RtPrototypes *t, const char *shape) {
+    if (!t)
+        return -1;
+    for (int i = 0; i < t->count; i++)
+        if (strcmp(t->items[i].shape, shape) == 0)
+            return i;
+    return -1;
+}
+
+RtPrototypes *rt_prototypes_bind(RtPrototypes *t,
+                                 const char *shape,
+                                 RtGeometry *geom) {
+    int at = prototypes_find(t, shape);
+    RtPrototypes *r =
+        prototypes_alloc(t->count + (at < 0 ? 1 : 0));
+    if (t->count)
+        memcpy(r->items, t->items,
+               sizeof(RtPrototype) * (size_t)t->count);
+    if (at < 0)
+        at = t->count;
+    r->items[at].shape = shape;
+    r->items[at].geom = geom;
+    return r;
+}
+
+float rt_prototypes_count(RtPrototypes *t) {
+    return (float)t->count;
+}
+
+int rt_prototypes_has(RtPrototypes *t, const char *shape) {
+    return prototypes_find(t, shape) >= 0;
+}
+
 /* instances_to_geometry(a) -> geometry (v0.59): bake a part set
  * into a mesh. Each element is the unit box (-0.5..0.5) under its
  * transform -- the same box instances_bounds / the views use --
@@ -4886,63 +4956,155 @@ RtGeometry *rt_geometry_rounded_box(float sx, float sy, float sz,
  * one-way bridge that lets box parts merge with mesh parts
  * (sphere / lathe / ...) into a single geometry value that one
  * set of queries (bounds / volume / closed / material coverage)
- * and one export cover; there is no geometry -> instances. */
-RtGeometry *rt_instances_to_geometry(RtInstances *a) {
-    RtGeometry *g = geometry_alloc(a->count * 8, a->count * 12);
+ * and one export cover; there is no geometry -> instances.
+ *
+ * instances_to_geometry(a, prototypes) (v0.94): an element whose
+ * shape name is bound in the table bakes its prototype geometry
+ * under the element transform instead of the unit box; unbound
+ * shapes stay boxes. The prototype is modelled in unit-box
+ * space (-0.5..0.5, the space the box occupies), so the element
+ * transform -- placement and dimensions together, exactly as
+ * for the box -- shapes it: a leg element scaled (0.04, 0.45,
+ * 0.04) stretches a unit-height turned leg to that leg. Nothing
+ * clamps the prototype to the cube; staying inside is the
+ * author's modelling convention, and instances-side bounds /
+ * interference remain the box proxy either way (the baked
+ * geometry's bounds are the exact ones). An explicit element
+ * material overrides every prototype face (paint-by-shape
+ * keeps working); an unmaterialed element keeps the
+ * prototype's own face materials. The element's full name is
+ * the face-group path, with the prototype's internal paths
+ * nested under it ("room/chair1/leg/outer"). UVs are carried
+ * through; if any used prototype has UVs the result has the
+ * attribute and box elements fill (0, 0), as in merge. An empty
+ * prototype geometry suppresses the element entirely. Element
+ * order and, within an element, prototype face order are
+ * preserved; vertices are duplicated per element (no sharing),
+ * so face count is the plain sum the author can budget. */
+static RtGeometry *instances_bake(RtInstances *a,
+                                  RtPrototypes *table) {
     static const int faces[6][4] = {
         {0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1},
         {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3},
     };
+    int vtotal = 0, ftotal = 0, has_uv = 0;
+    for (int e = 0; e < a->count; e++) {
+        int at = prototypes_find(table, a->items[e].shape);
+        if (at >= 0) {
+            RtGeometry *proto = table->items[at].geom;
+            vtotal += proto->vcount;
+            ftotal += proto->fcount;
+            has_uv = has_uv || proto->has_uv;
+        } else {
+            vtotal += 8;
+            ftotal += 12;
+        }
+    }
+    RtGeometry *g = geometry_alloc_uv(vtotal, ftotal, has_uv);
+    int vbase = 0, fbase = 0;
     for (int e = 0; e < a->count; e++) {
         const RtInst *it = &a->items[e];
         const float *m = it->m;
-        float *verts = &g->verts[3 * 8 * e];
-        /* corner index bits: x*4 + y*2 + z, as in rt_geometry_box */
-        for (int i = 0; i < 8; i++) {
-            float p[3] = {(i & 4) ? 0.5f : -0.5f,
-                          (i & 2) ? 0.5f : -0.5f,
-                          (i & 1) ? 0.5f : -0.5f};
-            for (int row = 0; row < 3; row++) {
-                float acc = m[12 + row];
-                for (int col = 0; col < 3; col++)
-                    acc += m[col * 4 + row] * p[col];
-                verts[3 * i + row] = acc;
-            }
-        }
         float det =
             m[0] * (m[5] * m[10] - m[9] * m[6]) -
             m[4] * (m[1] * m[10] - m[9] * m[2]) +
             m[8] * (m[1] * m[6] - m[5] * m[2]);
+        const char *full = it->path
+            ? path_join(it->path, it->shape) : it->shape;
         int slot = -1;
-        int pslot = geometry_add_path(
-            g, it->path ? path_join(it->path, it->shape)
-                        : it->shape);
         if (it->has_material)
             slot = geometry_add_material(
                 g, material_make(it->color[0], it->color[1],
                                  it->color[2], it->opacity,
                                  it->roughness, it->emissive[0],
                                  it->emissive[1], it->emissive[2]));
-        int base = 8 * e;
-        int *out_faces = &g->faces[3 * 12 * e];
-        for (int i = 0; i < 6; i++) {
-            int quad[4] = {base + faces[i][0], base + faces[i][1],
-                           base + faces[i][2], base + faces[i][3]};
-            /* triangles (0,1,2) and (0,2,3), as gb_quad; mirror
-             * flips each triangle's winding */
-            int tri[2][3] = {{quad[0], quad[1], quad[2]},
-                             {quad[0], quad[2], quad[3]}};
-            for (int t = 0; t < 2; t++) {
-                int f = 2 * i + t;
-                out_faces[3 * f] = tri[t][0];
-                out_faces[3 * f + 1] = det < 0 ? tri[t][2] : tri[t][1];
-                out_faces[3 * f + 2] = det < 0 ? tri[t][1] : tri[t][2];
-                g->face_mat[12 * e + f] = slot;
-                g->face_path[12 * e + f] = pslot;
+        int at = prototypes_find(table, it->shape);
+        if (at < 0) {
+            float *verts = &g->verts[3 * vbase];
+            /* corner index bits: x*4 + y*2 + z, as in
+             * rt_geometry_box */
+            for (int i = 0; i < 8; i++) {
+                float p[3] = {(i & 4) ? 0.5f : -0.5f,
+                              (i & 2) ? 0.5f : -0.5f,
+                              (i & 1) ? 0.5f : -0.5f};
+                for (int row = 0; row < 3; row++) {
+                    float acc = m[12 + row];
+                    for (int col = 0; col < 3; col++)
+                        acc += m[col * 4 + row] * p[col];
+                    verts[3 * i + row] = acc;
+                }
             }
+            int pslot = geometry_add_path(g, full);
+            int *out_faces = &g->faces[3 * fbase];
+            for (int i = 0; i < 6; i++) {
+                int quad[4] = {vbase + faces[i][0],
+                               vbase + faces[i][1],
+                               vbase + faces[i][2],
+                               vbase + faces[i][3]};
+                /* triangles (0,1,2) and (0,2,3), as gb_quad;
+                 * mirror flips each triangle's winding */
+                int tri[2][3] = {{quad[0], quad[1], quad[2]},
+                                 {quad[0], quad[2], quad[3]}};
+                for (int t = 0; t < 2; t++) {
+                    int f = 2 * i + t;
+                    out_faces[3 * f] = tri[t][0];
+                    out_faces[3 * f + 1] =
+                        det < 0 ? tri[t][2] : tri[t][1];
+                    out_faces[3 * f + 2] =
+                        det < 0 ? tri[t][1] : tri[t][2];
+                    g->face_mat[fbase + f] = slot;
+                    g->face_path[fbase + f] = pslot;
+                }
+            }
+            vbase += 8;
+            fbase += 12;
+        } else {
+            RtGeometry *proto = table->items[at].geom;
+            for (int i = 0; i < proto->vcount; i++) {
+                const float *p = &proto->verts[3 * i];
+                float *q = &g->verts[3 * (vbase + i)];
+                for (int row = 0; row < 3; row++) {
+                    float acc = m[12 + row];
+                    for (int col = 0; col < 3; col++)
+                        acc += m[col * 4 + row] * p[col];
+                    q[row] = acc;
+                }
+            }
+            geometry_copy_uvs(g, vbase, proto);
+            for (int i = 0; i < proto->fcount; i++) {
+                int x = proto->faces[3 * i];
+                int y = proto->faces[3 * i + 1];
+                int z = proto->faces[3 * i + 2];
+                g->faces[3 * (fbase + i)] = vbase + x;
+                g->faces[3 * (fbase + i) + 1] =
+                    vbase + (det < 0 ? z : y);
+                g->faces[3 * (fbase + i) + 2] =
+                    vbase + (det < 0 ? y : z);
+                if (it->has_material) {
+                    g->face_mat[fbase + i] = slot;
+                } else if (proto->face_mat[i] >= 0) {
+                    g->face_mat[fbase + i] = geometry_add_material(
+                        g, proto->materials[proto->face_mat[i]]);
+                }
+                const char *inner = proto->face_path[i] >= 0
+                    ? proto->paths[proto->face_path[i]] : NULL;
+                g->face_path[fbase + i] = geometry_add_path(
+                    g, inner ? path_join(full, inner) : full);
+            }
+            vbase += proto->vcount;
+            fbase += proto->fcount;
         }
     }
     return g;
+}
+
+RtGeometry *rt_instances_to_geometry(RtInstances *a) {
+    return instances_bake(a, NULL);
+}
+
+RtGeometry *rt_instances_to_geometry_bound(RtInstances *a,
+                                           RtPrototypes *table) {
+    return instances_bake(a, table);
 }
 
 RtGeometry *rt_geometry_sphere(float radius, float segments, float rings) {

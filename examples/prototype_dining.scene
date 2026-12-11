@@ -1,0 +1,107 @@
+// Prototype binding (v0.94): the box chair (lib/chair.scene) and
+// desk (lib/desk.scene) stay instances values -- placement,
+// painting, provenance paths, interference checks all work on
+// the part set as before -- and one prototypes table, applied
+// at the bake, turns every bound shape kind into its modelled
+// geometry: chair legs and back posts become turned legs, the
+// seat a cushion, back slats molding bars, stretchers rounded
+// bars, desk legs turned legs, the desk top a rounded slab.
+// The drawer and the floor have no binding and stay boxes.
+//
+// Prototypes are modelled in unit-box space (-0.5..0.5): the
+// lib/parts compounds rest on y = 0, so each is shifted down by
+// half its unit height to centre it in the cube the element
+// transform scales. The same turned-leg prototype serves both
+// "leg" and "desk_leg" -- the binding is by shape name, and
+// the table is a value a compound can return.
+
+import "../lib/chair.scene";
+import "../lib/desk.scene";
+import "../lib/parts.scene";
+import "../lib/paint.scene";
+
+compound dining_prototypes() -> (table: prototypes) {
+  let turned = mat4_translation(vec3(0.0, -0.5, 0.0))
+    * turned_leg(1.0, 0.5, 16.0).parts;
+  let seat = mat4_translation(vec3(0.0, -0.5, 0.0))
+    * cushion(vec3(1.0, 1.0, 1.0), 0.22, 3.0).parts;
+  // molding_bar is centred in y and runs z = 0..depth
+  let slat = mat4_translation(vec3(0.0, 0.0, -0.5))
+    * molding_bar(1.0, 1.0, 1.0).parts;
+  let bar = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.5, 2.0);
+  let top = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.15, 3.0);
+  let t = prototypes_bind(prototypes_empty(), "leg", turned);
+  let t2 = prototypes_bind(t, "back_post", turned);
+  let t3 = prototypes_bind(t2, "desk_leg", turned);
+  let t4 = prototypes_bind(t3, "seat", seat);
+  let t5 = prototypes_bind(t4, "back_slat", slat);
+  let t6 = prototypes_bind(t5, "stretcher", bar);
+  return prototypes_bind(t6, "desk_top", top);
+}
+
+scene {
+  note "prototypes"
+    "box chair/desk part sets baked through a prototypes table";
+  note "unbound" "desk_drawer and floor stay unit boxes";
+
+  let wood = vec3(0.20, 0.10, 0.045);
+  let fabric = vec3(0.26, 0.34, 0.26);
+  let floor_color = vec3(0.42, 0.32, 0.20);
+
+  // four chairs around the desk, two per long side, facing it
+  let chairs = collect i in range(4.0) {
+    let sx = if mod(i, 2.0) == 0.0 { -0.40 } else { 0.40 };
+    let sz = if i < 2.0 { -0.78 } else { 0.78 };
+    let yaw = if i < 2.0 { 0.0 } else { pi };
+    let one = paint_shape(
+      instances_color(chair(0.46, 0.44, 0.45, 0.45).parts,
+                      wood),
+      "seat", fabric, 1.0, 0.92).parts;
+    instances_prefix_numbered(
+      mat4_translation(vec3(sx, 0.0, sz))
+        * mat4_rotation_y(yaw) * one,
+      "chairs/chair", i + 1.0)
+  };
+  let table_parts = instances_prefix(
+    instances_color(desk(1.4, 0.9, 0.72).parts, wood), "desk");
+  let floor = instances_prefix(
+    instances_one_material("floor",
+      mat4_translation(vec3(0.0, -0.025, 0.0))
+        * mat4_scale(vec3(3.2, 0.05, 2.6)),
+      floor_color, 1.0, 0.8),
+    "room");
+
+  let parts = floor + table_parts + chairs;
+  assert "part count" instances_count(parts) == 59.0;
+  assert "all painted before bake"
+    instances_unmaterialed_count(parts) == 0.0;
+  assert "chairs clear of the desk"
+    instances_penetration(
+      instances_filter_path(parts, "chairs"),
+      instances_filter_path(parts, "desk")) <= 0.0;
+
+  let table = dining_prototypes().table;
+  assert "seven bindings" prototypes_count(table) == 7.0;
+  assert "drawer unbound" !prototypes_has(table, "desk_drawer");
+
+  let mesh = instances_to_geometry(parts, table);
+  let box_mesh = instances_to_geometry(parts);
+  assert "box bake faces" geometry_face_count(box_mesh) == 708.0;
+  assert "prototype bake is far richer"
+    geometry_face_count(mesh) > 10.0 * geometry_face_count(box_mesh);
+  assert "fully materialed"
+    geometry_unmaterialed_face_count(mesh) == 0.0;
+  assert "watertight" geometry_closed(mesh);
+  // identity survives the bake: one chair's legs by path
+  assert "chair1 legs addressable"
+    geometry_count_path(mesh, "chairs/chair1/leg") > 0.0;
+  assert "four seats" geometry_count_path(mesh, "chairs") > 0.0;
+  assert "drawer still a box"
+    geometry_count_path(mesh, "desk/desk_drawer") == 12.0;
+  // the room footprint is the floor's, prototypes stay in
+  // their element boxes
+  assert "footprint" abs(geometry_bounds_max(mesh).x - 1.6)
+    < 0.000001;
+
+  geometry "dining" mesh;
+}

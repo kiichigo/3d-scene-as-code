@@ -1,0 +1,5 @@
+scene {
+  let table = prototypes_bind(instances_empty(), "leg",
+                              geometry_empty());
+  output prototypes_count(table);
+}

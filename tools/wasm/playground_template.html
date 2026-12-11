@@ -300,72 +300,118 @@ function srgb255ToLinear(rgb) {
 
 /* ---------- numeric output parsing ---------- */
 
+/* Decode host_write chunks in one pass. The runtime calls
+ * host_write per printf (131,832 chunks for the 83,500-face
+ * study scene, v1.12 measurement); decoding and concatenating
+ * per chunk cost ~17ms there, against ~0.3ms for one decode of
+ * the joined bytes. Chunks are copied by the caller because the
+ * wasm memory buffer can detach on growth. */
+function decodeChunks(chunks) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    bytes.set(c, off);
+    off += c.length;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 /* Parse one evaluation's stdout (SPEC "出力形式"). Instances keep
  * their material line; geometry blocks keep materials/verts/faces;
  * splats keep center/covariance diag/opacity/color. Assert and
- * require failures, notes and output lines are collected raw. */
+ * require failures, notes and output lines are collected raw.
+ * Fields are single-space separated (SPEC), so the fast path
+ * splits on ' ' and converts in place instead of regex-splitting
+ * every line and slicing/mapping arrays (v1.12: parse of the
+ * 83,500-face study output 99 -> 66ms, library 5.1 -> 3.2ms,
+ * result identical). */
 function parseOutput(text) {
   const parsed = {
     instances: [], geometries: [], splats: [],
     outputs: [], notes: [], assertOk: 0, assertFails: [],
     requireFails: [],
   };
-  let geo = null;
-  for (const line of text.split('\n')) {
-    if (!line) continue;
-    const parts = line.split(/\s+/);
-    const head = parts[0];
-    if (head === 'instance') {
-      let rest = parts.slice(1);
-      let name = null;
-      if (rest.length && Number.isNaN(Number(rest[0]))) {
-        name = rest[0];
-        rest = rest.slice(1);
-      }
-      parsed.instances.push({
-        name, m: rest.slice(0, 16).map(Number), material: null,
-      });
-      geo = null;
-    } else if (head === 'material' && parsed.instances.length) {
-      const v = parts.slice(1).map(Number);
-      while (v.length < 8) v.push(0);
-      parsed.instances[parsed.instances.length - 1].material = v;
-    } else if (head === 'geometry') {
-      geo = {
-        name: parts[1] === '(none)' ? null : parts[1],
-        materials: [], verts: [], faces: [],
-      };
-      parsed.geometries.push(geo);
-    } else if (head === 'geometry_material' && geo) {
-      const v = parts.slice(1).map(Number);
-      while (v.length < 8) v.push(0);
-      geo.materials.push(v);
-    } else if (head === 'vertex' && geo) {
-      geo.verts.push(parts.slice(1, 4).map(Number));
-    } else if (head === 'face' && geo) {
-      geo.faces.push({
-        idx: parts.slice(1, 4).map(Number),
-        slot: parts.length > 4 ? Number(parts[4]) : -1,
-      });
-    } else if (head === 'splat') {
-      const v = parts.slice(1).map(Number);
-      parsed.splats.push({
-        pos: v.slice(0, 3), covDiag: [v[3], v[6], v[8]],
-        opacity: v[9], color: v.slice(10, 13),
-      });
-      geo = null;
-    } else if (head === 'assert') {
-      if (parts[1] === 'ok') parsed.assertOk++;
-      else parsed.assertFails.push(line);
-    } else if (head === 'require') {
-      parsed.requireFails.push(line);
-    } else if (head === 'note') {
-      parsed.notes.push(line);
-    } else if (head === 'output') {
-      parsed.outputs.push(line);
+  const materialOf = (parts) => {
+    const v = [0, 0, 0, 0, 0, 0, 0, 0];
+    for (let k = 1; k < parts.length && k <= 8; k++) {
+      v[k - 1] = Number(parts[k]);
     }
-    /* frame / summary / overlap lines: not produced by dcc_eval,
-     * ignored if present. */
+    return v;
+  };
+  let geo = null;
+  let start = 0;
+  const n = text.length;
+  while (start < n) {
+    let end = text.indexOf('\n', start);
+    if (end < 0) end = n;
+    if (end > start) {
+      const line = text.slice(start, end);
+      const sp = line.indexOf(' ');
+      const head = sp < 0 ? line : line.slice(0, sp);
+      if (head === 'instance') {
+        const parts = line.split(' ');
+        let i = 1;
+        let name = null;
+        if (parts.length > 1 && Number.isNaN(Number(parts[1]))) {
+          name = parts[1];
+          i = 2;
+        }
+        const m = new Array(16);
+        for (let k = 0; k < 16; k++) m[k] = Number(parts[i + k]);
+        parsed.instances.push({ name, m, material: null });
+        geo = null;
+      } else if (head === 'material' && parsed.instances.length) {
+        parsed.instances[parsed.instances.length - 1].material =
+          materialOf(line.split(' '));
+      } else if (head === 'geometry') {
+        const parts = line.split(' ');
+        geo = {
+          name: parts[1] === '(none)' ? null : parts[1],
+          materials: [], verts: [], faces: [],
+        };
+        parsed.geometries.push(geo);
+      } else if (head === 'geometry_material' && geo) {
+        geo.materials.push(materialOf(line.split(' ')));
+      } else if (head === 'vertex' && geo) {
+        const parts = line.split(' ');
+        geo.verts.push([Number(parts[1]), Number(parts[2]),
+                        Number(parts[3])]);
+      } else if (head === 'face' && geo) {
+        const parts = line.split(' ');
+        geo.faces.push({
+          idx: [Number(parts[1]), Number(parts[2]),
+                Number(parts[3])],
+          slot: parts.length > 4 ? Number(parts[4]) : -1,
+        });
+      } else if (head === 'splat') {
+        const parts = line.split(' ');
+        const v = parts.slice(1).map(Number);
+        parsed.splats.push({
+          pos: v.slice(0, 3), covDiag: [v[3], v[6], v[8]],
+          opacity: v[9], color: v.slice(10, 13),
+        });
+        geo = null;
+      } else if (head === 'assert') {
+        if (line.startsWith('assert ok ') || line === 'assert ok') {
+          parsed.assertOk++;
+        } else {
+          parsed.assertFails.push(line);
+        }
+      } else if (head === 'require') {
+        parsed.requireFails.push(line);
+      } else if (head === 'note') {
+        parsed.notes.push(line);
+      } else if (head === 'output') {
+        parsed.outputs.push(line);
+      }
+      /* instanced/prototype blocks: elements arrive as ordinary
+       * instance lines and are drawn as boxes (v0.98 limit);
+       * frame / summary / overlap lines are not produced by
+       * dcc_eval and are ignored if present. */
+    }
+    start = end + 1;
   }
   return parsed;
 }
@@ -1082,8 +1128,11 @@ async function initPlayground() {
   const ctx = canvas.getContext('2d');
 
   let memory = null;
-  let stdout = '';
-  let stderr = '';
+  /* host_write chunks are buffered as byte copies and decoded
+   * once per evaluation (decodeChunks, v1.12); per-chunk decode
+   * + string concat dominated the text path at geometry scale. */
+  let stdoutChunks = [];
+  let stderrChunks = [];
   const decoder = new TextDecoder();
   class ExitError extends Error {
     constructor(code) { super('exit ' + code); this.code = code; }
@@ -1091,9 +1140,9 @@ async function initPlayground() {
   const imports = {
     env: {
       host_write(fd, ptr, len) {
-        const text = decoder.decode(
-          new Uint8Array(memory.buffer, ptr, len));
-        if (fd === 2) stderr += text; else stdout += text;
+        const chunk = new Uint8Array(memory.buffer, ptr, len).slice();
+        if (fd === 2) stderrChunks.push(chunk);
+        else stdoutChunks.push(chunk);
       },
       host_exit(code) { throw new ExitError(code); },
     },
@@ -1172,8 +1221,8 @@ async function initPlayground() {
       statusEl.classList.add('bad');
       return;
     }
-    stdout = '';
-    stderr = '';
+    stdoutChunks = [];
+    stderrChunks = [];
     const t0 = performance.now();
     let code;
     try {
@@ -1181,11 +1230,13 @@ async function initPlayground() {
     } catch (err) {
       statusEl.textContent = '評価中に終了: ' + err.message;
       statusEl.classList.add('bad');
+      const stderr = decodeChunks(stderrChunks);
       if (stderr) messagesEl.textContent = stderr;
       return;
     }
     const ms = performance.now() - t0;
-    state.parsed = parseOutput(stdout);
+    const stderr = decodeChunks(stderrChunks);
+    state.parsed = parseOutput(decodeChunks(stdoutChunks));
     redraw();
     const parsed = state.parsed;
     const geoFaces = parsed.geometries
@@ -1525,7 +1576,8 @@ if (typeof document !== 'undefined'
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     WASM_B64, SCENE_NAME, b64ToBytes, md5hex, shapeKind, shapeColor,
-    linearToSrgb255, srgb255ToLinear, parseOutput, collectFaces,
+    linearToSrgb255, srgb255ToLinear, decodeChunks, parseOutput,
+    collectFaces,
     computeFit, drawScene, formatValue,
     WGSL_SOURCE, VERTEX_STRIDE, buildVertexData, computeGpuFit,
     makeViewProjection, createWebGpuRenderer,

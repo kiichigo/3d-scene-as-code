@@ -93,6 +93,47 @@ result.parsed = {
   outputs: parsed.outputs.length,
 };
 
+// v1.12 text path: decodeChunks joins byte chunks before one
+// decode (multibyte split across chunks survives), and the fast
+// parser keeps instanced-block elements (drawn as boxes),
+// UV-carrying vertices and path-slot faces straight.
+const enc = new TextEncoder();
+const noteBytes = enc.encode('note key "日本語"\n');
+result.decodeChunks = pg.decodeChunks(
+  [noteBytes.subarray(0, 11), noteBytes.subarray(11),
+   new Uint8Array(0)]);
+result.decodeChunksEmpty = pg.decodeChunks([]);
+const sample2 = [
+  'instanced 1 2',
+  'prototype leg 3 1',
+  'prototype_material 0.2 0.1 0.05 1 0.6',
+  'prototype_vertex 0 0 0 0.25 0.75',
+  'prototype_vertex 1 0 0',
+  'prototype_vertex 0 1 0',
+  'prototype_face 0 1 2 0',
+  'instance hall/chair1/leg 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1',
+  'material 0.2 0.1 0.05 1 0.6 0.5 0.25 0',
+  'instance hall/chair2/leg 1 0 0 0 0 1 0 0 0 0 1 0 1 0 0 1',
+  'geometry (none) 3 1',
+  'geometry_material 0.1 0.2 0.3 0.5 0.4',
+  'geometry_path room/armchair',
+  'vertex 0 0 0 0 0',
+  'vertex 1 0 0 1 0',
+  'vertex 0 1 0 0 1',
+  'face 0 1 2 0 0',
+  'assert ok line=3',
+].join('\n');
+const parsed2 = pg.parseOutput(sample2);
+result.parsed2 = {
+  instances: parsed2.instances.length,
+  emissive: parsed2.instances[0].material.slice(5, 8),
+  geometries: parsed2.geometries.length,
+  geoName: parsed2.geometries[0].name,
+  geoVerts: parsed2.geometries[0].verts.length,
+  geoSlot: parsed2.geometries[0].faces[0].slot,
+  assertOk: parsed2.assertOk,
+};
+
 // embedded wasm end to end, exactly as the page drives it
 (async () => {
   let memory = null;
@@ -524,6 +565,20 @@ def main():
         check("parseOutput material attached + zero-padded",
               p["material"] == [0.8, 0.25, 0.2, 1, 0.6, 0, 0, 0],
               str(p["material"]))
+        check("decodeChunks joins before decoding (v1.12)",
+              info["decodeChunks"] == 'note key "日本語"\n'
+              and info["decodeChunksEmpty"] == "",
+              repr(info["decodeChunks"]))
+        p2 = info["parsed2"]
+        check("parseOutput instanced/UV/path-slot lines (v1.12)",
+              p2["instances"] == 2
+              and p2["emissive"] == [0.5, 0.25, 0]
+              and p2["geometries"] == 1
+              and p2["geoName"] is None
+              and p2["geoVerts"] == 3
+              and p2["geoSlot"] == 0
+              and p2["assertOk"] == 1,
+              str(p2))
         check("embedded wasm magic + size",
               info["wasmMagic"] == [0, 0x61, 0x73, 0x6d]
               and 0 < info["wasmSize"] < 512 * 1024,

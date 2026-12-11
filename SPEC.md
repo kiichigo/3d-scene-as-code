@@ -3482,7 +3482,9 @@ python3 dcc.py run examples/scene_params.scene \
 # build/<シーン名>_playground.html、-o で変更可。
 # コンパイラはブラウザに入らず、パラメータ変更で再コンパイル
 # はしない（評価のみ）。構造化出力は将来課題
-# （テキストパースが支配的でない実測は DESIGN v0.79 節）。
+# （現在の最大規模での再実測と導入条件は DESIGN v1.12 節。
+# ホストは host_write チャンクを溜めて一括デコードし、
+# パースは単一空白 split の高速経路）。
 # 数値出力が正で、プレイグラウンドはそのビュー
 python3 tools/wasm/playground.py examples/scene_params.scene
 

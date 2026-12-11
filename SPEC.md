@@ -168,6 +168,15 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 
 - `instances_filter(a, "tread")`：形状名が一致する要素だけの部分集合
   （順序保持）。存在しない名前なら空集合（エラーではない）。
+- `instances_without(a, "tread")`：filter の補集合（順序保持）。
+  存在しない名前なら何も除去されず、入力がそのまま返る
+  （filter が空集合を返すのと一貫した空振り）。部分差し替えは
+  「除去＋マージ」で書く：`instances_without(a, "rug") + new_rug`。
+  置換専用の組み込みは無い（除去とマージで書けるため）。
+- `instances_rename(a, "desk_top", "desk_top_walnut")`：形状名が
+  一致する要素の名前だけを変える（トランスフォーム・順序・個数は
+  不変）。形状名はビュー側で色・材質を決めるので、材質の
+  上書きに相当する。存在しない名前なら無変更。
 - `instances_count_shape(a, "tread")`：形状名が一致する要素数（f32）。
   存在しない名前なら 0。
 - `instances_bounds_min(a)` / `instances_bounds_max(a)`：軸並行
@@ -518,6 +527,8 @@ instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32
 instances_filter(a, "name") -> instances       // 形状名で絞った部分集合
+instances_without(a, "name") -> instances      // filterの補集合（除去）
+instances_rename(a, "from", "to") -> instances // 形状名の付け替え（材質上書き）
 instances_count_shape(a, "name") -> f32        // 形状名ごとの個数
 instances_bounds_min(a) -> vec3                // AABB最小コーナー
 instances_bounds_max(a) -> vec3                // AABB最大コーナー

@@ -1,0 +1,4 @@
+scene {
+  let a = instances_one("leg", mat4_identity());
+  output instances_count(instances_rename(a, "leg"));
+}

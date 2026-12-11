@@ -193,8 +193,11 @@ BUILTINS = {
 # compile-time symbol), so they are not in BUILTINS above:
 #   instances_one("shape", mat4)          -> instances
 #   instances_filter(parts, "shape")      -> instances (subset)
+#   instances_without(parts, "shape")     -> instances (complement)
+#   instances_rename(parts, "from", "to") -> instances (renamed)
 #   instances_count_shape(parts, "shape") -> f32
 SPECIAL_BUILTINS = {"instances_one", "instances_filter",
+                    "instances_without", "instances_rename",
                     "instances_count_shape"}
 ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
 
@@ -526,6 +529,7 @@ class Checker:
             raise CompileError(
                 "string literal is only allowed as the shape name in "
                 "instances_one / instances_filter / "
+                "instances_without / instances_rename / "
                 "instances_count_shape, or as an assert label",
                 expr.line, expr.col)
         if isinstance(expr, A.Var):
@@ -836,7 +840,30 @@ class Checker:
                     f"second argument, got {type_name(mat_ty)}",
                     mat_arg.line, mat_arg.col)
             return "instances"
-        if expr.name in ("instances_filter", "instances_count_shape"):
+        if expr.name == "instances_rename":
+            if len(expr.args) != 3:
+                raise CompileError(
+                    "instances_rename takes 3 arguments "
+                    "(parts, \"from_name\", \"to_name\"), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            parts_arg, from_arg, to_arg = expr.args
+            parts_ty = self._check_expr(parts_arg, env)
+            if parts_ty != "instances":
+                hint = ""
+                if isinstance(parts_ty, tuple):
+                    ports = ", ".join(
+                        f"'.{p.name}'"
+                        for p in self.compounds[parts_ty[1]].outputs)
+                    hint = f"; select an output port ({ports})"
+                raise CompileError(
+                    "instances_rename expects an instances value as "
+                    f"its first argument, got {type_name(parts_ty)}{hint}",
+                    parts_arg.line, parts_arg.col)
+            self._check_shape_literal(expr.name, from_arg)
+            self._check_shape_literal(expr.name, to_arg)
+            return "instances"
+        if expr.name in ("instances_filter", "instances_without",
+                         "instances_count_shape"):
             if len(expr.args) != 2:
                 raise CompileError(
                     f"{expr.name} takes 2 arguments "
@@ -856,7 +883,8 @@ class Checker:
                     f"first argument, got {type_name(parts_ty)}{hint}",
                     parts_arg.line, parts_arg.col)
             self._check_shape_literal(expr.name, shape_arg)
-            return "instances" if expr.name == "instances_filter" else "f32"
+            return "f32" if expr.name == "instances_count_shape" \
+                else "instances"
         arg_tys = [self._check_expr(a, env) for a in expr.args]
         if expr.name in BUILTINS:
             self._reject_named_args(expr)

@@ -1,0 +1,3 @@
+scene {
+  output instances_count(instances_without(1.0, "leg"));
+}

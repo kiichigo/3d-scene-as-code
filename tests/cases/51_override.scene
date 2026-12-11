@@ -1,0 +1,34 @@
+// Partial override primitives (v0.19): instances_without is the
+// complement of instances_filter; replacement = without + merge;
+// instances_rename changes shape name only (material override).
+// Missing names are a no-op, consistent with filter/count_shape.
+scene {
+  let a = instances_one("leg", mat4_translation(vec3(-1.0, 0.0, 0.0)))
+        + instances_one("seat", mat4_identity())
+        + instances_one("leg", mat4_translation(vec3(1.0, 0.0, 0.0)));
+
+  let no_legs = instances_without(a, "leg");
+  output instances_count(no_legs);              // 1
+  output instances_count_shape(no_legs, "seat"); // 1
+
+  // partition: filter + without = whole
+  output instances_count(instances_filter(a, "leg"))
+       + instances_count(instances_without(a, "leg")); // 3
+
+  // missing name removes nothing
+  output instances_count(instances_without(a, "arm")); // 3
+
+  // replacement: without + merge, order = survivors then new parts
+  let swapped = instances_without(a, "seat")
+    + instances_one("seat_wide",
+        mat4_scale(vec3(2.0, 0.1, 1.0)));
+  instance swapped;
+  output instances_count_shape(swapped, "seat_wide"); // 1
+
+  // rename: name changes, transform and count do not
+  let renamed = instances_rename(a, "leg", "leg_walnut");
+  output instances_count_shape(renamed, "leg");        // 0
+  output instances_count_shape(renamed, "leg_walnut"); // 2
+  output instances_bounds_min(renamed).x;              // -1.5
+  output instances_count(instances_rename(a, "arm", "x")); // 3, no-op
+}

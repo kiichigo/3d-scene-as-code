@@ -47,6 +47,10 @@ python3 tools/render.py examples/stairs_connect.scene --azimuth 200 --elevation 
 # 名前付き引数（v0.18）: chair(seat_w: 0.45, seat_h: 0.45, ...) の形で
 # 入力ポート名を指定できる（examples/chair.scene / stairs.scene 参照）
 
+# 部分差し替え（v0.19）: 元シーンを編集せず変換コンパウンドで上書き
+python3 dcc.py run examples/override.scene --summary
+python3 tools/render.py examples/override.scene --azimuth 35 --elevation 28
+
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03

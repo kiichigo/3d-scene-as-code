@@ -1,0 +1,100 @@
+// Partial override (v0.19): take the room from lib/room.scene
+// as-is -- the original file is not edited -- and apply explicit
+// transformations in this file instead. There is no opinion stack
+// or strength ordering: whoever wins is decided by the order of
+// function application written here.
+//
+// Three kinds of override are shown:
+//   1. replace:  instances_without(parts, "rug") + new rug
+//   2. material: instances_rename(parts, "desk_top", "desk_top_walnut")
+//      (shape name drives color/material in the views)
+//   3. swap a whole furniture set: remove every chair part by shape
+//      name and place tall-back chairs at the same spots. Note the
+//      limitation this exposes: parts carry only a shape *kind*
+//      name, no individual/group identity, so removing "the chairs"
+//      means enumerating the five shape names a chair is made of,
+//      and the placement positions must be known to this file.
+import "../lib/room.scene";
+import "../lib/chair.scene";
+
+// The override as a pure transformation compound: base set in,
+// modified set (and the new chairs, for interference asserts) out.
+compound renovate(parts: instances)
+    -> (parts: instances, chairs: instances) {
+  // 1. bigger red rug in place of the original
+  let no_rug = instances_without(parts, "rug");
+  let rug_red = instances_one("rug_red",
+    mat4_translation(vec3(-0.3, 0.005, -0.9))
+      * mat4_scale(vec3(3.2, 0.01, 2.2)));
+
+  // 2. walnut desk top (rename only; transform untouched)
+  let renamed = instances_rename(no_rug, "desk_top",
+                                 "desk_top_walnut");
+
+  // 3. standard chairs out, tall-back chairs in, same positions
+  let no_chairs = instances_without(
+    instances_without(
+      instances_without(
+        instances_without(
+          instances_without(renamed, "seat"), "leg"),
+        "back_post"), "back_slat"), "stretcher");
+  let tall = chair(seat_w: 0.45, seat_d: 0.45, seat_h: 0.45,
+                   back_h: 0.9);
+  let chairs = mat4_translation(vec3(-0.9, 0.0, -0.75))
+      * mat4_rotation_y(pi) * tall.parts
+    + mat4_translation(vec3(0.35, 0.0, -0.75))
+      * mat4_rotation_y(pi) * tall.parts;
+
+  return (no_chairs + rug_red + chairs, chairs);
+}
+
+scene {
+  let base = room(0.0);
+  let r = renovate(base.parts);
+  instance r.parts;
+
+  // filter and without partition the set
+  assert "filter + without = whole set"
+    instances_count(instances_filter(base.parts, "book"))
+      + instances_count(instances_without(base.parts, "book"))
+      == instances_count(base.parts);
+
+  // same total: rug 1->1, chairs 26->26, rename keeps count
+  assert "total part count unchanged"
+    instances_count(r.parts) == instances_count(base.parts);
+
+  // the overrides actually happened
+  assert "old rug gone, red rug present"
+    instances_count_shape(r.parts, "rug") == 0.0
+      && instances_count_shape(r.parts, "rug_red") == 1.0;
+  assert "desk top renamed to walnut"
+    instances_count_shape(r.parts, "desk_top") == 0.0
+      && instances_count_shape(r.parts, "desk_top_walnut") == 1.0;
+  assert "tall backrest top = seat_h + back_h"
+    abs(instances_bounds_max(
+          instances_filter(r.parts, "back_post")).y - 1.35) < 0.001;
+
+  // everything not targeted is untouched: counts per shape ...
+  assert "books untouched"
+    instances_count_shape(r.parts, "book")
+      == instances_count_shape(base.parts, "book");
+  assert "walls and floor untouched"
+    instances_count_shape(r.parts, "wall") == 2.0
+      && instances_count_shape(r.parts, "floor") == 1.0;
+  // ... and the desk legs did not move (bounds identical)
+  let legs_before = instances_filter(base.parts, "desk_leg");
+  let legs_after = instances_filter(r.parts, "desk_leg");
+  assert "desk legs unmoved by override"
+    abs(instances_bounds_min(legs_after).x
+        - instances_bounds_min(legs_before).x) < 0.000001
+      && abs(instances_bounds_max(legs_after).z
+        - instances_bounds_max(legs_before).z) < 0.000001;
+
+  // the swapped-in chairs still fit the room
+  assert "new chairs vs desk: no interference"
+    instances_penetration(r.chairs, base.desk_parts) <= 0.0;
+  assert "new chairs vs walls: no interference"
+    instances_penetration(r.chairs, base.walls) <= 0.0;
+
+  output instances_count(r.parts);
+}

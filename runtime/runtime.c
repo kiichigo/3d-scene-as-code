@@ -235,6 +235,37 @@ RtInstances *rt_instances_filter(RtInstances *a, const char *shape) {
     return r;
 }
 
+/* Complement of rt_instances_filter (v0.19 partial override):
+ * every element whose shape name is not `shape`, order preserved.
+ * A name that does not occur removes nothing -- the input set is
+ * returned unchanged, consistent with filter yielding the empty
+ * set. Replacement is written as without + merge in the language. */
+RtInstances *rt_instances_without(RtInstances *a, const char *shape) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (strcmp(a->items[i].shape, shape) != 0) n++;
+    RtInstances *r = instances_alloc(n);
+    int j = 0;
+    for (int i = 0; i < a->count; i++)
+        if (strcmp(a->items[i].shape, shape) != 0)
+            r->items[j++] = a->items[i];
+    return r;
+}
+
+/* Rename every element shaped `from` to `to` (material override:
+ * shape name drives color/material in the views). Transforms and
+ * order are unchanged; a missing `from` renames nothing. */
+RtInstances *rt_instances_rename(RtInstances *a, const char *from,
+                                 const char *to) {
+    RtInstances *r = instances_alloc(a->count);
+    for (int i = 0; i < a->count; i++) {
+        r->items[i] = a->items[i];
+        if (strcmp(a->items[i].shape, from) == 0)
+            r->items[i].shape = to;
+    }
+    return r;
+}
+
 float rt_instances_count_shape(RtInstances *a, const char *shape) {
     int n = 0;
     for (int i = 0; i < a->count; i++)

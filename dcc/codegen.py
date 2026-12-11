@@ -139,6 +139,8 @@ class Codegen:
             "declare ptr @rt_instances_transform(ptr, ptr)",
             "declare float @rt_instances_count(ptr)",
             "declare ptr @rt_instances_filter(ptr, ptr)",
+            "declare ptr @rt_instances_without(ptr, ptr)",
+            "declare ptr @rt_instances_rename(ptr, ptr, ptr)",
             "declare float @rt_instances_count_shape(ptr, ptr)",
             "declare void @rt_instances_bounds(ptr, ptr, ptr)",
             "declare float @rt_instances_overlap(ptr, ptr, ptr)",
@@ -826,12 +828,21 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_instances_one(ptr {gname}, "
                     f"ptr {ptr})")
             return t
-        if expr.name in ("instances_filter", "instances_count_shape"):
+        if expr.name == "instances_rename":
+            parts = self.gen_expr(fb, expr.args[0], env)
+            from_name = self.string_global(expr.args[1].value)
+            to_name = self.string_global(expr.args[2].value)
+            t = fb.fresh("renamed")
+            fb.emit(f"{t} = call ptr @rt_instances_rename"
+                    f"(ptr {parts}, ptr {from_name}, ptr {to_name})")
+            return t
+        if expr.name in ("instances_filter", "instances_without",
+                         "instances_count_shape"):
             parts = self.gen_expr(fb, expr.args[0], env)
             gname = self.string_global(expr.args[1].value)
-            if expr.name == "instances_filter":
+            if expr.name in ("instances_filter", "instances_without"):
                 t = fb.fresh("filtered")
-                fb.emit(f"{t} = call ptr @rt_instances_filter"
+                fb.emit(f"{t} = call ptr @rt_{expr.name}"
                         f"(ptr {parts}, ptr {gname})")
             else:
                 t = fb.fresh("count")

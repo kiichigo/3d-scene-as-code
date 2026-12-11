@@ -8,10 +8,10 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.52、2026-12-11）
+## 現在地（v0.53、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン52件（v0.1〜v0.52）を積んだ時点の整理。
+マイルストーン53件（v0.1〜v0.53）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
@@ -28,6 +28,9 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
   PLY（3DGS形式）。プロシージャルはベイク前提で、
   シーンプログラムが正、出口は評価結果のスナップショット。
+  `--collision` でコリジョンも出せる（USDはUsdPhysics、
+  glTFはextras規約。除外は形状名／由来パス。実エディタ
+  取り込みは未検証）。
   自前レンダラと各種プレビューは検証用ビュー。
 - 記述しやすさの実験1〜5を実施（仕様書のみでの新規作成、
   他人のシーンの部分修正、カフェ店内の新規制作、
@@ -172,6 +175,9 @@ python3 tools/preview_gif.py examples/pendulum.scene --strip build/pendulum_stri
 # USD（USDAテキスト）エクスポート。数値出力を写すビューで、正は数値出力
 python3 tools/export_usd.py examples/stairs.scene            # build/stairs.usda
 python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
+# コリジョン（v0.53、オプトイン）: CubeにPhysicsCollisionAPI、
+# Meshに両API＋physics:approximation。除外は形状名／由来パス接頭辞
+python3 tools/export_usd.py examples/materials.scene --collision --collision-exclude glass
 
 # USDエクスポートの検証（生成USDAと数値出力の一致）
 python3 tests/test_export_usd.py
@@ -183,6 +189,9 @@ python3 tests/test_export_usd.py
 python3 tools/export_gltf.py experiments/exp_d_cafe.scene
 python3 tools/export_gltf.py examples/pendulum.scene --frames 96 --dt 0.0416667
 python3 tools/export_gltf.py examples/cloth.scene --frames 25 --dt 0.1
+# コリジョンはextras規約（llvm_dcc_collision）。素のインポータは
+# 無視するので取り込みプラグイン前提。選択意味論はUSDと共通
+python3 tools/export_gltf.py examples/materials.scene --collision --collision-exclude glass
 python3 tests/test_export_gltf.py
 # 実USD実装（pxr）での検証（v0.26）。usd-coreは検証専用venvに閉じ、
 # プロジェクトの実行時依存にはしない。レンダリング自体は未実施

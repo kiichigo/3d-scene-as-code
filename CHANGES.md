@@ -1430,11 +1430,43 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   エラー期待値3件を新文言・新意味論に更新。225ケース全合格、
   境界消去維持。
 
+## 2026-12-11 v0.53 コリジョン写像の準備
+
+- 両エクスポータに `--collision`（オプトイン、既定出力は
+  従来とバイト同一をHEAD版比較で確認）を追加。対象は
+  全instance／geometryで、`--collision-exclude PATTERN`
+  （繰り返し可、`--collision` を含意）が形状名完全一致または
+  由来パス接頭辞（セグメント境界・根アンカー）で除外する。
+  選択意味論は `export_usd.collision_excluded` に一本化し
+  glTF側も共有。透明材質は自動除外しない（ガラスは当たる。
+  通す場合は明示除外）。noteによるシーン側指定は見送り。
+- USD：instanceのCubeに `PhysicsCollisionAPI`＋
+  `physics:collisionEnabled = true`（Cube自体が正確な箱
+  コライダ。`PhysicsMeshCollisionAPI` はMesh専用のため
+  付けない）、geometryのMeshに両API＋
+  `physics:approximation`（`--collision-approx`、既定 `none`、
+  他にconvexHull等、未知トークンはエラー）。UEのUSD Importer
+  （5.4以降）が見る形に合わせた。guide purposeのプロキシは
+  出さない（描画プリム自身が既に箱／正確なメッシュ）。
+- glTF：標準のコリジョン拡張が無いためextras規約
+  （シーンに `llvm_dcc_collision: {version: 1}`、各ノードに
+  `enabled` / `shape`（box|mesh）/ `approximation`。
+  除外も `enabled: false` を明示）。素のインポータはextrasを
+  無視するので取り込みプラグイン前提、と明記。
+- DESIGNにHoudini Engine方式ホストプラグイン（Maya/UE）の
+  将来構想を記録：評価エンジン共通＋薄いホストプラグイン、
+  実機検証はユーザー側。
+- テスト追加：USD検証12件（コリジョン1件追加）、glTF検証
+  6件（同1件）、実USD（pxr）検証9件（UsdPhysics読み戻し
+  1件追加）。言語テスト225ケースは無変更で全合格。
+  実UE/Unityエディタへの取り込みは未検証（特にCube＋
+  CollisionAPIのみをUEが拾うかは未確認）。
+
 ## 現在の状態
 
 - テスト225ケース全合格＋プレビューZバッファの単体確認
-  ＋USDエクスポート検証11件＋実USD（pxr）検証8件＋PLYエクスポート検証6件
-  ＋glTFエクスポート検証5件
+  ＋USDエクスポート検証12件＋実USD（pxr）検証9件＋PLYエクスポート検証6件
+  ＋glTFエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証3件＋ジオメトリプレビュー検証1件
   ＋レンダラ検証11件＋干渉チェックCLI検証7件＋構造的差分検証23件

@@ -67,7 +67,7 @@ def parse_usda(text):
     # stack of (type, name, node); node collects children/attrs
     root = {"type": None, "name": None, "children": [], "attrs": {}}
     stack = [root]
-    def_re = re.compile(r'def (\w+) "([^"]+)"')
+    def_re = re.compile(r'def (\w+) "([^"]+)"( \()?')
     for line in lines[i + 1:]:
         s = line.strip()
         if not s or s.startswith("#"):
@@ -524,13 +524,82 @@ def test_geometry_materials():
           "displayColor, GeomSubsets, shared table ok")
 
 
+def test_collision():
+    """Collision (v0.53): opt-in UsdPhysics authoring. Instance
+    Cubes get PhysicsCollisionAPI only (exact box; MeshCollision
+    API is Mesh-only), geometry Meshes get both APIs plus
+    physics:approximation, excludes match by kind or provenance
+    prefix, and the default output carries no physics at all."""
+    ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    verts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
+    frames = [{"instances": [("room/chair1/leg", ident, None),
+                             ("room/glass", ident, None),
+                             (None, ident, None)],
+               "geometries": [("vase", verts, [(0, 1, 2)], [],
+                               [-1])]}]
+    # default: no physics anywhere (byte-level opt-in)
+    text = export_usd.build_usda(frames, source_name="synthetic")
+    assert "physics" not in text and "Physics" not in text, text
+    # all collide: 3 cubes + 1 mesh; mesh-only API appears once
+    text = export_usd.build_usda(frames, source_name="synthetic",
+                                 collision=True)
+    assert text.count('"PhysicsCollisionAPI"') == 4, text
+    assert text.count('"PhysicsMeshCollisionAPI"') == 1, text
+    assert text.count("physics:collisionEnabled = true") == 4, text
+    assert 'physics:approximation = "none"' in text, text
+    # excludes: kind match (glass) + provenance prefix
+    # (room/chair1) drop two cubes; unnamed + vase remain
+    text = export_usd.build_usda(
+        frames, source_name="synthetic", collision=True,
+        collision_exclude=["glass", "room/chair1"],
+        collision_approx="convexHull")
+    assert text.count('"PhysicsCollisionAPI"') == 2, text
+    assert 'physics:approximation = "convexHull"' in text, text
+    # selection semantics: segment boundary, kind, unnamed
+    ex = export_usd.collision_excluded
+    assert ex("room/chair1/leg", ["room/chair1"])
+    assert not ex("room/chair1/leg", ["room/chair"])
+    assert ex("room/chair1/leg", ["leg"])
+    assert not ex("room/chair1/leg", ["chair1"])
+    assert ex(None, ["unnamed"]) and not ex(None, ["leg"])
+    # bad approximation token is an error, not a guess
+    try:
+        export_usd.build_usda(frames, collision=True,
+                              collision_approx="sdf")
+        raise AssertionError("bad approximation accepted")
+    except ValueError as e:
+        assert "unknown collision approximation" in str(e), e
+    # CLI: materials scene, glass excluded -> 54 of 55 colliders;
+    # bad approx is a usage error
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "mat.usda")
+        r = run_exporter([os.path.join(ROOT, "examples",
+                                       "materials.scene"),
+                          "-o", out, "--collision",
+                          "--collision-exclude", "glass"])
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "54 colliders" in r.stdout, r.stdout
+        with open(out) as f:
+            text = f.read()
+        assert text.count('"PhysicsCollisionAPI"') == 54, text
+        assert "PhysicsMeshCollisionAPI" not in text, text
+        r = run_exporter([os.path.join(ROOT, "examples",
+                                       "chair.scene"),
+                          "--collision-approx", "sdf"])
+        assert r.returncode == 2 and \
+            "--collision-approx" in r.stderr, r.stderr
+    print("  collision: Cube/Mesh API split, approximation, "
+          "kind/prefix excludes, opt-in default ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
              test_materials, test_geometry_materials,
              test_provenance_paths,
              test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,
-             test_weird_shape_names, test_empty_scene, test_errors]
+             test_weird_shape_names, test_empty_scene, test_errors,
+             test_collision]
     passed = failed = 0
     for test in tests:
         try:

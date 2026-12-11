@@ -3,6 +3,8 @@
 
 Usage: export_usd.py <scene-file> [-o out.usda] [--time T]
                      [--frames N --dt D]
+                     [--collision [--collision-exclude PATTERN]...
+                      [--collision-approx TOKEN]]
 
 The scene is built and run exactly like the preview tools; the
 numeric instance output (the source of truth) is then written as
@@ -61,6 +63,30 @@ No USD library is used: this is text generation only. That the
 output opens in the real USD implementation (pxr) and matches the
 numeric output is verified separately in tests/test_usd_pxr.py
 (v0.26); rendering through Hydra/Storm is not verified.
+
+Collision (v0.53, opt-in --collision; default output unchanged):
+preparation for UE walkthrough import. Unreal's USD importer
+(5.4+) creates collision for prims carrying the UsdPhysics
+schemas plus physics:collisionEnabled (and, for meshes,
+physics:approximation). Mapping: an instance Cube gets
+PhysicsCollisionAPI only -- the Cube prim is already an exact
+box collider, and PhysicsMeshCollisionAPI is only valid on Mesh
+prims. A geometry Mesh gets both APIs with
+physics:approximation = --collision-approx (default "none": the
+triangle mesh itself, exact for static walkthrough geometry;
+"convexHull" etc. are available for dynamic-style use).
+--collision-exclude PATTERN (repeatable; implies --collision)
+drops parts whose shape kind equals PATTERN or whose provenance
+path is PATTERN or under PATTERN/ (segment-boundary prefix,
+root-anchored, like instances_filter_path); geometry matches by
+name the same way. Transparent material does NOT auto-exclude
+(glass blocks a walker; exclude it explicitly if it should not).
+No guide-purpose proxy meshes are emitted: the render prims
+themselves carry the collision, since our parts are already
+boxes / exact meshes. Whether UE's importer picks collision up
+from a Cube prim with CollisionAPI alone is not verified here
+(no UE in this VM); the Mesh form follows the documented UE
+pattern exactly.
 """
 import colorsys
 import hashlib
@@ -158,6 +184,30 @@ def group_prim_names(shape_names):
     return result
 
 
+# UsdPhysics MeshCollisionAPI approximation tokens (v0.53).
+COLLISION_APPROXIMATIONS = ("none", "convexHull",
+                            "convexDecomposition",
+                            "boundingSphere", "boundingCube",
+                            "meshSimplification")
+
+
+def collision_excluded(name, patterns):
+    """True if a part/geometry name is excluded from collision
+    by any --collision-exclude pattern: the pattern equals the
+    shape kind (last provenance segment), or the full provenance
+    path is the pattern or under it (segment-boundary prefix,
+    root-anchored). Unnamed parts match as "unnamed". Shared by
+    the USD and glTF exporters so the selection means the same
+    thing at both exits."""
+    full = name if name is not None else "unnamed"
+    kind = full.rsplit("/", 1)[-1]
+    for pat in patterns:
+        if pat == kind or full == pat \
+                or full.startswith(pat + "/"):
+            return True
+    return False
+
+
 def fmt(x):
     if x == 0:
         x = 0.0  # normalize -0
@@ -190,12 +240,21 @@ def primvar_lines(indent, type_name, name, value, interpolation):
             f"{indent})"]
 
 
-def build_usda(frames, dt=None, source_name=None):
+def build_usda(frames, dt=None, source_name=None, collision=False,
+               collision_exclude=(), collision_approx="none"):
     """frames: list of {"instances": [(shape_name|None, m16,
     material|None)], "geometries": [(name|None, verts, faces,
     materials, face_materials)]}. Instance tuples may also be
     2-tuples and geometry tuples 3-tuples (no material).
-    dt is required iff len(frames) > 1. Returns USDA text."""
+    dt is required iff len(frames) > 1. Returns USDA text.
+    collision=True authors UsdPhysics collision on instance
+    Cubes / geometry Meshes (v0.53, see module docstring);
+    collision_exclude patterns drop parts from collision."""
+    if collision_approx not in COLLISION_APPROXIMATIONS:
+        raise ValueError(
+            f"unknown collision approximation "
+            f"{collision_approx!r}; expected one of "
+            f"{', '.join(COLLISION_APPROXIMATIONS)}")
     animated = len(frames) > 1
     if animated:
         first = [inst[0] for inst in frames[0]["instances"]]
@@ -311,8 +370,22 @@ def build_usda(frames, dt=None, source_name=None):
                 lines.append(f"{indent}        uniform token[] "
                              'xformOpOrder = ["xformOp:transform"]')
                 lines.append("")
-                lines.append(f'{indent}        def Cube "cube"')
+                collide = collision and not collision_excluded(
+                    full_name, collision_exclude)
+                if collide:
+                    lines.append(
+                        f'{indent}        def Cube "cube" (')
+                    lines.append(
+                        f"{indent}            prepend apiSchemas "
+                        '= ["PhysicsCollisionAPI"]')
+                    lines.append(f"{indent}        )")
+                else:
+                    lines.append(f'{indent}        def Cube "cube"')
                 lines.append(f"{indent}        {{")
+                if collide:
+                    lines.append(
+                        f"{indent}            bool "
+                        "physics:collisionEnabled = true")
                 lines.extend(primvar_lines(
                     f"{indent}            ", "color3f[]",
                     "displayColor", f"[{color}]", "constant"))
@@ -411,8 +484,23 @@ def build_usda(frames, dt=None, source_name=None):
         used_prims.add(prim)
         r, g, b = shape_color(name)
         color = f"({fmt(r / 255)}, {fmt(g / 255)}, {fmt(b / 255)})"
-        lines.append(f'    def Mesh "{prim}"')
+        collide = collision and not collision_excluded(
+            name, collision_exclude)
+        if collide:
+            lines.append(f'    def Mesh "{prim}" (')
+            lines.append("        prepend apiSchemas = "
+                         '["PhysicsCollisionAPI", '
+                         '"PhysicsMeshCollisionAPI"]')
+            lines.append("    )")
+        else:
+            lines.append(f'    def Mesh "{prim}"')
         lines.append("    {")
+        if collide:
+            lines.append("        bool physics:collisionEnabled "
+                         "= true")
+            lines.append("        uniform token "
+                         "physics:approximation = "
+                         f'"{collision_approx}"')
         lines.append('        uniform token subdivisionScheme = "none"')
         counts = ", ".join("3" for _ in faces)
         lines.append(f"        int[] faceVertexCounts = [{counts}]")
@@ -564,8 +652,10 @@ def run_scene(scene, frames, dt, t0):
     return per_frame
 
 
-USAGE = ("usage: export_usd.py <scene-file> [-o out.usda] [--time T] "
-         "[--frames N --dt D]")
+USAGE = ("usage: export_usd.py <scene-file> [-o out.usda] "
+         "[--time T] [--frames N --dt D] [--collision "
+         "[--collision-exclude PATTERN]... "
+         "[--collision-approx TOKEN]]")
 
 
 def main(argv):
@@ -588,7 +678,19 @@ def main(argv):
             raise SystemExit(2)
         return rest[i + 1]
 
-    known = {"-o", "--time", "--frames", "--dt"}
+    def opt_values(flag):
+        values = []
+        for i, tok in enumerate(rest):
+            if tok == flag:
+                if i + 1 >= len(rest):
+                    print(f"error: {flag} needs a value\n{USAGE}",
+                          file=sys.stderr)
+                    raise SystemExit(2)
+                values.append(rest[i + 1])
+        return values
+
+    known = {"-o", "--time", "--frames", "--dt", "--collision",
+             "--collision-exclude", "--collision-approx"}
     for tok in rest:
         if tok.startswith("-") and tok not in known:
             print(f"error: unknown option {tok}\n{USAGE}",
@@ -613,6 +715,16 @@ def main(argv):
     if out is None:
         base = os.path.splitext(os.path.basename(scene))[0]
         out = os.path.join(ROOT, "build", base + ".usda")
+    collision_exclude = opt_values("--collision-exclude")
+    collision_approx = opt_value("--collision-approx") or "none"
+    # --collision-exclude / --collision-approx imply --collision
+    collision = "--collision" in rest or bool(collision_exclude) \
+        or "--collision-approx" in rest
+    if collision_approx not in COLLISION_APPROXIMATIONS:
+        print(f"error: --collision-approx must be one of "
+              f"{', '.join(COLLISION_APPROXIMATIONS)}: "
+              f"{collision_approx}\n{USAGE}", file=sys.stderr)
+        return 2
 
     per_frame = run_scene(scene, frames, dt, t0)
     if not per_frame[0]["instances"] and not per_frame[0]["geometries"]:
@@ -620,7 +732,10 @@ def main(argv):
               "writing an empty stage", file=sys.stderr)
     try:
         text = build_usda(per_frame, dt=dt,
-                          source_name=os.path.basename(scene))
+                          source_name=os.path.basename(scene),
+                          collision=collision,
+                          collision_exclude=collision_exclude,
+                          collision_approx=collision_approx)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -634,9 +749,18 @@ def main(argv):
                      for inst in per_frame[0]["instances"]
                      for n in [inst[0]] if n})
     geos = per_frame[0]["geometries"]
+    colliders = 0
+    if collision:
+        colliders = sum(
+            1 for inst in per_frame[0]["instances"]
+            if not collision_excluded(inst[0], collision_exclude))
+        colliders += sum(
+            1 for geo in geos
+            if not collision_excluded(geo[0], collision_exclude))
     print(f"wrote {out} ({len(per_frame[0]['instances'])} instances, "
           f"{len(geos)} geometries"
           + (f", {frames} frames" if frames > 1 else "")
+          + (f", {colliders} colliders" if collision else "")
           + f", shapes: {', '.join(shapes)})")
     return 0
 

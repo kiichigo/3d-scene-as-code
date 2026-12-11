@@ -1866,6 +1866,9 @@ python3 tools/preview_gif.py examples/double_pendulum.scene --frames 192 --dt 0.
 # USD（USDAテキスト）エクスポート。既定の出力先は build/<シーン名>.usda
 python3 tools/export_usd.py examples/stairs.scene
 python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
+# コリジョン（v0.53、オプトイン）: UsdPhysicsを付ける。
+# 除外は形状名／由来パス接頭辞、approxはgeometry Mesh用
+python3 tools/export_usd.py examples/materials.scene --collision --collision-exclude glass
 
 # glTF 2.0エクスポート（v0.47）。既定はGLB単一ファイル
 # build/<シーン名>.glb、-o *.gltf でJSON＋兄弟.bin。
@@ -1878,6 +1881,9 @@ python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 # フレーム列はエラー。splatsは対象外
 python3 tools/export_gltf.py examples/materials.scene
 python3 tools/export_gltf.py examples/pendulum.scene --frames 96 --dt 0.0416667
+# コリジョン（v0.53）: extras規約（llvm_dcc_collision）。
+# 選択意味論はUSDと共通。素のインポータはextrasを無視する
+python3 tools/export_gltf.py examples/materials.scene --collision --collision-exclude glass
 
 # ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と
 # OBJエクスポート（既定 build/<シーン名>.obj）
@@ -1984,6 +1990,27 @@ Xform（`xformOp:transform` に行列）＋子Cube（`size = 1` の単位箱、
 usd-core 26.11）で開けること・行列/timeSamples/Meshが数値出力と
 一致することを検証済み（tests/test_usd_pxr.py）。レンダラでの
 表示（Storm等での描画）自体は未実施。
+
+コリジョン写像（v0.53、両エクスポータ共通）：`--collision` は
+オプトインで、既定出力は従来通り。対象は全instance／geometryで、
+`--collision-exclude PATTERN`（繰り返し可、`--collision` を含意）
+が形状名（由来パスの最終セグメント）完全一致、または由来パスが
+パターン自身か `PATTERN/` 配下（セグメント境界・根アンカー）の
+部品を除外する。geometryは名前で同じ規則、無名部品は `unnamed`。
+透明材質は自動除外しない（ガラスも当たる。通す場合は明示除外）。
+USDではinstanceのCubeに `PhysicsCollisionAPI`＋
+`physics:collisionEnabled = true`（Cube自体が正確な箱コライダ。
+`PhysicsMeshCollisionAPI` はMesh専用のため付けない）、geometryの
+Meshに両API＋ `physics:approximation`（`--collision-approx`、
+既定 `none`＝三角形メッシュそのまま。他に `convexHull` /
+`convexDecomposition` / `boundingSphere` / `boundingCube` /
+`meshSimplification`、未知トークンはエラー）。glTFには標準の
+コリジョン拡張が無いため extras 規約：シーンに
+`extras.llvm_dcc_collision = {"version": 1}`、各葉／geometry
+ノードに `{"enabled": bool, "shape": "box"|"mesh"}`（geometryは
+`"approximation"` も）。除外ノードも `enabled: false` を明示する。
+素のUnity/UEインポータはextrasを無視するので、glTF側は取り込み
+プラグイン前提。実UE/Unityエディタへの取り込みは未検証。
 
 スプラットプレビューは等角投影で共分散を2Dに投影し（Σ2 = J Σ J^T）、
 深度ソートしてアルファブレンドする検証用表示（透視投影なし、

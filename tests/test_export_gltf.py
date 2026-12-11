@@ -420,10 +420,68 @@ def test_errors():
           "extension, assert fail, unstable identity)")
 
 
+def test_collision_extras():
+    """Collision extras convention (v0.53): opt-in only; scene
+    marker plus explicit enabled/shape on every leaf/geometry
+    node, excludes shared with the USD exporter."""
+    with tempfile.TemporaryDirectory() as td:
+        # default: no extras convention anywhere
+        out = os.path.join(td, "plain.glb")
+        export(os.path.join(ROOT, "examples", "materials.scene"),
+               out)
+        g = Gltf(out)
+        assert "extras" not in g.json["scenes"][0]
+        assert all("llvm_dcc_collision" not in
+                   n.get("extras", {}) for n in g.json["nodes"])
+        # collision with glass excluded: 54 enabled, 1 disabled
+        out = os.path.join(td, "col.glb")
+        stdout = export(
+            os.path.join(ROOT, "examples", "materials.scene"),
+            out, extra=("--collision",
+                        "--collision-exclude", "glass"))
+        assert "54 colliders" in stdout, stdout
+        g = Gltf(out)
+        assert g.json["scenes"][0]["extras"] == \
+            {"llvm_dcc_collision": {"version": 1}}
+        leaves = g.leaves()
+        assert len(leaves) == 55, len(leaves)
+        for path, node in leaves:
+            col = node["extras"]["llvm_dcc_collision"]
+            assert col["shape"] == "box", (path, col)
+            assert col["enabled"] == \
+                (not path.endswith("/glass")), (path, col)
+        # geometry nodes: shape mesh + approximation token;
+        # exclude by geometry name, approx implies --collision
+        out = os.path.join(td, "geo.glb")
+        export(os.path.join(ROOT, "examples", "geometry.scene"),
+               out, extra=("--collision-exclude", "vase",
+                           "--collision-approx", "convexHull"))
+        g = Gltf(out)
+        geo_nodes = [n for n in g.json["nodes"] if "mesh" in n]
+        assert geo_nodes
+        for node in geo_nodes:
+            col = node["extras"]["llvm_dcc_collision"]
+            assert col["shape"] == "mesh", col
+            assert col["approximation"] == "convexHull", col
+            assert col["enabled"] == (node["name"] != "vase"), \
+                (node["name"], col)
+        # bad approximation is a usage error
+        r = run_tool([os.path.join(ROOT, "tools",
+                                   "export_gltf.py"),
+                      os.path.join(ROOT, "examples",
+                                   "chair.scene"),
+                      "--collision-approx", "sdf"])
+        assert r.returncode == 2 and \
+            "--collision-approx" in r.stderr, r.stderr
+    print("  collision extras: scene marker, box/mesh shapes, "
+          "excludes, opt-in default ok")
+
+
 def main():
     tests = [test_instances_and_materials,
              test_geometry_materials, test_animation,
-             test_morph_targets, test_errors]
+             test_morph_targets, test_errors,
+             test_collision_extras]
     passed = failed = 0
     for test in tests:
         try:

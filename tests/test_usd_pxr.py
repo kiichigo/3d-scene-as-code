@@ -81,11 +81,11 @@ def numeric_frames(scene, frames=1, dt=None, t0=0.0):
     return per_frame
 
 
-def export(scene, td, frames=1, dt=None, t0=0.0):
+def export(scene, td, frames=1, dt=None, t0=0.0, extra=()):
     out = os.path.join(td, "out.usda")
     args = [sys.executable, os.path.join(ROOT, "tools",
                                          "export_usd.py"),
-            scene, "-o", out, "--time", str(t0)]
+            scene, "-o", out, "--time", str(t0)] + list(extra)
     if frames > 1:
         args += ["--frames", str(frames), "--dt", str(dt)]
     r = subprocess.run(args, capture_output=True, text=True)
@@ -377,12 +377,76 @@ def test_geometry_materials():
           "displayColor/opacity, GeomSubsets ok")
 
 
+def test_collision():
+    """Collision (v0.53) through real pxr UsdPhysics: instance
+    Cubes carry PhysicsCollisionAPI (and not the Mesh-only API)
+    with collisionEnabled; geometry Meshes carry both APIs and
+    the approximation token; excluded parts carry neither; the
+    default export carries no physics schemas at all."""
+    from pxr import UsdPhysics
+    path = os.path.join(ROOT, "examples", "materials.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td, extra=("--collision",
+                                        "--collision-exclude",
+                                        "glass"))
+    cubes = [p for p in stage.Traverse()
+             if p.GetTypeName() == "Cube"]
+    assert len(cubes) == 55, len(cubes)
+    enabled = 0
+    for cube in cubes:
+        api = UsdPhysics.CollisionAPI(cube)
+        if cube.GetParent().GetParent().GetName() == "glass":
+            assert not cube.HasAPI(UsdPhysics.CollisionAPI), \
+                cube.GetPath()
+            continue
+        assert cube.HasAPI(UsdPhysics.CollisionAPI), \
+            cube.GetPath()
+        assert not cube.HasAPI(UsdPhysics.MeshCollisionAPI), \
+            cube.GetPath()
+        assert api.GetCollisionEnabledAttr().Get() is True, \
+            cube.GetPath()
+        enabled += 1
+    assert enabled == 54, enabled
+    # geometry Meshes: both APIs + approximation, exclude by name
+    path = os.path.join(ROOT, "examples", "geometry.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td,
+                       extra=("--collision-exclude", "vase",
+                              "--collision-approx",
+                              "convexHull"))
+    meshes = [p for p in stage.Traverse()
+              if p.GetTypeName() == "Mesh"]
+    assert meshes
+    for mesh in meshes:
+        if mesh.GetName() == "vase":
+            assert not mesh.HasAPI(UsdPhysics.CollisionAPI)
+            continue
+        assert mesh.HasAPI(UsdPhysics.CollisionAPI), \
+            mesh.GetPath()
+        assert mesh.HasAPI(UsdPhysics.MeshCollisionAPI), \
+            mesh.GetPath()
+        assert UsdPhysics.CollisionAPI(mesh) \
+            .GetCollisionEnabledAttr().Get() is True
+        approx = UsdPhysics.MeshCollisionAPI(mesh) \
+            .GetApproximationAttr().Get()
+        assert approx == UsdPhysics.Tokens.convexHull, approx
+    # default export: no physics schemas anywhere
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+    for prim in stage.Traverse():
+        assert not prim.HasAPI(UsdPhysics.CollisionAPI), \
+            prim.GetPath()
+    print("  collision: pxr UsdPhysics APIs, enabled, "
+          "approximation, excludes, opt-in default ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
              test_materials, test_geometry_materials,
              test_pendulum_time_samples, test_geometry_meshes,
-             test_animated_geometry_and_empty, test_world_bbox]
+             test_animated_geometry_and_empty, test_world_bbox,
+             test_collision]
     passed = failed = 0
     for test in tests:
         try:

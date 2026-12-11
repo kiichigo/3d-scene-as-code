@@ -3,6 +3,8 @@
 
 Usage: export_gltf.py <scene-file> [-o out.glb|out.gltf]
                       [--time T] [--frames N --dt D]
+                      [--collision [--collision-exclude PATTERN]...
+                       [--collision-approx TOKEN]]
 
 The scene is built and run exactly like the other exporters; the
 numeric output (the source of truth) is then written as glTF.
@@ -61,6 +63,27 @@ hierarchy, matrices, geometry, materials, and animation against
 the numeric output. Import into a real Unity/Unreal editor is
 not verified here (no such runtime in this VM), the same caveat
 USD carried before the pxr check in v0.26.
+
+Collision (v0.53, opt-in --collision; default output
+unchanged): glTF 2.0 has no standard collision extension, so
+this is a documented extras convention for an importer plugin
+on the receiving side (Unity: add BoxCollider / MeshCollider;
+UE: simple collision from the box / mesh). With --collision,
+the scene carries extras {"llvm_dcc_collision": {"version": 1}}
+marking that the convention is in use, and every instance leaf
+/ geometry node carries extras {"llvm_dcc_collision":
+{"enabled": bool, "shape": "box"|"mesh"}} (geometry nodes also
+"approximation": the --collision-approx token, same vocabulary
+as USD, default "none"). Explicit enabled=false on excluded
+nodes keeps "convention unused" (no extras anywhere)
+distinguishable from "excluded". Selection semantics
+(--collision-exclude) are shared with the USD exporter.
+Node names are left alone (provenance hierarchy), rather than
+a UCX_-style name convention, because names here already carry
+identity. Stock Unity/UE glTF importers ignore extras, so
+without the plugin this changes nothing on import -- that is
+the honest limit of the glTF exit for collision; USD carries
+the standard UsdPhysics form.
 """
 import json
 import math
@@ -72,7 +95,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from export_obj import vertex_normals  # noqa: E402
-from export_usd import shape_color  # noqa: E402
+from export_usd import (COLLISION_APPROXIMATIONS,  # noqa: E402
+                        collision_excluded, shape_color)
 
 # Unit box, 24 vertices (flat normals), outward CCW winding.
 _BOX_FACES = [
@@ -220,10 +244,18 @@ def _check_frames(frames):
                 f"and materials are not animated")
 
 
-def build_gltf(frames, dt=None, source_name=None):
+def build_gltf(frames, dt=None, source_name=None, collision=False,
+               collision_exclude=(), collision_approx="none"):
     """frames: as in export_usd.build_usda. dt required iff
     len(frames) > 1. Returns (gltf_dict, bin_bytes); the caller
-    sets buffers[0] uri for .gltf or embeds for GLB."""
+    sets buffers[0] uri for .gltf or embeds for GLB.
+    collision=True adds the llvm_dcc_collision extras
+    convention (v0.53, see module docstring)."""
+    if collision_approx not in COLLISION_APPROXIMATIONS:
+        raise ValueError(
+            f"unknown collision approximation "
+            f"{collision_approx!r}; expected one of "
+            f"{', '.join(COLLISION_APPROXIMATIONS)}")
     animated = len(frames) > 1
     if animated:
         _check_frames(frames)
@@ -335,6 +367,11 @@ def build_gltf(frames, dt=None, source_name=None):
             leaf = {"name": seg,
                     "mesh": box_mesh(material_for(mat, inst[0],
                                                   False))}
+            if collision:
+                leaf["extras"] = {"llvm_dcc_collision": {
+                    "enabled": not collision_excluded(
+                        inst[0], collision_exclude),
+                    "shape": "box"}}
             leaf_idx = len(nodes)
             nodes.append(leaf)
             if not animated:
@@ -422,6 +459,12 @@ def build_gltf(frames, dt=None, source_name=None):
         meshes.append(mesh)
         node = {"name": name if name else "unnamed",
                 "mesh": len(meshes) - 1}
+        if collision:
+            node["extras"] = {"llvm_dcc_collision": {
+                "enabled": not collision_excluded(
+                    name, collision_exclude),
+                "shape": "mesh",
+                "approximation": collision_approx}}
         node_idx = len(nodes)
         nodes.append(node)
         if targets is not None:
@@ -448,6 +491,9 @@ def build_gltf(frames, dt=None, source_name=None):
         "bufferViews": buf.views,
         "buffers": [{"byteLength": len(buf.data)}],
     }
+    if collision:
+        gltf["scenes"][0]["extras"] = {
+            "llvm_dcc_collision": {"version": 1}}
     if channels:
         gltf["animations"] = [{"name": "scene",
                                "channels": channels,
@@ -536,7 +582,9 @@ def run_scene(scene, frames, dt, t0):
 
 
 USAGE = ("usage: export_gltf.py <scene-file> [-o out.glb|out.gltf] "
-         "[--time T] [--frames N --dt D]")
+         "[--time T] [--frames N --dt D] [--collision "
+         "[--collision-exclude PATTERN]... "
+         "[--collision-approx TOKEN]]")
 
 
 def main(argv):
@@ -559,7 +607,19 @@ def main(argv):
             raise SystemExit(2)
         return rest[i + 1]
 
-    known = {"-o", "--time", "--frames", "--dt"}
+    def opt_values(flag):
+        values = []
+        for i, tok in enumerate(rest):
+            if tok == flag:
+                if i + 1 >= len(rest):
+                    print(f"error: {flag} needs a value\n{USAGE}",
+                          file=sys.stderr)
+                    raise SystemExit(2)
+                values.append(rest[i + 1])
+        return values
+
+    known = {"-o", "--time", "--frames", "--dt", "--collision",
+             "--collision-exclude", "--collision-approx"}
     for tok in rest:
         if tok.startswith("-") and tok not in known:
             print(f"error: unknown option {tok}\n{USAGE}",
@@ -588,6 +648,16 @@ def main(argv):
         print(f"error: output must end in .glb or .gltf: {out}\n"
               f"{USAGE}", file=sys.stderr)
         return 2
+    collision_exclude = opt_values("--collision-exclude")
+    collision_approx = opt_value("--collision-approx") or "none"
+    # --collision-exclude / --collision-approx imply --collision
+    collision = "--collision" in rest or bool(collision_exclude) \
+        or "--collision-approx" in rest
+    if collision_approx not in COLLISION_APPROXIMATIONS:
+        print(f"error: --collision-approx must be one of "
+              f"{', '.join(COLLISION_APPROXIMATIONS)}: "
+              f"{collision_approx}\n{USAGE}", file=sys.stderr)
+        return 2
 
     per_frame = run_scene(scene, frames, dt, t0)
     if not per_frame[0]["instances"] and not per_frame[0]["geometries"]:
@@ -595,7 +665,10 @@ def main(argv):
               "writing an empty scene", file=sys.stderr)
     try:
         gltf, bin_data = build_gltf(
-            per_frame, dt=dt, source_name=os.path.basename(scene))
+            per_frame, dt=dt, source_name=os.path.basename(scene),
+            collision=collision,
+            collision_exclude=collision_exclude,
+            collision_approx=collision_approx)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -619,9 +692,18 @@ def main(argv):
         print(f"error: cannot write {out}: {e}", file=sys.stderr)
         return 1
     geos = per_frame[0]["geometries"]
+    colliders = 0
+    if collision:
+        colliders = sum(
+            1 for inst in per_frame[0]["instances"]
+            if not collision_excluded(inst[0], collision_exclude))
+        colliders += sum(
+            1 for geo in geos
+            if not collision_excluded(geo[0], collision_exclude))
     print(f"wrote {out}{extra} ({len(per_frame[0]['instances'])} "
           f"instances, {len(geos)} geometries"
           + (f", {frames} frames" if frames > 1 else "")
+          + (f", {colliders} colliders" if collision else "")
           + f", {len(gltf['nodes'])} nodes, "
           f"{len(gltf['meshes'])} meshes, "
           f"{len(gltf['materials'])} materials, {size} bytes)")

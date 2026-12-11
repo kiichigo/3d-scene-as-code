@@ -1,0 +1,80 @@
+// Arrays (v0.27): profile point lists, a swept path, and an
+// arbitrary-length IK chain -- the scenes that needed an array type.
+//
+//   * geometry_extrude_profile: a concave arrow polygon written as
+//     a vec3[] literal (profile plane in .x/.z), ear-clipped caps
+//   * geometry_lathe_profile: a vase profile as a point list
+//     (.x = radius, .y = height), pole at the base, capped at top
+//   * geometry_sweep_tube: a tube along a path built by collect
+//     into a vec3[] (collect over a vec3 body builds an array)
+//   * ik_chain: 9 segments of varying length from an f32[] literal,
+//     plus a 4-segment chain -- same compound, no fixed length
+import "../lib/ik.scene";
+
+scene {
+  // Concave arrow profile, extruded along Y.
+  let arrow_profile = [
+    vec3(-0.9, 0.0, -0.25), vec3(0.2, 0.0, -0.25),
+    vec3(0.2, 0.0, -0.55), vec3(0.95, 0.0, 0.0),
+    vec3(0.2, 0.0, 0.55), vec3(0.2, 0.0, 0.25),
+    vec3(-0.9, 0.0, 0.25),
+  ];
+  let arrow = mat4_translation(vec3(-2.5, 0.18, 0.85))
+    * geometry_extrude_profile(arrow_profile, 0.35);
+  geometry "arrow" arrow;
+  assert "arrow closed" geometry_closed(arrow);
+  // profile area 0.9625 (shaft 0.55 + head 0.4125) x height 0.35
+  assert "arrow volume"
+    abs(geometry_volume(arrow) - 0.336875) < 0.001;
+
+  // Vase lathe from a point list; base radius 0 is a pole.
+  let vase_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.32, 0.02, 0.0),
+    vec3(0.42, 0.25, 0.0), vec3(0.30, 0.65, 0.0),
+    vec3(0.18, 0.95, 0.0), vec3(0.24, 1.15, 0.0),
+  ];
+  let vase = mat4_translation(vec3(-1.1, 0.0, 0.0))
+    * geometry_lathe_profile(vase_profile, 48.0);
+  geometry "vase" vase;
+  assert "vase closed" geometry_closed(vase);
+  assert "vase volume positive" geometry_volume(vase) > 0.1;
+  assert "vase height"
+    abs(geometry_bounds_max(vase).y - 1.15) < 0.0001;
+
+  // Tube swept along a curve; the path is collected into a vec3[].
+  let path = collect i in range(25.0) {
+    let t = i / 24.0;
+    vec3(0.2 + 0.55 * cos(t * tau * 1.5),
+         0.15 + 1.3 * t,
+         0.55 * sin(t * tau * 1.5))
+  };
+  assert "path length" array_len(path) == 25.0;
+  let tube = geometry_sweep_tube(path, 0.06, 10.0);
+  geometry "tube" tube;
+  assert "tube closed" geometry_closed(tube);
+  assert "tube volume positive" geometry_volume(tube) > 0.01;
+
+  // Arbitrary-length IK: 9 varying segments reaching a target.
+  let lengths = [0.5, 0.4, 0.4, 0.3, 0.3, 0.25, 0.25, 0.2, 0.2];
+  let sol = ik_chain(vec3(1.5, 0.0, 0.0), vec3(2.7, 0.8, 0.3),
+                     lengths, 1.0, 16.0, vec3(0.0, 1.0, 0.0), 0.05);
+  instance sol.parts;
+  assert "9-segment chain reaches" sol.err < 0.01;
+  assert "9-segment bend limit" sol.bend_max <= 1.0001;
+  assert "joint count" array_len(sol.joints) == 10.0;
+  // Segment lengths are preserved by construction; verify from the
+  // returned joint array rather than trusting the solver.
+  let worst = fold k in range(array_len(lengths)) from 0.0 as acc {
+    max(acc, abs(length(sol.joints[k + 1.0] - sol.joints[k])
+                 - lengths[k]))
+  };
+  assert "segment lengths preserved" worst < 0.0001;
+
+  // The same compound with 4 segments.
+  let sol4 = ik_chain(vec3(1.5, 0.0, -1.1), vec3(2.3, 0.5, -0.8),
+                      [0.45, 0.4, 0.35, 0.3], 1.2, 16.0,
+                      vec3(0.0, 1.0, 0.0), 0.05);
+  instance sol4.parts;
+  assert "4-segment chain reaches" sol4.err < 0.01;
+  assert "4-segment bend limit" sol4.bend_max <= 1.2001;
+}

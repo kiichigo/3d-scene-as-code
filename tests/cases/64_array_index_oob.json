@@ -1,0 +1,2 @@
+{"stderr_contains": ["array index 5", "out of range", "length 3"],
+ "outputs": [{"kind": "f32", "v": 2.0}]}

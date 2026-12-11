@@ -1,0 +1,21 @@
+// Arrays through compound input/output ports, including a fold
+// whose state is an array (history/scan shape).
+compound prefix_sums(xs: f32[]) -> (sums: f32[], total: f32) {
+  let sums = fold k in range(array_len(xs))
+      from array_empty_f32() as acc {
+    let prev = if array_len(acc) == 0.0 { 0.0 }
+               else { acc[array_len(acc) - 1.0] };
+    acc + [prev + xs[k]]
+  };
+  return (sums: sums,
+          total: if array_len(sums) == 0.0 { 0.0 }
+                 else { sums[array_len(sums) - 1.0] });
+}
+
+scene {
+  let r = prefix_sums(xs: [1.0, 2.0, 3.0, 4.0]);
+  output r.sums[0.0];
+  output r.sums[3.0];
+  output r.total;
+  output array_len(prefix_sums(array_empty_f32()).sums);
+}

@@ -1,0 +1,4 @@
+scene {
+  let xs = [1.0, 2.0];
+  output xs[vec3(0.0, 0.0, 0.0)];
+}

@@ -1,0 +1,6 @@
+compound take(parts: instances[]) -> (n: f32) {
+  return 0.0;
+}
+scene {
+  output 0.0;
+}

@@ -1,4 +1,6 @@
+// collect over an f32/vec3/mat4 body builds an array (v0.27), but
+// a bool body is still neither a set to merge nor an array element.
 scene {
-  let a = collect i in range(2.0) { i };
-  instance a;
+  let a = collect i in range(2.0) { i > 0.5 };
+  output array_len(a);
 }

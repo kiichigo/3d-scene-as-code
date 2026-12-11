@@ -17,6 +17,10 @@ Optional keys:
       -- the run must exit nonzero and its stdout must contain each
          substring (labeled assert / failure value display checks);
          instances/outputs expectations still apply
+  "stderr_contains": ["substring", ...]
+      -- the run must exit nonzero and its stderr must contain each
+         substring (runtime errors, e.g. array index out of range);
+         stdout expectations still apply
   "summary": {"instances": N, "shapes": {"leg": 4, ...},
               "bounds_min": [x, y, z], "bounds_max": [x, y, z],
               "splats": M, "splat_bounds_min": [...],
@@ -171,11 +175,18 @@ def check_case(name, src, expected, workdir):
         for sub in expected["assert_fail_contains"]:
             assert sub in r.stdout, \
                 f"stdout does not contain {sub!r}:\n{r.stdout}"
+    elif "stderr_contains" in expected:
+        assert r.returncode != 0, \
+            f"expected runtime error, exit 0: {r.stdout}{r.stderr}"
+        for sub in expected["stderr_contains"]:
+            assert sub in r.stderr, \
+                f"stderr does not contain {sub!r}:\n{r.stderr}"
     else:
         assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
     instances, outputs, asserts, frames, summaries, splats, \
         geometries = parse_output(r.stdout)
-    if "assert_fail_contains" not in expected:
+    if "assert_fail_contains" not in expected and \
+            "stderr_contains" not in expected:
         for a in asserts:
             assert a.startswith("assert ok"), f"scene assert failed: {a}"
 

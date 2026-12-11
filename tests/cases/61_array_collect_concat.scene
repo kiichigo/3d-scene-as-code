@@ -1,0 +1,15 @@
+// collect over a scalar/vector body builds an array; + concatenates;
+// fold walks an array by index.
+scene {
+  let squares = collect i in range(4.0) { i * i };
+  let all = [10.0] + squares + array_empty_f32();
+  let total = fold k in range(array_len(all)) from 0.0 as acc {
+    acc + all[k]
+  };
+  let pts = collect i in range(3.0) { vec3(i, i * 2.0, 0.0) };
+  output array_len(all);
+  output total;
+  output all[4.0];
+  output pts[2.0];
+  assert "collect length" array_len(squares) == 4.0;
+}

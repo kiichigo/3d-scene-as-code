@@ -8,6 +8,9 @@ Grammar (v0.6):
   ports      := IDENT ':' type (',' IDENT ':' type)*
   type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
               | 'geometry' | 'field'
+              | ('f32' | 'vec3' | 'mat4') '[]'
+                -- array of scalars/vectors/matrices (v0.27); the
+                   element types are the numeric value types only
   scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
                 -- the optional parameter is the evaluation time, an
                    explicit input (static scenes omit it)
@@ -52,7 +55,12 @@ Grammar (v0.6):
                    state; optional checkpoint interval (in steps)
                    enables the runtime state cache
               | '{' block_body '}'
+              | '[' (expr (',' expr)* ','?)? ']'
+                -- array literal (v0.27); [] is a checker error (no
+                   element type to infer -- use array_empty_f32())
               | STRING   (only as shape name in instances_one("leg", m))
+  postfix    := primary ('.' IDENT | '[' expr ']')*
+                -- field/port access and array indexing a[i]
   block_body := ('let' ... ';')* expr
 """
 from .lexer import CompileError, KEYWORDS
@@ -60,6 +68,7 @@ from . import ast_nodes as A
 
 TYPES = {"f32", "bool", "vec3", "mat4", "instances", "splats",
          "geometry", "field"}
+ARRAY_ELEM_TYPES = {"f32", "vec3", "mat4"}
 
 
 class Parser:
@@ -158,9 +167,19 @@ class Parser:
             if tt.kind != "ident" or tt.text not in TYPES:
                 self.error(
                     f"expected a type (f32, bool, vec3, mat4, instances, splats, "
-                    "geometry, field), "
+                    "geometry, field, or f32[] / vec3[] / mat4[]), "
                     f"got '{tt.text}'", tt)
-            ports.append(A.Port(name.text, tt.text, name.line, name.col))
+            ty = tt.text
+            if self.peek().kind == "sym" and self.peek().text == "[":
+                self.next()
+                self.expect_sym("]")
+                if ty not in ARRAY_ELEM_TYPES:
+                    self.error(
+                        f"array element type must be f32, vec3 or mat4, "
+                        f"got '{ty}[]' (arrays of {ty} are not "
+                        "supported yet)", tt)
+                ty = ("array", ty)
+            ports.append(A.Port(name.text, ty, name.line, name.col))
             if not self.accept_sym(","):
                 break
         return ports
@@ -213,6 +232,7 @@ class Parser:
         # which also allows the single-port form `return (p: v);`).
         if self.peek().kind == "sym" and self.peek().text == "(":
             depth = 0
+            bracket = 0
             j = self.i
             is_tuple = False
             while j < len(self.toks):
@@ -223,7 +243,12 @@ class Parser:
                     depth -= 1
                     if depth == 0:
                         break
-                elif tk.kind == "sym" and tk.text == "," and depth == 1:
+                elif tk.kind == "sym" and tk.text == "[":
+                    bracket += 1
+                elif tk.kind == "sym" and tk.text == "]":
+                    bracket -= 1
+                elif (tk.kind == "sym" and tk.text == ","
+                        and depth == 1 and bracket == 0):
                     is_tuple = True
                     break
                 j += 1
@@ -397,7 +422,13 @@ class Parser:
 
     def parse_postfix(self):
         expr = self.parse_primary()
-        while self.peek().kind == "sym" and self.peek().text == ".":
+        while self.peek().kind == "sym" and self.peek().text in (".", "["):
+            if self.peek().text == "[":
+                bracket = self.next()
+                index = self.parse_expr()
+                self.expect_sym("]")
+                expr = A.Index(bracket.line, bracket.col, None, expr, index)
+                continue
             dot = self.next()
             name = self.next()
             if name.kind != "ident":
@@ -479,6 +510,17 @@ class Parser:
             body = self.parse_block_body(t)
             self.expect_sym("}")
             return body
+        if t.kind == "sym" and t.text == "[":
+            elems = []
+            if not (self.peek().kind == "sym" and self.peek().text == "]"):
+                while True:
+                    elems.append(self.parse_expr())
+                    if not self.accept_sym(","):
+                        break
+                    if self.peek().kind == "sym" and self.peek().text == "]":
+                        break  # trailing comma
+            self.expect_sym("]")
+            return A.ArrayLit(t.line, t.col, None, elems)
         self.error(f"expected an expression, got '{t.text or 'end of file'}'", t)
 
     def parse_args(self, callee_tok):

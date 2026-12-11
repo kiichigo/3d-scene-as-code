@@ -1,0 +1,15 @@
+// Array literals, indexing (f32 index rounded to nearest), length.
+scene {
+  let xs = [1.0, 2.0, 3.0,];
+  let pts = [vec3(0.0, 1.0, 0.0), vec3(2.0, 3.0, 4.0)];
+  let mats = [mat4_translation(vec3(5.0, 0.0, 0.0)),
+              mat4_translation(vec3(0.0, 6.0, 0.0))];
+  output array_len(xs);
+  output xs[0.0];
+  output xs[1.6];
+  output pts[1.0];
+  output translation_of(mats[0.0]);
+  output array_len(array_empty_f32());
+  output array_len(array_empty_mat4());
+  assert "rounded index" xs[2.4] == 3.0;
+}

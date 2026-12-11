@@ -1,0 +1,6 @@
+// Out-of-range indexing is a runtime error, never a clamp.
+scene {
+  let xs = [1.0, 2.0, 3.0];
+  output xs[1.0];
+  output xs[5.0];
+}

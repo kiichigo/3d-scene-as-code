@@ -1,0 +1,4 @@
+scene {
+  let xs = [];
+  output array_len(xs);
+}

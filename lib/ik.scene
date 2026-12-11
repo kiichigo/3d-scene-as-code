@@ -16,9 +16,10 @@
 //   exact by construction too. Fixed iteration count and a fixed
 //   initial pose (straight along init_dir) keep it deterministic.
 //
-// The chain length is fixed at 6 segments because the language has
-// no array type: the joint positions are a bundle of output ports
-// (p0..p6), so another length needs a variant compound. Segment
+// ik_chain6's length is fixed at 6 segments (joint positions are a
+// bundle of output ports p0..p6); ik_chain at the end of this file
+// is the arbitrary-length version built on the array type (v0.27),
+// taking an f32[] of segment lengths. Segment
 // lengths must be > 0 (argument validity is the caller's job, as
 // elsewhere in lib/). Skinning (vertex weights) is out of scope:
 // parts are rigid segment boxes, as with the pendulum rods.
@@ -215,4 +216,85 @@ compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
                  max(ik_bend_angle(s.p3, s.p4, s.p5).angle,
                      ik_bend_angle(s.p4, s.p5, s.p6).angle))));
   return (parts, s.p6, length(target - s.p6), bend_max);
+}
+
+// ---- arbitrary-length chain (v0.27, array type) ----
+//
+// ik_chain is ik_chain6 generalized: the segment lengths arrive as
+// an f32[] (any count, each > 0), the joint positions travel as a
+// vec3[] fold state, and the FABRIK passes are folds that build the
+// next joint array by appending. Same cone-clamp joint limit, same
+// fixed iteration count and straight initial pose, so the same
+// determinism. parts are "chain" segment boxes plus "joint" boxes
+// at every joint; joints returns the final joint positions.
+
+compound ik_chain_state(pts: vec3[], dir: vec3)
+    -> (pts: vec3[], dir: vec3) {
+  return (pts, dir);
+}
+
+// One FABRIK iteration over arrays. Backward: qs is built from the
+// target end ([q_n, q_{n-1}, ...]) placing each joint toward the
+// old pose; forward: rs is built from the root placing each joint
+// toward the backward pose. The first placement of each pass is
+// unconstrained; later placements are cone-clamped against the
+// previous segment direction, as in ik_chain6_step.
+compound ik_chain_step(joints: vec3[], root: vec3, target: vec3,
+                       lengths: f32[], max_bend: f32)
+    -> (joints: vec3[]) {
+  let n = array_len(lengths);
+  let back = fold k in range(n)
+      from ik_chain_state([target], vec3(0.0, -1.0, 0.0)) as state {
+    let j = n - 1.0 - k;
+    let last = state.pts[array_len(state.pts) - 1.0];
+    let raw = ik_dir_or(joints[j] - last, state.dir).dir;
+    let dir = if k == 0.0 { raw }
+              else { ik_clamp_dir(raw, state.dir, max_bend).dir };
+    ik_chain_state(state.pts + [last + dir * lengths[j]], dir)
+  };
+  let fwd = fold k in range(n)
+      from ik_chain_state([root], vec3(0.0, 1.0, 0.0)) as state {
+    let last = state.pts[array_len(state.pts) - 1.0];
+    let goal = back.pts[n - k - 1.0];
+    let raw = ik_dir_or(goal - last, state.dir).dir;
+    let dir = if k == 0.0 { raw }
+              else { ik_clamp_dir(raw, state.dir, max_bend).dir };
+    ik_chain_state(state.pts + [last + dir * lengths[k]], dir)
+  };
+  return fwd.pts;
+}
+
+compound ik_chain(root: vec3, target: vec3, lengths: f32[],
+                  max_bend: f32, iterations: f32,
+                  init_dir: vec3, thickness: f32)
+    -> (parts: instances, tip: vec3, err: f32, bend_max: f32,
+        joints: vec3[]) {
+  let n = array_len(lengths);
+  let up = ik_dir_or(init_dir, vec3(0.0, 1.0, 0.0)).dir;
+  let initial = fold k in range(n) from [root] as pts {
+    pts + [pts[array_len(pts) - 1.0] + up * lengths[k]]
+  };
+  let joints = fold i in range(iterations) from initial as state {
+    ik_chain_step(state, root, target, lengths, max_bend).joints
+  };
+  let segments = collect k in range(n) {
+    instances_one("chain",
+                  segment(joints[k], joints[k + 1.0],
+                          thickness, thickness, thickness).m)
+  };
+  let joint_size = thickness * 1.7;
+  let joint_boxes = collect k in range(n + 1.0) {
+    instances_one("joint", mat4_translation(joints[k])
+                      * mat4_scale(vec3(joint_size)))
+  };
+  let bend_max = fold k in range(max(0.0, n - 1.0))
+      from 0.0 as acc {
+    max(acc, ik_bend_angle(joints[k], joints[k + 1.0],
+                           joints[k + 2.0]).angle)
+  };
+  return (parts: segments + joint_boxes,
+          tip: joints[n],
+          err: length(target - joints[n]),
+          bend_max: bend_max,
+          joints: joints);
 }

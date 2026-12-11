@@ -1,0 +1,6 @@
+compound take(xs: f32[]) -> (n: f32) {
+  return array_len(xs);
+}
+scene {
+  output take([vec3(0.0, 0.0, 0.0)]).n;
+}

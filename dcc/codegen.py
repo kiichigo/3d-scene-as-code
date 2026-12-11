@@ -14,6 +14,10 @@ Representation:
   field     -> ptr to an immutable runtime SDF expression tree
                (primitives / CSG / blends / repeat / transform);
                evaluated point -> signed distance (v0.13)
+  f32[]/vec3[]/mat4[] -> ptr to an immutable runtime array of
+               packed floats (1/3/16 per element); literals copy
+               their elements in, indexing copies one element out,
+               + concatenates, collect appends (v0.27)
   compound outputs -> struct { ... } returned by value
 
 Each compound becomes an internal alwaysinline function; the scene block
@@ -23,6 +27,16 @@ opt -O2 then inlines everything, erasing compound boundaries.
 import struct
 
 from . import ast_nodes as A
+
+def is_struct(ty):
+    return isinstance(ty, tuple) and ty[0] == "struct"
+
+
+def is_array(ty):
+    return isinstance(ty, tuple) and ty[0] == "array"
+
+
+ELEM_FLOATS = {"f32": 1, "vec3": 3, "mat4": 16}
 
 IR_TYPE = {
     "f32": "float",
@@ -94,8 +108,15 @@ class Codegen:
         self.string_ids = {}
 
     def struct_ir_type(self, compound):
-        inner = ", ".join(IR_TYPE[p.ty] for p in compound.outputs)
+        inner = ", ".join(self.ir_type(p.ty) for p in compound.outputs)
         return "{ " + inner + " }"
+
+    def ir_type(self, ty):
+        if is_struct(ty):
+            return self.struct_ir_type(self.compounds[ty[1]])
+        if is_array(ty):
+            return "ptr"
+        return IR_TYPE[ty]
 
     def string_global(self, text):
         if text not in self.string_ids:
@@ -212,6 +233,17 @@ class Codegen:
             "declare void @rt_sim_cache_remember(ptr, ptr, i64, ptr, "
             "ptr, i64, float)",
             "declare void @rt_sim_record_steps(float, i64)",
+            # arrays (v0.27): immutable packed-float lists; get
+            # rounds the f32 index and errors out of range
+            "declare ptr @rt_array_empty(i32)",
+            "declare ptr @rt_array_from(ptr, i32, i32)",
+            "declare ptr @rt_array_concat(ptr, ptr)",
+            "declare ptr @rt_array_append(ptr, ptr)",
+            "declare float @rt_array_len(ptr)",
+            "declare void @rt_array_get(ptr, float, ptr)",
+            "declare ptr @rt_geometry_extrude_profile(ptr, float)",
+            "declare ptr @rt_geometry_lathe_profile(ptr, float)",
+            "declare ptr @rt_geometry_sweep_tube(ptr, float, float)",
             "",
         ]
         for name, text in self.string_globals:
@@ -226,7 +258,7 @@ class Codegen:
     # ---- compounds ----
     def gen_compound(self, c):
         params = ", ".join(
-            f"{IR_TYPE[p.ty]} %{p.name}" for p in c.inputs)
+            f"{self.ir_type(p.ty)} %{p.name}" for p in c.inputs)
         header = (f"define internal {self.struct_ir_type(c)} "
                   f"@compound__{c.name}({params}) alwaysinline")
         fb = FuncBuilder(header)
@@ -240,7 +272,7 @@ class Codegen:
                 for i, (v, port) in enumerate(zip(vals, c.outputs)):
                     t = fb.fresh("ret")
                     fb.emit(f"{t} = insertvalue {self.struct_ir_type(c)} {agg}, "
-                            f"{IR_TYPE[port.ty]} {v}, {i}")
+                            f"{self.ir_type(port.ty)} {v}, {i}")
                     agg = t
                 fb.emit(f"ret {self.struct_ir_type(c)} {agg}")
         return fb.render()
@@ -437,7 +469,7 @@ class Codegen:
             return env[expr.name]
         if isinstance(expr, A.Field):
             obj = self.gen_expr(fb, expr.obj, env)
-            if isinstance(expr.obj.ty, tuple):
+            if is_struct(expr.obj.ty):
                 comp = self.compounds[expr.obj.ty[1]]
                 t = fb.fresh("port")
                 fb.emit(f"{t} = extractvalue {self.struct_ir_type(comp)} "
@@ -467,7 +499,64 @@ class Codegen:
             return self.gen_expr(fb, expr.expr, inner)
         if isinstance(expr, A.Call):
             return self.gen_call(fb, expr, env)
+        if isinstance(expr, A.ArrayLit):
+            return self.gen_array_lit(fb, expr, env)
+        if isinstance(expr, A.Index):
+            return self.gen_index(fb, expr, env)
         raise AssertionError(f"unknown node {expr!r}")
+
+    # ---- arrays (v0.27) ----
+    def store_elem(self, fb, value, elem_ty, buf, offset):
+        """Store one element's packed floats into buf at float
+        offset; returns the next offset."""
+        n = ELEM_FLOATS[elem_ty]
+        comps = [value] if n == 1 else \
+            [self.extract_n(fb, value, i, n) for i in range(n)]
+        for c in comps:
+            ptr = fb.fresh("p")
+            fb.emit(f"{ptr} = getelementptr float, ptr {buf}, "
+                    f"i64 {offset}")
+            fb.emit(f"store float {c}, ptr {ptr}")
+            offset += 1
+        return offset
+
+    def load_elem(self, fb, elem_ty, buf, offset=0):
+        n = ELEM_FLOATS[elem_ty]
+        comps = []
+        for i in range(n):
+            ptr = fb.fresh("p")
+            fb.emit(f"{ptr} = getelementptr float, ptr {buf}, "
+                    f"i64 {offset + i}")
+            v = fb.fresh("elem")
+            fb.emit(f"{v} = load float, ptr {ptr}")
+            comps.append(v)
+        if elem_ty == "f32":
+            return comps[0]
+        if elem_ty == "vec3":
+            return self.build_vec3(fb, comps)
+        return self.build_mat4(fb, comps)
+
+    def gen_array_lit(self, fb, expr, env):
+        elem_ty = expr.ty[1]
+        ef = ELEM_FLOATS[elem_ty]
+        buf = fb.alloca(f"[{len(expr.elems) * ef} x float]", "array_lit")
+        offset = 0
+        for e in expr.elems:
+            v = self.gen_expr(fb, e, env)
+            offset = self.store_elem(fb, v, elem_ty, buf, offset)
+        t = fb.fresh("array")
+        fb.emit(f"{t} = call ptr @rt_array_from(ptr {buf}, "
+                f"i32 {len(expr.elems)}, i32 {ef})")
+        return t
+
+    def gen_index(self, fb, expr, env):
+        arr = self.gen_expr(fb, expr.obj, env)
+        index = self.gen_expr(fb, expr.index, env)
+        ef = ELEM_FLOATS[expr.ty]
+        buf = fb.alloca(f"[{ef} x float]", "array_elem")
+        fb.emit(f"call void @rt_array_get(ptr {arr}, "
+                f"float {index}, ptr {buf})")
+        return self.load_elem(fb, expr.ty, buf)
 
     def _fneg(self, fb, ty, v):
         t = fb.fresh("neg")
@@ -495,23 +584,29 @@ class Codegen:
             if label == else_end:
                 lines.append(f"  br label %{merge_label}")
         t = fb.fresh("if")
-        fb.emit(f"{t} = phi {IR_TYPE[expr.ty]} "
+        fb.emit(f"{t} = phi {self.ir_type(expr.ty)} "
                 f"[ {then_val}, %{then_end} ], [ {else_val}, %{else_end} ]")
         return t
 
     def gen_collect(self, fb, expr, env):
         """collect i in range(n) { body } -> merged set value
         (instances / splats / geometry; for field, merge is union
-        and the empty field is the identity).
+        and the empty field is the identity), or, when the body is
+        f32 / vec3 / mat4, an array of the body values in iteration
+        order (v0.27).
 
-        Loop with an accumulator slot holding the instances built so far;
-        each iteration merges the body value in. Pure from the language's
-        point of view (the accumulator never escapes).
+        Loop with an accumulator slot holding the value built so far;
+        each iteration merges/appends the body value in. Pure from
+        the language's point of view (the accumulator never escapes).
         """
         count = self.gen_expr(fb, expr.count, env)
         acc_slot = fb.alloca("ptr", "collect_acc")
         empty = fb.fresh("empty")
-        fb.emit(f"{empty} = call ptr @rt_{expr.ty}_empty()")
+        if is_array(expr.ty):
+            fb.emit(f"{empty} = call ptr @rt_array_empty"
+                    f"(i32 {ELEM_FLOATS[expr.ty[1]]})")
+        else:
+            fb.emit(f"{empty} = call ptr @rt_{expr.ty}_empty()")
         fb.emit(f"store ptr {empty}, ptr {acc_slot}")
         slot = fb.alloca("float", "loopvar")
         fb.emit(f"store float 0.0, ptr {slot}")
@@ -529,8 +624,15 @@ class Codegen:
         acc = fb.fresh("acc")
         fb.emit(f"{acc} = load ptr, ptr {acc_slot}")
         merged = fb.fresh("merged")
-        fb.emit(f"{merged} = call ptr @rt_{expr.ty}_merge(ptr {acc}, "
-                f"ptr {body_val})")
+        if is_array(expr.ty):
+            ef = ELEM_FLOATS[expr.ty[1]]
+            buf = fb.alloca(f"[{ef} x float]", "collect_elem")
+            self.store_elem(fb, body_val, expr.ty[1], buf, 0)
+            fb.emit(f"{merged} = call ptr @rt_array_append"
+                    f"(ptr {acc}, ptr {buf})")
+        else:
+            fb.emit(f"{merged} = call ptr @rt_{expr.ty}_merge(ptr {acc}, "
+                    f"ptr {body_val})")
         fb.emit(f"store ptr {merged}, ptr {acc_slot}")
         nxt = fb.fresh("inext")
         fb.emit(f"{nxt} = fadd float {cur}, 1.0")
@@ -545,9 +647,7 @@ class Codegen:
 
     # ---- fold / simulation checkpoints (v0.11) ----
     def ir_type_of(self, ty):
-        if isinstance(ty, tuple):
-            return self.struct_ir_type(self.compounds[ty[1]])
-        return IR_TYPE[ty]
+        return self.ir_type(ty)
 
     def state_size(self, ty):
         """Serialized size of a cacheable (numeric) value, in bytes."""
@@ -557,7 +657,7 @@ class Codegen:
             return 12
         if ty == "mat4":
             return 64
-        if isinstance(ty, tuple):
+        if is_struct(ty):
             comp = self.compounds[ty[1]]
             return sum(self.state_size(p.ty) for p in comp.outputs)
         raise AssertionError(f"not cacheable: {ty}")
@@ -584,7 +684,7 @@ class Codegen:
                 fb.emit(f"store float {e}, ptr {slot_ptr(offset)}")
                 offset += 4
             return offset
-        if isinstance(ty, tuple):
+        if is_struct(ty):
             comp = self.compounds[ty[1]]
             for i, port in enumerate(comp.outputs):
                 t = fb.fresh("port")
@@ -622,14 +722,14 @@ class Codegen:
             if ty == "vec3":
                 return self.build_vec3(fb, comps), offset
             return self.build_mat4(fb, comps), offset
-        if isinstance(ty, tuple):
+        if is_struct(ty):
             comp = self.compounds[ty[1]]
             agg = "poison"
             for i, port in enumerate(comp.outputs):
                 v, offset = self.deserialize(fb, port.ty, buf, offset)
                 t = fb.fresh("ret")
                 fb.emit(f"{t} = insertvalue {self.struct_ir_type(comp)} "
-                        f"{agg}, {IR_TYPE[port.ty]} {v}, {i}")
+                        f"{agg}, {self.ir_type(port.ty)} {v}, {i}")
                 agg = t
             return agg, offset
         raise AssertionError(f"not cacheable: {ty}")
@@ -671,9 +771,9 @@ class Codegen:
             for name, ty in expr.captured:
                 offset = self.serialize(fb, env[name], ty, key_buf, offset)
             sig = ",".join(
-                f"{p.name}:{p.ty}"
+                f"{p.name}:{p.ty[1] + '[]' if is_array(p.ty) else p.ty}"
                 for p in self.compounds[state_ty[1]].outputs) \
-                if isinstance(state_ty, tuple) else state_ty
+                if is_struct(state_ty) else state_ty
             key_id = self.string_global(
                 f"sim:{self.program.cache_key}:{expr.line}:{expr.col}:"
                 f"{sig}:{checkpoint}")
@@ -765,6 +865,11 @@ class Codegen:
                 fb.emit(f"{t} = call ptr @rt_{lt}_merge(ptr {a}, "
                         f"ptr {b})")
                 return t
+            if is_array(lt):  # concatenation
+                t = fb.fresh("concat")
+                fb.emit(f"{t} = call ptr @rt_array_concat(ptr {a}, "
+                        f"ptr {b})")
+                return t
             ir_op = "fadd" if op == "+" else "fsub"
             return self.binop(fb, ir_op, IR_TYPE[lt], a, b)
         if op == "*":
@@ -824,6 +929,11 @@ class Codegen:
 
     # ---- calls ----
     def gen_call(self, fb, expr, env):
+        if expr.name == "array_len":
+            arr = self.gen_expr(fb, expr.args[0], env)
+            t = fb.fresh("len")
+            fb.emit(f"{t} = call float @rt_array_len(ptr {arr})")
+            return t
         if expr.name == "instances_one":
             shape = expr.args[0].value
             m = self.gen_expr(fb, expr.args[1], env)
@@ -885,7 +995,8 @@ class Codegen:
         if name in self.compounds:
             comp = self.compounds[name]
             params = ", ".join(
-                f"{IR_TYPE[p.ty]} {v}" for p, v in zip(comp.inputs, args))
+                f"{self.ir_type(p.ty)} {v}"
+                for p, v in zip(comp.inputs, args))
             t = fb.fresh("call")
             fb.emit(f"{t} = call {self.struct_ir_type(comp)} "
                     f"@compound__{name}({params})")
@@ -1141,6 +1252,25 @@ class Codegen:
                     + ", ".join(f"float {c}" for c in pos + scale)
                     + f", ptr {ptr}, float {args[3]}, "
                     + ", ".join(f"float {c}" for c in color) + ")")
+            return t
+        if name in ("array_empty_f32", "array_empty_vec3",
+                    "array_empty_mat4"):
+            elem_ty = name.rsplit("_", 1)[1]
+            t = fb.fresh("empty")
+            fb.emit(f"{t} = call ptr @rt_array_empty"
+                    f"(i32 {ELEM_FLOATS[elem_ty]})")
+            return t
+        if name in ("geometry_extrude_profile",
+                    "geometry_lathe_profile"):
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
+                    f"float {args[1]})")
+            return t
+        if name == "geometry_sweep_tube":
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_sweep_tube"
+                    f"(ptr {args[0]}, float {args[1]}, "
+                    f"float {args[2]})")
             return t
         if name in ("instances_empty", "splats_empty", "geometry_empty",
                     "field_empty"):

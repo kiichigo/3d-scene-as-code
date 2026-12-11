@@ -1,7 +1,8 @@
 """Type checker. Annotates every expression node with .ty.
 
 Types are 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-| 'geometry' | 'field' | ('struct', compound_name).
+| 'geometry' | 'field' | ('struct', compound_name)
+| ('array', elem) with elem in 'f32' | 'vec3' | 'mat4' (v0.27).
 The struct type is the multi-output result of a compound call; its fields
 are the compound's output ports. 'instances' is an immutable list of
 (shape name, mat4) pairs passed by value -- compounds return part sets
@@ -17,6 +18,17 @@ distance field as an immutable expression tree (primitives, CSG,
 smooth blends, domain repetition, transforms): the author writes
 the shape as a field expression and field_to_geometry extracts a
 mesh, so topology management never appears in the authoring text.
+'array' (v0.27) is an immutable list of f32 / vec3 / mat4 values --
+the missing piece for profile point lists, arbitrary-length IK
+chains, curve sweeps and history (scan) values. Literals are
+[1.0, 2.0], indexing is a[i] with an f32 index rounded to the
+nearest integer (out of range is a runtime error, never a clamp),
+array_len(a) is the length, + concatenates, and collect over a
+scalar/vector/matrix body builds an array (collect over a set body
+still merges the set). Empty arrays are array_empty_f32() etc.:
+the [] literal has no element type to infer, mirroring
+instances_empty(). Element types are the numeric value types only;
+arrays of instances/geometry/field wait until a scene needs them.
 """
 import difflib
 import re
@@ -152,6 +164,29 @@ BUILTINS = {
     #   sides, radius, height; regular-polygon prism, capped
     "geometry_extrude_star": [(["f32"] * 4, "geometry")],
     #   points, outer radius, inner radius, height; capped
+    # Arrays (v0.27). array_len(a) is polymorphic over the element
+    # type, so it lives in SPECIAL_BUILTINS below; the empty-array
+    # constructors mirror instances_empty() / geometry_empty().
+    "array_empty_f32": [([], ("array", "f32"))],
+    "array_empty_vec3": [([], ("array", "vec3"))],
+    "array_empty_mat4": [([], ("array", "mat4"))],
+    # Geometry from point lists (v0.27): the operations that needed
+    # an array type. Profile points are vec3 with the profile plane
+    # in .x/.z (extrude) or radius/height in .x/.y (lathe).
+    "geometry_extrude_profile": [([("array", "vec3"), "f32"],
+                                  "geometry")],
+    #   arbitrary simple polygon (concave ok, ear-clipped caps;
+    #   .x/.z are the profile plane, .y ignored), extruded along Y
+    #   spanning y in [-height/2, height/2], capped, closed
+    "geometry_lathe_profile": [([("array", "vec3"), "f32"],
+                                "geometry")],
+    #   profile points (.x = radius >= 0, .y = height, .z ignored)
+    #   revolved around Y; caps to the axis when an end radius is
+    #   > 0, pole vertices when it is 0; closed
+    "geometry_sweep_tube": [([("array", "vec3"), "f32", "f32"],
+                             "geometry")],
+    #   capped tube swept along a polyline path (parallel-transport
+    #   frames), tube radius, sides
     # Signed distance fields (v0.13). Primitives are centered at the
     # origin like the geometry ones (box size is the full extent;
     # cylinder/torus axis Y). CSG and smooth blends compose fields
@@ -202,7 +237,7 @@ BUILTINS = {
 #   instances_filter_path(parts, "room/chair1")   -> instances
 #   instances_without_path(parts, "room/chair1")  -> instances
 #   instances_count_path(parts, "room/chair1")    -> f32
-SPECIAL_BUILTINS = {"instances_one", "instances_filter",
+SPECIAL_BUILTINS = {"array_len", "instances_one", "instances_filter",
                     "instances_without", "instances_rename",
                     "instances_count_shape", "instances_prefix",
                     "instances_filter_path", "instances_without_path",
@@ -223,9 +258,19 @@ PATH_NAME_RE = re.compile(
 CONSTANTS = {"pi": "f32", "tau": "f32"}
 
 
+def is_struct(ty):
+    return isinstance(ty, tuple) and ty[0] == "struct"
+
+
+def is_array(ty):
+    return isinstance(ty, tuple) and ty[0] == "array"
+
+
 def type_name(ty):
-    if isinstance(ty, tuple):
+    if is_struct(ty):
         return f"outputs of compound '{ty[1]}'"
+    if is_array(ty):
+        return f"{ty[1]}[]"
     return ty
 
 
@@ -338,6 +383,12 @@ class Checker:
             for s in expr.stmts:
                 yield from self._calls_in(s.expr)
             yield from self._calls_in(expr.expr)
+        elif isinstance(expr, A.ArrayLit):
+            for e in expr.elems:
+                yield from self._calls_in(e)
+        elif isinstance(expr, A.Index):
+            yield from self._calls_in(expr.obj)
+            yield from self._calls_in(expr.index)
 
     # ---- bodies ----
     def _check_compound(self, c):
@@ -357,7 +408,7 @@ class Checker:
                     if ty != port.ty:
                         raise CompileError(
                             f"return value for output port '{port.name}' of "
-                            f"compound '{c.name}': expected {port.ty}, "
+                            f"compound '{c.name}': expected {type_name(port.ty)}, "
                             f"got {type_name(ty)}", expr.line, expr.col)
 
     def _resolve_named_return(self, stmt, c):
@@ -429,7 +480,7 @@ class Checker:
         if not stmt.destructure:
             env[stmt.names[0]] = ty
             return
-        if not isinstance(ty, tuple):
+        if not is_struct(ty):
             raise CompileError(
                 f"cannot destructure {type_name(ty)} into "
                 f"{len(stmt.names)} names; destructuring works on compound "
@@ -453,7 +504,7 @@ class Checker:
                 if stmt.kind == "geometry":
                     if ty != "geometry":
                         hint = ""
-                        if isinstance(ty, tuple):
+                        if is_struct(ty):
                             ports = ", ".join(
                                 f"'.{p.name}'"
                                 for p in self.compounds[ty[1]].outputs)
@@ -480,7 +531,7 @@ class Checker:
                 elif stmt.kind == "splats":
                     if ty != "splats":
                         hint = ""
-                        if isinstance(ty, tuple):
+                        if is_struct(ty):
                             ports = ", ".join(
                                 f"'.{p.name}'"
                                 for p in self.compounds[ty[1]].outputs)
@@ -523,7 +574,10 @@ class Checker:
                             stmt.line, stmt.col)
                 elif ty != "mat4":
                     hint = ""
-                    if isinstance(ty, tuple):
+                    if is_array(ty):
+                        hint = ("; index it (<expr>[i]) or collect "
+                                "over its elements first")
+                    if is_struct(ty):
                         ports = ", ".join(
                             f"'.{p.name}'" for p in self.compounds[ty[1]].outputs)
                         hint = f"; select an output port ({ports})"
@@ -533,7 +587,7 @@ class Checker:
                         stmt.expr.line, stmt.expr.col)
             elif isinstance(stmt, A.Output):
                 ty = self._check_expr(stmt.expr, env)
-                if isinstance(ty, tuple):
+                if is_struct(ty):
                     raise CompileError(
                         f"output expects a single value, got {type_name(ty)}; "
                         "select one output port with '.name'",
@@ -562,6 +616,12 @@ class Checker:
                         "field_eval(<expr>, point) for a distance or "
                         "field_to_geometry(<expr>, min, max, cells) "
                         "to extract a mesh",
+                        stmt.expr.line, stmt.expr.col)
+                if is_array(ty):
+                    raise CompileError(
+                        f"output does not accept an array value "
+                        f"({type_name(ty)}); use array_len(<expr>) "
+                        "for its length or <expr>[i] for an element",
                         stmt.expr.line, stmt.expr.col)
             elif isinstance(stmt, A.Assert):
                 ty = self._check_expr(stmt.expr, env)
@@ -616,7 +676,7 @@ class Checker:
             return self._check_call(expr, env)
         if isinstance(expr, A.Field):
             obj_ty = self._check_expr(expr.obj, env)
-            if isinstance(obj_ty, tuple):
+            if is_struct(obj_ty):
                 comp = self.compounds[obj_ty[1]]
                 for idx, p in enumerate(comp.outputs):
                     if p.name == expr.name:
@@ -628,8 +688,12 @@ class Checker:
                     expr.line, expr.col)
             if obj_ty == "vec3" and expr.name in ("x", "y", "z"):
                 return "f32"
+            hint = ""
+            if is_array(obj_ty):
+                hint = ("; index an array with a[i] and take its "
+                        "length with array_len(a)")
             raise CompileError(
-                f"{type_name(obj_ty)} has no field '{expr.name}'",
+                f"{type_name(obj_ty)} has no field '{expr.name}'{hint}",
                 expr.line, expr.col)
         if isinstance(expr, A.Unary):
             ty = self._check_expr(expr.expr, env)
@@ -670,16 +734,59 @@ class Checker:
             inner = dict(env)
             inner[expr.var] = "f32"
             body_ty = self._check_expr(expr.body, inner)
-            if body_ty not in ("instances", "splats", "geometry",
-                               "field"):
-                raise CompileError(
-                    f"collect body must produce an instances, splats, "
-                    f"geometry or field value, got "
-                    f"{type_name(body_ty)}",
-                    expr.body.line, expr.body.col)
-            return body_ty
+            if body_ty in ("instances", "splats", "geometry",
+                           "field"):
+                return body_ty  # merge the set each iteration
+            if body_ty in ("f32", "vec3", "mat4"):
+                # append each iteration's value (v0.27): collect is
+                # also how arrays are built procedurally
+                return ("array", body_ty)
+            raise CompileError(
+                f"collect body must produce an instances, splats, "
+                f"geometry or field value (merged), or an f32, vec3 "
+                f"or mat4 value (collected into an array), got "
+                f"{type_name(body_ty)}",
+                expr.body.line, expr.body.col)
         if isinstance(expr, A.Fold):
             return self._check_fold(expr, env)
+        if isinstance(expr, A.ArrayLit):
+            if not expr.elems:
+                raise CompileError(
+                    "empty array literal [] has no element type to "
+                    "infer; write array_empty_f32(), "
+                    "array_empty_vec3() or array_empty_mat4() "
+                    "(like instances_empty())",
+                    expr.line, expr.col)
+            elem_tys = [self._check_expr(e, env) for e in expr.elems]
+            elem_ty = elem_tys[0]
+            if elem_ty not in ("f32", "vec3", "mat4"):
+                raise CompileError(
+                    f"array elements must be f32, vec3 or mat4, "
+                    f"got {type_name(elem_ty)} (arrays of "
+                    f"{type_name(elem_ty)} are not supported yet)",
+                    expr.elems[0].line, expr.elems[0].col)
+            for e, ty in zip(expr.elems[1:], elem_tys[1:]):
+                if ty != elem_ty:
+                    raise CompileError(
+                        f"array literal elements must all have the "
+                        f"same type: first element is {elem_ty}, "
+                        f"this one is {type_name(ty)}",
+                        e.line, e.col)
+            return ("array", elem_ty)
+        if isinstance(expr, A.Index):
+            obj_ty = self._check_expr(expr.obj, env)
+            index_ty = self._check_expr(expr.index, env)
+            if not is_array(obj_ty):
+                raise CompileError(
+                    f"indexing a[i] needs an array value, got "
+                    f"{type_name(obj_ty)}",
+                    expr.obj.line, expr.obj.col)
+            if index_ty != "f32":
+                raise CompileError(
+                    f"array index must be f32, got "
+                    f"{type_name(index_ty)}",
+                    expr.index.line, expr.index.col)
+            return obj_ty[1]
         if isinstance(expr, A.Block):
             inner = dict(env)
             for stmt in expr.stmts:
@@ -699,7 +806,7 @@ class Checker:
         # ports agree in name/type/order the values are interchangeable.
         if a == b:
             return True
-        if isinstance(a, tuple) and isinstance(b, tuple):
+        if is_struct(a) and is_struct(b):
             return self._struct_signature(a) == self._struct_signature(b)
         return False
 
@@ -710,7 +817,7 @@ class Checker:
         and cannot."""
         if ty in ("f32", "bool", "vec3", "mat4"):
             return True
-        if isinstance(ty, tuple):
+        if is_struct(ty):
             return all(self._is_cacheable_type(t)
                        for _, t in self._struct_signature(ty))
         return False
@@ -751,6 +858,12 @@ class Checker:
                 self._free_vars(stmt.expr, inner, env, out)
                 inner.update(stmt.names)
             self._free_vars(expr.expr, inner, env, out)
+        elif isinstance(expr, A.ArrayLit):
+            for e in expr.elems:
+                self._free_vars(e, bound, env, out)
+        elif isinstance(expr, A.Index):
+            self._free_vars(expr.obj, bound, env, out)
+            self._free_vars(expr.index, bound, env, out)
 
     def _check_fold(self, expr, env):
         count_ty = self._check_expr(expr.count, env)
@@ -790,8 +903,8 @@ class Checker:
                 f"{type_name(body_ty)}"
                 + (" (state bundles must agree in output port "
                    "names/types/order)"
-                   if isinstance(initial_ty, tuple)
-                   or isinstance(body_ty, tuple) else ""),
+                   if is_struct(initial_ty)
+                   or is_struct(body_ty) else ""),
                 expr.body.line, expr.body.col)
         if expr.checkpoint is not None:
             if not self._is_cacheable_type(initial_ty):
@@ -799,8 +912,8 @@ class Checker:
                     f"fold checkpoint state must be numeric "
                     f"(f32/bool/vec3/mat4 or a state bundle of those), "
                     f"got {type_name(initial_ty)}; "
-                    f"instances/splats/geometry/field cannot be "
-                    f"checkpoint-cached",
+                    f"instances/splats/geometry/field/array cannot "
+                    f"be checkpoint-cached",
                     expr.initial.line, expr.initial.col)
             captured = []
             self._free_vars(expr.body, {expr.var, expr.state_var},
@@ -917,6 +1030,18 @@ class Checker:
     def _check_call(self, expr, env):
         if expr.name in SPECIAL_BUILTINS:
             self._reject_named_args(expr)
+        if expr.name == "array_len":
+            if len(expr.args) != 1:
+                raise CompileError(
+                    "array_len takes 1 argument (the array), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            arg_ty = self._check_expr(expr.args[0], env)
+            if not is_array(arg_ty):
+                raise CompileError(
+                    f"array_len expects an array value (f32[], "
+                    f"vec3[] or mat4[]), got {type_name(arg_ty)}",
+                    expr.args[0].line, expr.args[0].col)
+            return "f32"
         if expr.name == "instances_one":
             if len(expr.args) != 2:
                 raise CompileError(
@@ -942,7 +1067,7 @@ class Checker:
             parts_ty = self._check_expr(parts_arg, env)
             if parts_ty != "instances":
                 hint = ""
-                if isinstance(parts_ty, tuple):
+                if is_struct(parts_ty):
                     ports = ", ".join(
                         f"'.{p.name}'"
                         for p in self.compounds[parts_ty[1]].outputs)
@@ -988,7 +1113,7 @@ class Checker:
             parts_ty = self._check_expr(parts_arg, env)
             if parts_ty != "instances":
                 hint = ""
-                if isinstance(parts_ty, tuple):
+                if is_struct(parts_ty):
                     ports = ", ".join(
                         f"'.{p.name}'"
                         for p in self.compounds[parts_ty[1]].outputs)
@@ -1011,7 +1136,7 @@ class Checker:
             parts_ty = self._check_expr(parts_arg, env)
             if parts_ty != "instances":
                 hint = ""
-                if isinstance(parts_ty, tuple):
+                if is_struct(parts_ty):
                     ports = ", ".join(
                         f"'.{p.name}'"
                         for p in self.compounds[parts_ty[1]].outputs)
@@ -1030,7 +1155,8 @@ class Checker:
                 if arg_tys == params:
                     return ret
             sigs = " or ".join(
-                f"{expr.name}({', '.join(p)})" for p, _ in BUILTINS[expr.name])
+                f"{expr.name}({', '.join(type_name(t) for t in p)})"
+                for p, _ in BUILTINS[expr.name])
             got = ", ".join(type_name(t) for t in arg_tys) or "no arguments"
             raise CompileError(
                 f"no matching builtin: expected {sigs}, got "
@@ -1052,7 +1178,7 @@ class Checker:
                 if ty != port.ty:
                     raise CompileError(
                         f"argument for input port '{port.name}' of compound "
-                        f"'{expr.name}': expected {port.ty}, "
+                        f"'{expr.name}': expected {type_name(port.ty)}, "
                         f"got {type_name(ty)}", arg.line, arg.col)
             return ("struct", expr.name)
         raise CompileError(
@@ -1086,6 +1212,8 @@ class Checker:
                 result = "geometry"  # merge (concatenation)
             elif op == "+" and lt == rt == "field":
                 result = "field"  # union (min of distances)
+            elif op == "+" and is_array(lt) and lt == rt:
+                result = lt  # concatenation
         elif op == "*":
             if lt == rt == "f32":
                 result = "f32"
@@ -1111,7 +1239,7 @@ class Checker:
         if result is None:
             hint = ""
             for ty in (lt, rt):
-                if isinstance(ty, tuple):
+                if is_struct(ty):
                     ports = ", ".join(
                         f"'.{p.name}'"
                         for p in self.compounds[ty[1]].outputs)

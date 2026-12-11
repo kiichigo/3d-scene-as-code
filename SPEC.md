@@ -27,7 +27,8 @@ import     := 'import' STRING ';'        // パスはこのファイル基準の
 compound   := 'compound' IDENT '(' ports? ')' '->' '(' ports? ')' '{' stmt* '}'
 ports      := IDENT ':' type (',' IDENT ':' type)*
 type       := 'f32' | 'bool' | 'vec3' | 'mat4' | 'instances' | 'splats'
-              | 'geometry'
+              | 'geometry' | 'field'
+              | ('f32' | 'vec3' | 'mat4') '[]'   // 配列型（v0.27）
 scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
               // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
 stmt       := 'let' IDENT '=' expr ';'
@@ -46,7 +47,8 @@ scene_stmt := 'let' ... ';'（分解束縛も可）
               | 'for' IDENT 'in' 'range' '(' expr ')' '{' scene_stmt* '}'
 expr       := or_expr
               // 演算子優先順位: || < && < == != < < <= > >= < + - < * / < 単項 - !
-              // 後置: '.' IDENT（ポート参照・vec3成分）
+              // 後置: '.' IDENT（ポート参照・vec3成分）、
+              //       '[' expr ']'（配列の添字 a[i]、v0.27）
 primary    := NUMBER | 'true' | 'false'
               | IDENT ('(' args? ')')?
 args       := arg (',' arg)*
@@ -59,6 +61,9 @@ arg        := expr | IDENT ':' expr
               | 'fold' IDENT 'in' 'range' '(' expr ')' 'from' expr
                 'as' IDENT ('checkpoint' NUMBER)? '{' block_body '}'
               | '{' block_body '}'
+              | '[' (expr (',' expr)* ','?)? ']'
+                // 配列リテラル（v0.27）。[] はエラー（要素型が
+                // 推論できない。空配列は array_empty_f32() 等）
               | STRING   // instances_one の形状名としてのみ
 block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし）
 ```
@@ -104,9 +109,10 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   instances を返す if や、else 側への if の入れ子も書ける
   （形状名の振り分け等に使える）。
 - `collect i in range(n) { ... }`：i は f32 で 0 から 1 刻み、
-  i < n の間繰り返す（n も f32）。本体は instances / splats / geometry / field 型の値を返す式
-  （field のマージは union）
-  （let束縛を前置できる）。結果は全反復分のマージで、型は本体の型。
+  i < n の間繰り返す（n も f32）。本体が instances / splats /
+  geometry / field 型なら結果は全反復分のマージで型は本体の型
+  （field のマージは union）。本体が f32 / vec3 / mat4 型なら
+  結果は各反復の値を順に並べた配列（v0.27）。let束縛を前置できる。
   n が非整数なら切り上げ回数になる（n=2.5 なら i=0,1,2 の3回）。
   n<=0 なら空集合。collect の入れ子も書ける（行×列の配置など）。
 - コンパウンド引数の妥当性（段数>=1 等）を言語側で検証する手段は無い
@@ -126,8 +132,10 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   同じ初期状態・パラメータでより大きい n を評価するとき、最も
   近いキャッシュ状態から再開して残りだけ計算する。キャッシュ
   できる状態と、本体が捕捉するパラメータは数値型
-  （f32/bool/vec3/mat4 とその束）のみ。結果はキャッシュの有無で
-  ビット単位まで一致する。
+  （f32/bool/vec3/mat4 とその束）のみで、配列は含まない。
+  結果はキャッシュの有無でビット単位まで一致する。
+  配列を状態にする fold（履歴を貯める scan 形）は checkpoint
+  なしで書ける。
 
 ### 型と演算
 
@@ -141,6 +149,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 | `splats` | 3Dガウシアン（位置・共分散・不透明度・色）の不変リスト |
 | `geometry` | インデックス付き三角形メッシュの不変値（頂点位置＋面。法線は保持せず導出） |
 | `field` | 符号付き距離場の不変な式木（点→距離。内部で負）。抽出して geometry になる |
+| `f32[]` / `vec3[]` / `mat4[]` | 数値・ベクトル・行列の不変リスト（v0.27）。要素型はこの3つだけ |
 
 演算子（これ以外は無い）：
 
@@ -157,6 +166,7 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   `mat4 * geometry`（全体変換。鏡像変換では面の巻き方向が
   自動反転し外向きが保たれる）
 - `field`: `+`（union＝距離の min）、`mat4 * field`（ドメイン変換）
+- 配列: `+`（連結。要素型が同じ場合のみ）、`a[i]`（添字）
 
 定数：`pi`、`tau`（f32）。
 
@@ -164,6 +174,42 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 `result.port` か分解束縛 `let (a, b) = f(...);`。
 構造体そのものは演算・instance・output の対象にできない
 （ポートを選ぶこと）。
+
+### 配列（v0.27）
+
+プロファイル点列・任意長チェーン・曲線の制御点・履歴（scan）の
+ための最小形。要素型は `f32` / `vec3` / `mat4` のみで、型表記は
+`f32[]` のように後置する（ポート宣言で使う）。値は他の集合型と
+同じく不変で、コンパウンドの入出力ポートに使える。
+
+- リテラル：`[1.0, 2.0, 3.0]`（末尾カンマ可）。要素は全て同じ型。
+  空リテラル `[]` は要素型が推論できないためエラー。空配列は
+  `array_empty_f32()` / `array_empty_vec3()` / `array_empty_mat4()`
+  （`instances_empty()` と同じ流儀）。
+- 長さ：`array_len(a)`（f32）。
+- 添字：`a[i]`。i は f32 で、**最も近い整数に丸めて**から
+  `[0, array_len(a))` の範囲でなければならない。範囲外は
+  実行時エラー（stderr にメッセージ、非ゼロ終了）で、黙って
+  クランプはしない（間違った添字がそれらしいシーンを静かに
+  生まないため）。
+- 連結：`a + b`（要素型が同じ場合）。末尾追加は `a + [x]`。
+- 構築：`collect i in range(n) { 式 }` の本体が f32/vec3/mat4
+  なら配列になる。走査は添字経由（`collect` / `fold` / `for` の
+  i と `array_len`）で書く。for-each 構文は無い（添字が要る場面
+  ——隣接要素の参照など——が多く、2つの走査形を持つ理由が
+  まだ無いため）。
+- fold の状態にできる（履歴を貯める scan 形）。ただし
+  checkpoint キャッシュの対象外（数値型のみ、という既存規則）。
+- `output` / `instance` 文では直接出せない。長さや要素を取り
+  出して出す。
+
+```text
+let lengths = [0.5, 0.4, 0.3];
+let total = fold k in range(array_len(lengths)) from 0.0 as acc {
+  acc + lengths[k]
+};
+let pts = collect i in range(9.0) { vec3(i * 0.2, sin(i * 0.7), 0.0) };
+```
 
 ### instances の作り方
 
@@ -370,8 +416,9 @@ assert "furniture vs floor: contact only"
 ### geometry の作り方（手続き的メッシュ）
 
 生の頂点列は書かない。高水準の生成操作を値として合成する。
-回転体はプロファイル式を collect で帯に積む形で、配列型が
-無くても書ける。値は instances/splats と同じく不変で、
+回転体はプロファイル式を collect で帯に積む形でも、プロファイル
+点列（vec3[]）を直接渡す形（v0.27）でも書ける。値は
+instances/splats と同じく不変で、
 コンパウンドが値として返せる。法線・色・UV 等の属性は保持
 しない（法線はプレビュー／エクスポータが面から導出する）。
 
@@ -397,6 +444,22 @@ y ∈ [-h/2, h/2]）：
   正多角形プリズム（キャップ付き）
 - `geometry_extrude_star(points, outer_r, inner_r, height)`：
   星型プリズム（キャップ付き）
+- `geometry_extrude_profile(points: vec3[], height)`：
+  任意の単純多角形（凹可）の押し出し（v0.27）。点は .x/.z が
+  プロファイル平面（.y 無視）、Y方向に y ∈ [-h/2, h/2]。
+  巻き方向はどちらでもよく正規化される。キャップは耳切り
+  三角形分割で壁と頂点を共有し、閉じたメッシュになる。
+  3点未満・面積ゼロは空メッシュ
+- `geometry_lathe_profile(points: vec3[], segments)`：
+  プロファイル点列の回転体（v0.27）。点は .x = 半径（>= 0）、
+  .y = 高さ（.z 無視）で、下から上へ並べる。帯同士はリングを
+  共有する（溶接不要）。端の半径 > 0 は軸への扇キャップ、
+  半径 0 は極頂点。閉じたメッシュ。2点未満は空メッシュ
+- `geometry_sweep_tube(path: vec3[], radius, sides)`：
+  折れ線パスに沿ったキャップ付きチューブ掃引（v0.27）。
+  フレームは平行移動（法線を接線に直交する平面へ射影）で、
+  パスが強制する以上のねじれは入らない。連続する同一点は
+  前の接線を再利用。2点未満は空メッシュ
 
 合成と問い合わせ：
 
@@ -428,8 +491,8 @@ assert "vase is closed" geometry_closed(vase);
 ```
 
 ブーリアン演算は無い（部品同士は交差したまま重ねる）。
-任意多角形プロファイルの押し出し・任意曲線の掃引も無い
-（配列型が無いため。正多角形・星型・円・螺旋に限定）。
+任意多角形プロファイルの押し出し・任意曲線の掃引は
+配列型（v0.27）で書けるようになった（上記3操作）。
 
 ### field の作り方（符号付き距離場／メタボール）
 
@@ -680,6 +743,17 @@ geometry_helix_tube(path_r, tube_r, height, turns, segments, sides)
     -> geometry
 geometry_extrude_polygon(sides, radius, height) -> geometry
 geometry_extrude_star(points, outer_r, inner_r, height) -> geometry
+geometry_extrude_profile(points: vec3[], height) -> geometry
+    // arbitrary simple polygon (.x/.z plane), ear-clipped caps
+geometry_lathe_profile(points: vec3[], segments) -> geometry
+    // profile points (.x = radius, .y = height), bottom to top
+geometry_sweep_tube(path: vec3[], radius, sides) -> geometry
+    // capped tube along a polyline, parallel-transport frames
+
+array_empty_f32() -> f32[]                     // empty arrays (v0.27)
+array_empty_vec3() -> vec3[]
+array_empty_mat4() -> mat4[]
+array_len(a) -> f32                            // a: f32[]/vec3[]/mat4[]
 
 field_empty() -> field                         // +inf everywhere
 field_merge(a, b) -> field                     // = field_union
@@ -841,7 +915,16 @@ compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
     // 初期姿勢は root から init_dir 方向の直線で、固定反復回数・
     // 決定的。parts は chain 6個＋joint 7個。err は反復後の
     // 先端と目標の距離、bend_max は最終姿勢の最大の曲がり角。
-    // チェーン長は6固定（配列型が無いため。関節位置はポートの束）
+    // チェーン長は6固定（関節位置はポートの束）。任意長は下記
+compound ik_chain(root: vec3, target: vec3, lengths: f32[],
+                  max_bend: f32, iterations: f32,
+                  init_dir: vec3, thickness: f32)
+    -> (parts: instances, tip: vec3, err: f32, bend_max: f32,
+        joints: vec3[])
+    // 任意長チェーン（v0.27）。セグメント長は f32[]（各 > 0）、
+    // 関節位置は vec3[] の fold 状態で FABRIK を回す。関節制限・
+    // 固定反復・決定的は ik_chain6 と同じ。parts は chain
+    // セグメント箱＋joint 箱、joints は最終関節位置の配列
 
 // lib/mechanism.scene — クランク＋連接棒＋スライダ機構（v0.22）。
 // 閉形式解（円と直線の交点）。axis がスライダ方向、normal は
@@ -1123,13 +1206,15 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 
 ## 無いもの（書けないこと）
 
-- 整数型、文字列型（形状名リテラル以外）、配列型
+- 整数型、文字列型（形状名リテラル以外）
+- 配列の要素型は f32/vec3/mat4 のみ（bool・instances・geometry・
+  field・配列の配列は無い）。for-each 構文、配列の等値比較、
+  要素の部分更新（ミューテーション）も無い
 - ミューテーション（再代入）、while ループ、再帰
-  （状態遷移は fold で書く。履歴全体を返す scan は無い）
+  （状態遷移は fold で書く。履歴は配列状態の fold で貯める）
 - geometry 型のブーリアン演算（場のCSG field_subtract 等では
-  書ける）、任意多角形プロファイル／任意曲線スイープ
-  （配列型が無いため）、頂点属性（色・UV・保持法線）、
-  生の頂点列リテラル
+  書ける）、頂点属性（色・UV・保持法線）、
+  生の頂点列リテラル（プロファイル／パス点列は書ける）
 - 乱数（決定的評価）
 - スキニング（頂点ウェイトによるメッシュ変形）。IK は関節位置の
   解決までで、部品は剛体のセグメント箱として置く（lib/ik.scene）

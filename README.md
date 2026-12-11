@@ -124,6 +124,11 @@ python3 tools/export_obj.py examples/field.scene
 # IK（v0.14）: 2ボーンの腕とFABRIKチェーンが動く目標を追う
 python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 
+# 配列型（v0.27）: 点列プロファイル押し出し／回転体／パス掃引と
+# 任意長IKチェーン（セグメント長 f32[]、関節位置 vec3[]）
+python3 dcc.py run examples/arrays.scene --summary
+python3 tools/render.py examples/arrays.scene
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply

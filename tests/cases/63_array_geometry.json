@@ -1,0 +1,10 @@
+{"geometries": [
+   {"name": "arrow", "vertices": 14, "faces": 24},
+   {"name": "vase", "vertices": 74, "faces": 144},
+   {"name": "tube", "vertices": 74, "faces": 144}
+ ],
+ "outputs": [
+   {"kind": "f32", "v": 0.0},
+   {"kind": "f32", "v": 0.0},
+   {"kind": "f32", "v": 0.0}
+ ]}

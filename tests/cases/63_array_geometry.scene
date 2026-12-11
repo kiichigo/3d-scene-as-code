@@ -1,0 +1,34 @@
+// Geometry from point lists: extrude (concave), lathe, sweep.
+scene {
+  let arrow = geometry_extrude_profile(
+    [vec3(-0.9, 0.0, -0.25), vec3(0.2, 0.0, -0.25),
+     vec3(0.2, 0.0, -0.55), vec3(0.95, 0.0, 0.0),
+     vec3(0.2, 0.0, 0.55), vec3(0.2, 0.0, 0.25),
+     vec3(-0.9, 0.0, 0.25)], 0.35);
+  geometry "arrow" arrow;
+  assert "arrow closed" geometry_closed(arrow);
+  assert "arrow volume" abs(geometry_volume(arrow) - 0.336875) < 0.001;
+
+  let vase = geometry_lathe_profile(
+    [vec3(0.0, 0.0, 0.0), vec3(0.32, 0.02, 0.0),
+     vec3(0.42, 0.25, 0.0), vec3(0.18, 0.95, 0.0)], 24.0);
+  geometry "vase" vase;
+  assert "vase closed" geometry_closed(vase);
+  assert "vase volume" geometry_volume(vase) > 0.05;
+
+  let path = collect i in range(9.0) {
+    vec3(i * 0.2, sin(i * 0.7) * 0.3, 0.0)
+  };
+  let tube = geometry_sweep_tube(path, 0.05, 8.0);
+  geometry "tube" tube;
+  assert "tube closed" geometry_closed(tube);
+  assert "tube volume" geometry_volume(tube) > 0.005;
+
+  // Degenerate inputs yield empty geometry, not a crash.
+  output geometry_face_count(
+    geometry_extrude_profile([vec3(0.0, 0.0, 0.0)], 1.0));
+  output geometry_face_count(
+    geometry_lathe_profile([vec3(0.5, 0.0, 0.0)], 8.0));
+  output geometry_face_count(
+    geometry_sweep_tube([vec3(0.0, 0.0, 0.0)], 0.1, 8.0));
+}

@@ -1,0 +1,4 @@
+scene {
+  let x = 1.0;
+  output x[0.0];
+}

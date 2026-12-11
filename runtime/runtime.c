@@ -68,6 +68,15 @@
  * a segment-boundary prefix of the full name, anchored at the root of
  * the provenance. --summary counts by shape kind (last segment).
  *
+ * Arrays (v0.27): immutable lists of f32 / vec3 / mat4 values,
+ * packed as floats (1 / 3 / 16 per element). Literals copy their
+ * elements in, a[i] copies one element out, + concatenates, and
+ * collect over a scalar/vector/matrix body appends. The index is
+ * f32 like every count: it is rounded to the nearest integer and
+ * must lie in [0, length) -- out of range is a runtime error
+ * (message on stderr, nonzero exit), never a silent clamp, so a
+ * wrong index cannot quietly produce a plausible scene.
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -667,6 +676,78 @@ void rt_splats_emit(RtSplats *a) {
     }
 }
 
+
+/* ---- array values (v0.27): immutable f32/vec3/mat4 lists ---- */
+
+typedef struct {
+    int count;
+    int elem_floats; /* 1 = f32, 3 = vec3, 16 = mat4 */
+    float *data;     /* count * elem_floats packed floats */
+} RtArray;
+
+static RtArray *array_alloc(int count, int elem_floats) {
+    RtArray *a = malloc(sizeof(RtArray));
+    a->count = count;
+    a->elem_floats = elem_floats;
+    a->data = count ? malloc(sizeof(float) * (size_t)count *
+                             (size_t)elem_floats)
+                    : NULL;
+    return a;
+}
+
+RtArray *rt_array_empty(int elem_floats) {
+    return array_alloc(0, elem_floats);
+}
+
+RtArray *rt_array_from(const float *buf, int count, int elem_floats) {
+    RtArray *a = array_alloc(count, elem_floats);
+    if (count)
+        memcpy(a->data, buf,
+               sizeof(float) * (size_t)count * (size_t)elem_floats);
+    return a;
+}
+
+RtArray *rt_array_concat(RtArray *a, RtArray *b) {
+    RtArray *r = array_alloc(a->count + b->count, a->elem_floats);
+    if (a->count)
+        memcpy(r->data, a->data,
+               sizeof(float) * (size_t)a->count *
+                   (size_t)a->elem_floats);
+    if (b->count)
+        memcpy(r->data + (size_t)a->count * (size_t)a->elem_floats,
+               b->data,
+               sizeof(float) * (size_t)b->count *
+                   (size_t)b->elem_floats);
+    return r;
+}
+
+RtArray *rt_array_append(RtArray *a, const float *elem) {
+    RtArray *r = array_alloc(a->count + 1, a->elem_floats);
+    if (a->count)
+        memcpy(r->data, a->data,
+               sizeof(float) * (size_t)a->count *
+                   (size_t)a->elem_floats);
+    memcpy(r->data + (size_t)a->count * (size_t)a->elem_floats, elem,
+           sizeof(float) * (size_t)a->elem_floats);
+    return r;
+}
+
+float rt_array_len(RtArray *a) { return (float)a->count; }
+
+void rt_array_get(RtArray *a, float index, float *out) {
+    long i = lroundf(index);
+    if (!(index == index) || i < 0 || i >= a->count) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: array index %.9g (rounded %ld) out of range "
+                "for array of length %d\n",
+                (double)index, i, a->count);
+        exit(1);
+    }
+    memcpy(out, a->data + (size_t)i * (size_t)a->elem_floats,
+           sizeof(float) * (size_t)a->elem_floats);
+}
+
 /* ---- geometry values (v0.12): indexed triangle meshes ----
  *
  * A geometry value is an immutable indexed triangle mesh: vertex
@@ -1177,6 +1258,241 @@ RtGeometry *rt_geometry_extrude_star(float points, float outer_radius,
     RtGeometry *g = extrude_profile(radii, n, height);
     free(radii);
     return g;
+}
+
+
+/* ---- generation from point lists (v0.27) ----
+ * The operations that needed an array type: an arbitrary polygon
+ * profile extruded, a profile point list lathed, and a tube swept
+ * along a polyline path. Points arrive as a vec3 array. */
+
+/* Ear-clipping triangulation of a simple polygon in the XZ plane.
+ * idx holds vertex indices into pts (x = pts[3i], z = pts[3i+2]) in
+ * canonical order (signed area < 0 in the (x, z) plane, so polygon
+ * order triangles face +Y). Emits cap triangles through emit(i, j,
+ * k) with indices into the caller's vertex array (base + idx). */
+static float cross2_xz(const float *pts, int a, int b, int c) {
+    float abx = pts[3 * b] - pts[3 * a];
+    float abz = pts[3 * b + 2] - pts[3 * a + 2];
+    float acx = pts[3 * c] - pts[3 * a];
+    float acz = pts[3 * c + 2] - pts[3 * a + 2];
+    return abx * acz - abz * acx;
+}
+
+static int point_in_tri_xz(const float *pts, int p, int a, int b,
+                           int c) {
+    /* Inside (or on) triangle a-b-c of canonical orientation iff
+     * all three edge crosses are <= 0. */
+    return cross2_xz(pts, a, b, p) <= 0.0f &&
+           cross2_xz(pts, b, c, p) <= 0.0f &&
+           cross2_xz(pts, c, a, p) <= 0.0f;
+}
+
+/* Capped prism over an arbitrary simple polygon profile (concave
+ * allowed): points are vec3 with the profile plane in .x/.z (.y
+ * ignored), extruded along Y spanning [-height/2, height/2]. The
+ * profile may be given in either winding; it is normalized. Caps
+ * are ear-clipped and share vertices with the walls, so the mesh
+ * is closed. Fewer than 3 points (or a degenerate zero-area
+ * profile) yields the empty geometry. */
+RtGeometry *rt_geometry_extrude_profile(RtArray *points,
+                                        float height) {
+    int n = points->count;
+    if (n < 3) return geometry_alloc(0, 0);
+    const float *pts = points->data;
+    float area2 = 0.0f;
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        area2 += pts[3 * i] * pts[3 * j + 2] -
+                 pts[3 * j] * pts[3 * i + 2];
+    }
+    if (area2 == 0.0f) return geometry_alloc(0, 0);
+    int *order = malloc(sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++)
+        order[i] = area2 < 0.0f ? i : n - 1 - i;
+    GeomBuilder b = {0};
+    int bottom = b.vcount;
+    for (int i = 0; i < n; i++)
+        gb_vertex(&b, pts[3 * order[i]], -height * 0.5f,
+                  pts[3 * order[i] + 2]);
+    int top = b.vcount;
+    for (int i = 0; i < n; i++)
+        gb_vertex(&b, pts[3 * order[i]], height * 0.5f,
+                  pts[3 * order[i] + 2]);
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        gb_quad(&b, bottom + i, bottom + j, top + j, top + i);
+    }
+    /* Ear clipping on the canonical order; the same triangles serve
+     * the top cap as-is (+Y) and the bottom cap reversed (-Y). */
+    int *idx = malloc(sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) idx[i] = i;
+    int m = n;
+    int guard = 0;
+    while (m > 3 && guard++ < 4 * n * n) {
+        int clipped = 0;
+        for (int i = 0; i < m; i++) {
+            int ia = idx[(i + m - 1) % m];
+            int ib = idx[i];
+            int ic = idx[(i + 1) % m];
+            if (cross2_xz(pts, order[ia], order[ib], order[ic]) >=
+                0.0f)
+                continue; /* reflex or collinear: not an ear tip */
+            int blocked = 0;
+            for (int k = 0; k < m; k++) {
+                int ip = idx[k];
+                if (ip == ia || ip == ib || ip == ic) continue;
+                if (point_in_tri_xz(pts, order[ip], order[ia],
+                                    order[ib], order[ic])) {
+                    blocked = 1;
+                    break;
+                }
+            }
+            if (blocked) continue;
+            gb_face(&b, top + ia, top + ib, top + ic);
+            gb_face(&b, bottom + ia, bottom + ic, bottom + ib);
+            memmove(idx + i, idx + i + 1,
+                    sizeof(int) * (size_t)(m - i - 1));
+            m--;
+            clipped = 1;
+            break;
+        }
+        if (!clipped) break; /* degenerate input; leave caps open */
+    }
+    if (m == 3) {
+        gb_face(&b, top + idx[0], top + idx[1], top + idx[2]);
+        gb_face(&b, bottom + idx[0], bottom + idx[2],
+                bottom + idx[1]);
+    }
+    free(order);
+    free(idx);
+    return gb_finish(&b);
+}
+
+/* Lathe over a profile point list: points are vec3 with radius in
+ * .x (>= 0) and height in .y (.z ignored), ordered bottom to top,
+ * revolved around the Y axis. Rings are shared between bands (no
+ * weld needed). An end radius > 0 is capped with a fan to the axis;
+ * radius 0 becomes a pole vertex. The mesh is closed. Fewer than
+ * 2 points yields the empty geometry. */
+RtGeometry *rt_geometry_lathe_profile(RtArray *points,
+                                      float segments) {
+    int n = points->count;
+    if (n < 2) return geometry_alloc(0, 0);
+    int seg = seg_count(segments, 3);
+    const float *pts = points->data;
+    GeomBuilder b = {0};
+    int *ring = malloc(sizeof(int) * (size_t)n);
+    int *is_pole = malloc(sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+        float r = pts[3 * i];
+        float y = pts[3 * i + 1];
+        is_pole[i] = r <= 1e-6f;
+        ring[i] = is_pole[i] ? gb_vertex(&b, 0.0f, y, 0.0f)
+                             : gb_ring(&b, r, y, seg);
+    }
+    for (int i = 0; i + 1 < n; i++) {
+        if (is_pole[i] && is_pole[i + 1]) continue;
+        if (is_pole[i])
+            gb_cap(&b, ring[i], ring[i + 1], seg, 0);
+        else if (is_pole[i + 1])
+            gb_cap(&b, ring[i + 1], ring[i], seg, 1);
+        else
+            gb_band(&b, ring[i], ring[i + 1], seg);
+    }
+    if (!is_pole[0]) {
+        int c = gb_vertex(&b, 0.0f, pts[1], 0.0f);
+        gb_cap(&b, c, ring[0], seg, 0);
+    }
+    if (!is_pole[n - 1]) {
+        int c = gb_vertex(&b, 0.0f, pts[3 * (n - 1) + 1], 0.0f);
+        gb_cap(&b, c, ring[n - 1], seg, 1);
+    }
+    free(ring);
+    free(is_pole);
+    return gb_finish(&b);
+}
+
+/* Capped tube swept along a polyline path (vec3 points) with
+ * parallel-transport frames (the normal is projected onto the plane
+ * perpendicular to each segment tangent, so the frame does not
+ * twist beyond what the path forces). Duplicate consecutive points
+ * reuse the previous tangent. Fewer than 2 points yields the empty
+ * geometry. */
+RtGeometry *rt_geometry_sweep_tube(RtArray *path, float radius,
+                                   float sides) {
+    int n = path->count;
+    if (n < 2) return geometry_alloc(0, 0);
+    int sd = seg_count(sides, 3);
+    const float *pts = path->data;
+    GeomBuilder b = {0};
+    float tang[3] = {0.0f, 1.0f, 0.0f};
+    float nrm[3] = {1.0f, 0.0f, 0.0f};
+    int first_ring = -1, prev_ring = -1;
+    for (int i = 0; i < n; i++) {
+        /* segment tangent: forward difference, backward at the end */
+        const float *p = pts + 3 * i;
+        const float *q = pts + 3 * (i + 1 < n ? i + 1 : i - 1);
+        float d[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+        if (i + 1 >= n) { d[0] = -d[0]; d[1] = -d[1]; d[2] = -d[2]; }
+        float dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (dl > 1e-9f) {
+            tang[0] = d[0] / dl;
+            tang[1] = d[1] / dl;
+            tang[2] = d[2] / dl;
+        }
+        /* parallel transport: project the previous normal */
+        float dot = nrm[0] * tang[0] + nrm[1] * tang[1] +
+                    nrm[2] * tang[2];
+        nrm[0] -= dot * tang[0];
+        nrm[1] -= dot * tang[1];
+        nrm[2] -= dot * tang[2];
+        float nl = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] +
+                         nrm[2] * nrm[2]);
+        if (nl < 1e-6f) {
+            float helper[3] = {0.0f, 1.0f, 0.0f};
+            if (fabsf(tang[1]) > 0.9f) {
+                helper[0] = 1.0f;
+                helper[1] = 0.0f;
+            }
+            nrm[0] = helper[1] * tang[2] - helper[2] * tang[1];
+            nrm[1] = helper[2] * tang[0] - helper[0] * tang[2];
+            nrm[2] = helper[0] * tang[1] - helper[1] * tang[0];
+            nl = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] +
+                       nrm[2] * nrm[2]);
+        }
+        nrm[0] /= nl; nrm[1] /= nl; nrm[2] /= nl;
+        float bin[3] = {tang[1] * nrm[2] - tang[2] * nrm[1],
+                        tang[2] * nrm[0] - tang[0] * nrm[2],
+                        tang[0] * nrm[1] - tang[1] * nrm[0]};
+        int ring = b.vcount;
+        for (int j = 0; j < sd; j++) {
+            float phi = 6.283185307179586f * (float)j / (float)sd;
+            float cp = cosf(phi), sp = sinf(phi);
+            gb_vertex(&b,
+                      p[0] + radius * (cp * nrm[0] + sp * bin[0]),
+                      p[1] + radius * (cp * nrm[1] + sp * bin[1]),
+                      p[2] + radius * (cp * nrm[2] + sp * bin[2]));
+        }
+        if (first_ring < 0) first_ring = ring;
+        if (prev_ring >= 0) {
+            for (int j = 0; j < sd; j++) {
+                int j2 = (j + 1) % sd;
+                gb_quad(&b, prev_ring + j, prev_ring + j2,
+                        ring + j2, ring + j);
+            }
+        }
+        prev_ring = ring;
+    }
+    int sc = gb_vertex(&b, pts[0], pts[1], pts[2]);
+    int ec = gb_vertex(&b, pts[3 * (n - 1)], pts[3 * (n - 1) + 1],
+                       pts[3 * (n - 1) + 2]);
+    for (int j = 0; j < sd; j++) {
+        int j2 = (j + 1) % sd;
+        gb_face(&b, sc, first_ring + j2, first_ring + j);
+        gb_face(&b, ec, prev_ring + j, prev_ring + j2);
+    }
+    return gb_finish(&b);
 }
 
 /* Emitted-geometry record (for --summary): totals + bounds. */

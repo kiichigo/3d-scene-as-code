@@ -105,6 +105,26 @@ class Block(Node):
     expr: object = None
 
 
+@dataclass
+class ArrayLit(Node):
+    # [expr, expr, ...] -- array literal (v0.27). All elements must
+    # share one element type (f32 / vec3 / mat4). The empty literal
+    # [] is an error: its element type cannot be inferred, so empty
+    # arrays are written array_empty_f32() etc., mirroring
+    # instances_empty() / geometry_empty().
+    elems: list = field(default_factory=list)
+
+
+@dataclass
+class Index(Node):
+    # a[i] -- array indexing (v0.27). The index is f32 like every
+    # count; it is rounded to the nearest integer and must lie in
+    # [0, array_len(a)) -- out of range is a runtime error, never a
+    # silent clamp.
+    obj: object = None
+    index: object = None
+
+
 # ---- statements ----
 @dataclass
 class Let(Node):
@@ -158,7 +178,8 @@ class For(Node):
 @dataclass
 class Port:
     name: str
-    ty: str  # 'f32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|'geometry'
+    ty: object  # 'f32'|'bool'|'vec3'|'mat4'|'instances'|'splats'|
+    # 'geometry'|'field'|('array', elem) with elem f32/vec3/mat4 (v0.27)
     line: int = 0
     col: int = 0
 

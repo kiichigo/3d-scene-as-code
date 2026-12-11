@@ -44,6 +44,13 @@ python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 python3 dcc.py run examples/stairs_connect.scene --summary
 python3 tools/render.py examples/stairs_connect.scene --azimuth 200 --elevation 30
 
+# 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
+python3 dcc.py run examples/room.scene --check-overlap \
+  --overlap-ignore floor,wall,rug --overlap-eps 0.03
+python3 dcc.py run examples/room_clash.scene --check-overlap \
+  --overlap-ignore floor,wall,rug --overlap-eps 0.03
+python3 tools/render.py examples/room.scene
+
 # レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30
@@ -133,7 +140,8 @@ scene {
   rotation_x/y/z/basis/transpose/inverse、transform_point/dir、translation_of、
   sin/cos/tan/asin/acos/atan2/pow/sqrt/abs/min/max/clamp/lerp/
   mod/floor/ceil/round、定数 pi/tau、
-  instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max、
+  instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max/
+  overlap/penetration/overlap_depth（部品ペアAABB干渉、接触は除く）、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
   （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、
   geometry_empty/merge/transform/weld/vertex_count/face_count/

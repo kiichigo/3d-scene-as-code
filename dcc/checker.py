@@ -82,6 +82,18 @@ BUILTINS = {
     # transformed unit boxes. Empty set: min = +inf, max = -inf.
     "instances_bounds_min": [(["instances"], "vec3")],
     "instances_bounds_max": [(["instances"], "vec3")],
+    # Interference queries (v0.17): pairwise part-level AABB overlap
+    # between two sets. instances_overlap is true iff some pair of
+    # parts penetrates on all three axes (touching is not overlap).
+    # instances_penetration is the deepest pair's minimum-axis
+    # depth: > 0 interfering, 0 touching, < 0 separated.
+    # instances_overlap_depth is that pair's per-axis depths.
+    # Empty set on either side: penetration/depths are -inf.
+    # AABBs are conservative for rotated parts (false positives
+    # possible, false negatives not).
+    "instances_overlap": [(["instances", "instances"], "bool")],
+    "instances_penetration": [(["instances", "instances"], "f32")],
+    "instances_overlap_depth": [(["instances", "instances"], "vec3")],
     # Gaussians (v0.10). splats_one(position, scale, rotation, opacity,
     # color): scale is the per-axis standard deviation (linear, not
     # log), rotation is a mat4 whose upper 3x3 orients/scales the

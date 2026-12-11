@@ -1,0 +1,35 @@
+// Room layout with interference asserts (v0.17): furniture sets
+// must not penetrate each other or the walls. Touching (chair legs
+// on the floor, books side by side) is penetration 0 and passes.
+// The rug is 0.01 thick under the furniture, so floor contact is
+// asserted with that tolerance instead of <= 0.
+//
+// CLI scan of the whole emitted scene:
+//   python3 dcc.py run examples/room.scene --check-overlap \
+//     --overlap-ignore floor,wall,rug --overlap-eps 0.03
+// (eps filters intentional joints inside furniture, e.g. a leg
+// entering the seat by 0.02.)
+import "../lib/room.scene";
+
+scene {
+  let r = room(0.0);
+  instance r.parts;
+
+  assert "desk vs chairs: no interference"
+    instances_penetration(r.desk_parts, r.chair_parts) <= 0.0;
+  assert "desk vs bookshelf: no interference"
+    instances_penetration(r.desk_parts, r.shelf_parts) <= 0.0;
+  assert "chairs vs bookshelf: no interference"
+    instances_penetration(r.chair_parts, r.shelf_parts) <= 0.0;
+  assert "furniture vs walls: no interference"
+    instances_penetration(
+      r.desk_parts + r.chair_parts + r.shelf_parts, r.walls) <= 0.0;
+  assert "furniture vs floor/rug: contact only"
+    instances_penetration(
+      r.desk_parts + r.chair_parts + r.shelf_parts, r.floor)
+      <= 0.011;
+  assert "no overlap flag desk/chairs"
+    !instances_overlap(r.desk_parts, r.chair_parts);
+
+  output instances_count(r.parts);
+}

@@ -141,6 +141,7 @@ class Codegen:
             "declare ptr @rt_instances_filter(ptr, ptr)",
             "declare float @rt_instances_count_shape(ptr, ptr)",
             "declare void @rt_instances_bounds(ptr, ptr, ptr)",
+            "declare float @rt_instances_overlap(ptr, ptr, ptr)",
             "declare void @rt_instances_emit(ptr)",
             "declare ptr @rt_splats_empty()",
             "declare ptr @rt_splats_one(float, float, float, float, float, "
@@ -1142,6 +1143,30 @@ class Codegen:
                 fb.emit(f"{p} = getelementptr [3 x float], ptr {slot}, "
                         f"i64 0, i64 {i}")
                 v = fb.fresh("bound")
+                fb.emit(f"{v} = load float, ptr {p}")
+                comps.append(v)
+            return self.build_vec3(fb, comps)
+        if name in ("instances_overlap", "instances_penetration",
+                    "instances_overlap_depth"):
+            # one runtime call returns the deepest pair's penetration
+            # and fills its per-axis depths; take what was asked for
+            depth_slot = fb.alloca("[3 x float]", "overlap_depth")
+            pen = fb.fresh("penetration")
+            fb.emit(f"{pen} = call float @rt_instances_overlap("
+                    f"ptr {args[0]}, ptr {args[1]}, "
+                    f"ptr {depth_slot})")
+            if name == "instances_penetration":
+                return pen
+            if name == "instances_overlap":
+                b = fb.fresh("overlap")
+                fb.emit(f"{b} = fcmp ogt float {pen}, 0.0")
+                return b
+            comps = []
+            for i in range(3):
+                p = fb.fresh("p")
+                fb.emit(f"{p} = getelementptr [3 x float], "
+                        f"ptr {depth_slot}, i64 0, i64 {i}")
+                v = fb.fresh("depth")
                 fb.emit(f"{v} = load float, ptr {p}")
                 comps.append(v)
             return self.build_vec3(fb, comps)

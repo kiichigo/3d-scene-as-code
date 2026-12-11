@@ -1,0 +1,52 @@
+// Interference queries (v0.17): pairwise part-level AABB overlap.
+// Touching is not overlap; penetration is signed.
+scene {
+  let a = instances_one("a", mat4_scale(vec3(1.0, 1.0, 1.0)));
+  let b = instances_one("b",
+    mat4_translation(vec3(0.75, 0.0, 0.0))
+      * mat4_scale(vec3(1.0, 1.0, 1.0)));
+  let c = instances_one("c",
+    mat4_translation(vec3(1.0, 0.0, 0.0))
+      * mat4_scale(vec3(1.0, 1.0, 1.0)));
+  let d = instances_one("d",
+    mat4_translation(vec3(1.5, 0.0, 0.0))
+      * mat4_scale(vec3(1.0, 1.0, 1.0)));
+
+  output instances_overlap(a, b);            // true
+  output instances_penetration(a, b);        // 0.25
+  output instances_overlap_depth(a, b);      // (0.25, 1, 1)
+  output instances_overlap(a, c);            // touching: false
+  output instances_penetration(a, c);        // 0
+  output instances_overlap(a, d);            // separated: false
+  output instances_penetration(a, d);        // -0.5 (gap on x)
+  output instances_overlap_depth(a, d);      // (-0.5, 1, 1)
+
+  // multi-part set: the deepest pair wins (b penetrates 0.25,
+  // a second box at x=0.9 penetrates only 0.1)
+  let multi = b + instances_one("b2",
+    mat4_translation(vec3(0.9, 0.0, 0.0))
+      * mat4_scale(vec3(1.0, 1.0, 1.0)));
+  output instances_penetration(a, multi);    // 0.25
+
+  // shape-name filter combination: only "b2" parts count
+  output instances_penetration(a,
+    instances_filter(multi, "b2"));          // 0.1
+
+  // rotated part: AABB is conservative. A 45-degree box (AABB half
+  // extent sqrt(2)/2) vs a small box at x=0.75: AABBs overlap by
+  // sqrt(2)/2 - 0.65 even though the diamond itself misses it.
+  let rot = instances_one("rot",
+    mat4_rotation_y(pi * 0.25) * mat4_scale(vec3(1.0, 1.0, 1.0)));
+  let small = instances_one("small",
+    mat4_translation(vec3(0.75, 0.0, 0.0))
+      * mat4_scale(vec3(0.2, 1.0, 0.2)));
+  output instances_overlap(rot, small);      // true (conservative)
+  output instances_penetration(rot, small);  // ~0.05710678
+
+  // empty set: no pair, penetration/depths are -inf
+  output instances_overlap(a, instances_empty());  // false
+  assert "empty penetration is -inf"
+    instances_penetration(a, instances_empty()) < -1000000.0;
+  assert "empty depth is -inf"
+    instances_overlap_depth(instances_empty(), a).x < -1000000.0;
+}

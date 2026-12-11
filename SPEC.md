@@ -174,6 +174,44 @@ assert "top tread surface = total height (from geometry)"
 assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
 ```
 
+### 干渉チェック（v0.17）
+
+2つの instances 集合の間で、部品ペア単位のAABB重なりを調べる。
+集合全体のAABB同士ではなく、a の部品1つと b の部品1つの全ペアを
+見る（家具集合のAABBは部屋全体に広がるため、集合AABB同士では
+意味のある判定にならない）。
+
+- `instances_overlap(a, b) -> bool`：全軸で正の侵入がある部品
+  ペアが1つでもあれば true。**接しているだけ（侵入0）は干渉では
+  ない**（床に立つ脚、本同士の接触は通る）。
+- `instances_penetration(a, b) -> f32`：最も深いペア（最小軸侵入が
+  最大のペア）の最小軸侵入量。符号付きで、正=干渉、0=接触、
+  負=離れている（絶対値はそのペアの最も離れた軸方向の隙間。
+  ユークリッド距離ではない）。
+- `instances_overlap_depth(a, b) -> vec3`：最も深いペアの軸ごとの
+  侵入量（正=その軸で侵入、負=その軸で離れている）。
+
+```text
+assert "desk vs chairs: no interference"
+  instances_penetration(desk_parts, chair_parts) <= 0.0;
+assert "furniture vs floor: contact only"
+  instances_penetration(furniture, floor) <= 0.011;  // ラグ厚の許容
+```
+
+注意：
+
+- AABB判定は回転した部品では**保守的**。AABBが重なっていても
+  実物は当たっていないことがある（偽陽性）。逆に実物が当たって
+  いればAABBも必ず重なる（偽陰性なし）。軸平行な家具では正確。
+  正確なOBB判定は範囲外。
+- どちらかが空集合ならペアが無く、penetration/depth は -inf
+  （`<= 0.0` の assert は通る。形状名のタイプミスで空集合に
+  なっていないかは count で別に確認すること）。
+- 個体識別子は無いので、「どの椅子が当たっているか」は集合の
+  分け方（コンパウンドのポート分割、`instances_filter`）で
+  表現する。全体を走査して候補を挙げるのはCLIの
+  `--check-overlap`（実行・プレビュー節）。
+
 ### splats の作り方（手続き的ガウシアンスプラッティング）
 
 写真群からの最適化ではなく、シーンプログラムからガウシアン集合を
@@ -470,6 +508,9 @@ instances_filter(a, "name") -> instances       // 形状名で絞った部分集
 instances_count_shape(a, "name") -> f32        // 形状名ごとの個数
 instances_bounds_min(a) -> vec3                // AABB最小コーナー
 instances_bounds_max(a) -> vec3                // AABB最大コーナー
+instances_overlap(a, b) -> bool                // 部品ペアAABB干渉（接触は除く）
+instances_penetration(a, b) -> f32             // 最深ペアの符号付き侵入量
+instances_overlap_depth(a, b) -> vec3          // 最深ペアの軸ごと侵入量
 
 splats_empty() -> splats
 splats_one(pos, scale, rot, opacity, color) -> splats
@@ -663,6 +704,17 @@ compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
     // 決定的。parts は chain 6個＋joint 7個。err は反復後の
     // 先端と目標の距離、bend_max は最終姿勢の最大の曲がり角。
     // チェーン長は6固定（配列型が無いため。関節位置はポートの束）
+
+// lib/room.scene — 部屋と家具（v0.17、干渉チェックの実例用）。
+// bookshelf は原点が床中心・前面 +Z。room は床・壁・机・椅子2脚・
+// 本棚を配置し、家具集合をポートごとに分けて返す（干渉assert用）。
+// chair1_shift は1脚目を +Z へずらす量（負で机へ押し込む）
+compound bookshelf(w: f32, d: f32, h: f32, rows: f32)
+    -> (parts: instances)
+compound room(chair1_shift: f32)
+    -> (parts: instances, floor: instances, walls: instances,
+        desk_parts: instances, chair_parts: instances,
+        shelf_parts: instances)
 ```
 
 ## 最小の実例
@@ -710,6 +762,18 @@ python3 dcc.py run examples/chair.scene
 # 要約表示：instance行の全量ではなく、総数・形状名ごとの個数・
 # 全体バウンディングボックスだけを末尾に追加（フレーム列では各フレーム）
 python3 dcc.py run examples/desk_room.scene --summary
+
+# 干渉チェック（v0.17）：出力された全インスタンスを形状名グループ
+# ごとに走査し、部品ペアAABBが eps より深く侵入するグループ対を
+# 末尾に報告する。意図的な接合（脚が座面に入る等）も候補に出るので、
+# 接して当然の形状名は --overlap-ignore で除外し、接合の侵入量
+# 以下は --overlap-eps で切る。言語側の instances_penetration と
+# 同じ判定で、こちらは著者が集合を選ばず全体を走査する診断用。
+# 終了コードはシーンのassert結果のまま（干渉の有無では変わらない）
+python3 dcc.py run examples/room.scene --check-overlap \
+  --overlap-ignore floor,wall,rug --overlap-eps 0.03
+python3 dcc.py run examples/room_clash.scene --check-overlap \
+  --overlap-ignore floor,wall,rug --overlap-eps 0.03
 
 # 時間入力のあるシーン
 python3 dcc.py run examples/pendulum.scene --time 1.0
@@ -781,6 +845,12 @@ summary geometry_vertices <n>
 summary geometry_faces <n>
 summary geometry_bounds_min <x> <y> <z>
 summary geometry_bounds_max <x> <y> <z>
+overlap-check [frame <i>] groups <n> group-pairs-checked <n> eps <eps>
+                                // 以下 --check-overlap 指定時のみ、末尾に追加
+overlap <nameA> <nameB> pairs <n> penetration <p> depth <x> <y> <z>
+                                // epsより深い侵入のあるグループ対（深い順）。
+                                // pairsは該当部品ペア数、depthは最深ペアの軸ごと侵入
+overlap-check [frame <i>] result <n> overlapping group pair(s)
 ```
 
 mat4 の16個は列優先（平行移動は13〜15番目、0始まりで12,13,14）。

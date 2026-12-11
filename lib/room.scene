@@ -1,0 +1,94 @@
+// Library: room furniture for the interference-check example
+// (v0.17). A bookshelf compound plus a room compound that lays out
+// floor / walls / desk / chairs / bookshelf and returns each
+// furniture set as its own port, so the scene can assert pairwise
+// non-interference with instances_penetration instead of trusting
+// the layout arithmetic.
+//
+// Local frames: bookshelf origin at floor center, front faces +Z
+// (same convention as chair). Room origin at floor center, back
+// wall at -Z, side wall at -X. Units are meters.
+
+import "chair.scene";
+import "desk.scene";
+
+// Bookshelf: side panels, horizontal boards between them (touching,
+// not overlapping), a back panel, and rows of books standing on the
+// boards. Books in a row touch each other exactly (penetration 0),
+// which the interference queries must not report.
+compound bookshelf(w: f32, d: f32, h: f32, rows: f32)
+    -> (parts: instances) {
+  let t = 0.03;  // panel thickness
+  let sides = collect i in range(2.0) {
+    let sx = if i == 0.0 { -1.0 } else { 1.0 };
+    instances_one("shelf_side",
+      mat4_translation(vec3(sx * (w * 0.5 - t * 0.5), h * 0.5, 0.0))
+        * mat4_scale(vec3(t, h, d)))
+  };
+  let back = instances_one("shelf_back",
+    mat4_translation(vec3(0.0, h * 0.5, -(d * 0.5 - 0.01)))
+      * mat4_scale(vec3(w - 2.0 * t, h, 0.02)));
+  // boards at the bottom of each row plus the top board
+  let row_h = (h - t) / rows;
+  let boards = collect r in range(rows + 1.0) {
+    instances_one("shelf_board",
+      mat4_translation(vec3(0.0, t * 0.5 + r * row_h, 0.0))
+        * mat4_scale(vec3(w - 2.0 * t, t, d - 0.02)))
+  };
+  // books: 6 per row, deterministic heights, standing on each board
+  let books = collect r in range(rows) {
+    collect i in range(6.0) {
+      let bw = (w - 2.0 * t) / 6.0;
+      let bh = row_h * (0.55 + 0.07 * mod(i * 2.0 + r, 4.0));
+      instances_one("book",
+        mat4_translation(vec3(-(w * 0.5 - t) + bw * (i + 0.5),
+                              t + r * row_h + bh * 0.5, 0.02))
+          * mat4_scale(vec3(bw, bh, 0.2)))
+    }
+  };
+  return sides + back + boards + books;
+}
+
+// Room layout. chair1_shift moves the first chair in +Z (toward the
+// desk is -Z, so a negative shift pushes it into the desk -- the
+// clash example uses that). Ports expose each set separately for
+// interference asserts; `parts` is everything merged for emission.
+compound room(chair1_shift: f32)
+    -> (parts: instances, floor: instances, walls: instances,
+        desk_parts: instances, chair_parts: instances,
+        shelf_parts: instances) {
+  let floor = instances_one("floor",
+    mat4_translation(vec3(0.0, -0.05, 0.0))
+      * mat4_scale(vec3(5.0, 0.1, 4.0)));
+  let rug = instances_one("rug",
+    mat4_translation(vec3(-0.3, 0.005, -0.9))
+      * mat4_scale(vec3(2.6, 0.01, 1.8)));
+  let walls = instances_one("wall",
+      mat4_translation(vec3(0.0, 1.5, -2.05))
+        * mat4_scale(vec3(5.0, 3.0, 0.1)))
+    + instances_one("wall",
+      mat4_translation(vec3(-2.55, 1.5, 0.0))
+        * mat4_scale(vec3(0.1, 3.0, 4.2)));
+
+  let desk_c = desk(1.4, 0.7, 0.72);
+  let desk_parts = mat4_translation(vec3(-0.9, 0.0, -1.55))
+    * desk_c.parts;
+
+  // two chairs facing the desk (front +Z rotated to -Z)
+  let chair_c = chair(0.45, 0.45, 0.45, 0.45);
+  let chair1 = mat4_translation(vec3(-0.9, 0.0, -0.75 + chair1_shift))
+    * mat4_rotation_y(pi) * chair_c.parts;
+  let chair2 = mat4_translation(vec3(0.35, 0.0, -0.75))
+    * mat4_rotation_y(pi) * chair_c.parts;
+  let chair_parts = chair1 + chair2;
+
+  // bookshelf against the side wall, front facing +X
+  let shelf_c = bookshelf(1.2, 0.32, 1.8, 4.0);
+  let shelf_parts = mat4_translation(vec3(-2.3, 0.0, 0.6))
+    * mat4_rotation_y(pi * 0.5) * shelf_c.parts;
+
+  let parts = floor + rug + walls + desk_parts + chair_parts
+    + shelf_parts;
+  return (parts, floor + rug, walls, desk_parts, chair_parts,
+          shelf_parts);
+}

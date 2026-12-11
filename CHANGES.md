@@ -557,13 +557,35 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
 - テスト4件追加（47_look_at、48_align_connect、エラー2件）で
   100ケース。既存全件合格、境界消去の検証維持。
 
+## 2026-12-11 v0.17 干渉チェック（空間問い合わせ）
+
+- 組み込み `instances_overlap(a, b) -> bool` /
+  `instances_penetration(a, b) -> f32` /
+  `instances_overlap_depth(a, b) -> vec3` を追加。部品ペア単位の
+  AABB判定で、接触（侵入0）は干渉ではない。penetration は
+  最深ペアの符号付き最小軸侵入（正=干渉、負=隙間）。空集合は
+  -inf。AABBは回転部品で保守的（偽陽性あり・偽陰性なし）を
+  SPEC/DESIGNに明記。OBB正確判定は範囲外。
+- CLI診断 `dcc.py run --check-overlap`
+  （`--overlap-ignore <name,...>`、`--overlap-eps <eps>`）を追加。
+  出力済みインスタンスを形状名グループごとに走査し、epsより
+  深い侵入のあるグループ対を深い順に報告する。終了コードは
+  assert結果のまま。
+- lib/room.scene（本棚＋部屋。家具集合をポート分割して返す）、
+  examples/room.scene（干渉なしをassert＋CLI 0件）、
+  examples/room_clash.scene（椅子を机へ押し込み、assert失敗
+  0.04・CLIが desk_top/desk_drawer × back_post を報告）を追加。
+  部屋をレンダラで目視確認済み。
+- テスト2件追加（49_overlap、err_overlap_type）で102ケース＋
+  tests/test_overlap_cli.py 3件。既存全件合格、境界消去維持。
+
 ## 現在の状態
 
-- テスト100ケース全合格＋プレビューZバッファの単体確認
+- テスト102ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証8件＋PLYエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証2件＋ジオメトリプレビュー検証1件
-  ＋レンダラ検証6件。
+  ＋レンダラ検証6件＋干渉チェックCLI検証3件。
   最適化後にコンパウンド呼び出しが
   残らないことも毎回検証している。
 - 未決事項は DESIGN.md の「未決・要判断」参照。

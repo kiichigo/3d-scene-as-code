@@ -1,0 +1,17 @@
+// Deliberately clashing room (v0.17): the first chair is pushed
+// 0.85 toward the desk, backrest into the desktop, into it. The assert below is expected to
+// FAIL and shows the penetration magnitude; the CLI scan names the
+// shape-name groups involved:
+//   python3 dcc.py run examples/room_clash.scene --check-overlap \
+//     --overlap-ignore floor,wall,rug --overlap-eps 0.03
+import "../lib/room.scene";
+
+scene {
+  let r = room(-0.85);
+  instance r.parts;
+
+  output instances_penetration(r.desk_parts, r.chair_parts);
+  output instances_overlap_depth(r.desk_parts, r.chair_parts);
+  assert "desk vs chairs: no interference"
+    instances_penetration(r.desk_parts, r.chair_parts) <= 0.0;
+}

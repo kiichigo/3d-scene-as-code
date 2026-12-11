@@ -102,11 +102,107 @@ def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
     return {"cached": False, "key": key, "ir": ir_path, "opt_ir": opt_ir_path}
 
 
+def _part_aabb(m):
+    """AABB (min, max) of the unit box under column-major mat4 m."""
+    mn = [float("inf")] * 3
+    mx = [float("-inf")] * 3
+    for corner in range(8):
+        for row in range(3):
+            acc = m[12 + row]
+            for col in range(3):
+                s = 0.5 if corner & (1 << col) else -0.5
+                acc += m[col * 4 + row] * s
+            mn[row] = min(mn[row], acc)
+            mx[row] = max(mx[row], acc)
+    return mn, mx
+
+
+def overlap_report(stdout_text, ignore, eps):
+    """Interference diagnostic over emitted instances (v0.17).
+
+    Groups parts by shape name and reports, per group pair (including
+    within a group), how many part pairs penetrate deeper than eps
+    and the deepest pair's per-axis depths. This is the CLI twin of
+    the instances_overlap / instances_penetration builtins: the
+    language side asserts on sets the author chose, the CLI side
+    scans the whole emitted scene for candidates. Intentional
+    joints (a leg entering a seat) show up too -- filter them with
+    the ignore list (floor/wall/rug style names) and eps.
+    Returns report lines (one block per frame)."""
+    frames = [[]]  # list of [(name, aabb)]
+    frame_labels = [None]
+    for line in stdout_text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "frame":
+            if frames[-1] or frame_labels[-1] is not None:
+                frames.append([])
+                frame_labels.append(parts[1])
+            else:
+                frame_labels[-1] = parts[1]
+        elif parts[0] == "instance":
+            rest = parts[1:]
+            try:
+                float(rest[0])
+                name = "(none)"
+            except ValueError:
+                name, rest = rest[0], rest[1:]
+            if name in ignore:
+                continue
+            m = [float(x) for x in rest]
+            frames[-1].append((name, _part_aabb(m)))
+    lines = []
+    for label, parts_list in zip(frame_labels, frames):
+        groups = {}
+        for name, aabb in parts_list:
+            groups.setdefault(name, []).append(aabb)
+        names = list(groups)  # first-appearance order
+        findings = []
+        checked = 0
+        for i, na in enumerate(names):
+            for nb in names[i:]:
+                checked += 1
+                pairs = 0
+                best_pen = None
+                best_depth = None
+                la, lb = groups[na], groups[nb]
+                for ii, (amn, amx) in enumerate(la):
+                    for jj, (bmn, bmx) in enumerate(lb):
+                        if na == nb and jj <= ii:
+                            continue
+                        depth = [min(amx[k], bmx[k]) - max(amn[k], bmn[k])
+                                 for k in range(3)]
+                        pen = min(depth)
+                        if pen > eps:
+                            pairs += 1
+                            if best_pen is None or pen > best_pen:
+                                best_pen = pen
+                                best_depth = depth
+                if pairs:
+                    findings.append((best_pen, na, nb, pairs, best_depth))
+        findings.sort(key=lambda f: -f[0])
+        head = "overlap-check"
+        if label is not None:
+            head += f" frame {label}"
+        lines.append(f"{head} groups {len(names)} "
+                     f"group-pairs-checked {checked} eps {eps:g}")
+        for pen, na, nb, pairs, depth in findings:
+            lines.append(
+                f"overlap {na} {nb} pairs {pairs} "
+                f"penetration {pen:.9g} "
+                f"depth {depth[0]:.9g} {depth[1]:.9g} {depth[2]:.9g}")
+        lines.append(f"{head} result {len(findings)} "
+                     f"overlapping group pair(s)")
+    return lines
+
+
 def main(argv):
     if len(argv) < 3 or argv[1] not in ("build", "run", "emit-ir"):
         print("usage: dcc.py (build|run|emit-ir) <scene-file> [-o <exe>] "
               "[--time <t>] [--frames <n> --dt <dt>] [--summary] "
-              "[--sim-stats] [--no-sim-cache]",
+              "[--check-overlap] [--overlap-ignore <name,...>] "
+              "[--overlap-eps <eps>] [--sim-stats] [--no-sim-cache]",
               file=sys.stderr)
         return 2
     cmd, scene_file = argv[1], argv[2]
@@ -124,6 +220,16 @@ def main(argv):
     for opt in ("--sim-stats", "--no-sim-cache"):
         if opt in rest:
             run_args.append(opt)
+    # interference diagnostic (v0.17): handled here, not forwarded
+    check_overlap = "--check-overlap" in rest
+    overlap_ignore = set()
+    if "--overlap-ignore" in rest:
+        overlap_ignore = {s for s in
+                          rest[rest.index("--overlap-ignore") + 1]
+                          .split(",") if s}
+    overlap_eps = 0.0001
+    if "--overlap-eps" in rest:
+        overlap_eps = float(rest[rest.index("--overlap-eps") + 1])
     with open(scene_file) as f:
         src = f.read()
     base_dir = os.path.dirname(os.path.abspath(scene_file))
@@ -140,6 +246,15 @@ def main(argv):
         print(f"built {out_exe} ({'cache hit' if info['cached'] else 'compiled'})",
               file=sys.stderr)
         if cmd == "run":
+            if check_overlap:
+                r = subprocess.run([out_exe] + run_args,
+                                   capture_output=True, text=True)
+                sys.stdout.write(r.stdout)
+                sys.stderr.write(r.stderr)
+                for line in overlap_report(r.stdout, overlap_ignore,
+                                           overlap_eps):
+                    print(line)
+                return r.returncode
             r = subprocess.run([out_exe] + run_args)
             return r.returncode
         return 0

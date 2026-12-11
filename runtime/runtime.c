@@ -276,6 +276,75 @@ void rt_instances_bounds(RtInstances *a, float *mn, float *mx) {
         bounds_grow(a->items[i].m, mn, mx);
 }
 
+/* ---- interference queries (v0.17) ----
+ *
+ * Pairwise part-level AABB overlap between two instances sets: for
+ * every pair (one part from a, one from b) the per-axis overlap
+ * length of their AABBs is
+ *   depth[axis] = min(max_a, max_b) - max(min_a, min_b)
+ * (positive = penetrating on that axis, zero = just touching,
+ * negative = separated, magnitude = gap on that axis). A pair
+ * interferes iff all three depths are > 0; touching is not
+ * interference. The reported pair is the "deepest" one, maximizing
+ * the minimum-axis depth (penetration); ties keep the first pair in
+ * iteration order, so results are deterministic. The return value
+ * is that pair's penetration: > 0 interfering, == 0 touching,
+ * < 0 separated (magnitude is the gap along the most-separated
+ * axis of the closest pair in this metric, not a Euclidean
+ * distance). depth_out receives the deepest pair's per-axis depths.
+ * If either set is empty there is no pair: penetration and depths
+ * are -inf (an assert penetration <= 0 passes; check counts
+ * separately if an empty set would mean a typo'd shape name).
+ *
+ * AABBs are conservative for rotated parts: two parts whose AABBs
+ * overlap may not actually touch (false positive), but parts that
+ * do touch always have overlapping AABBs (no false negative).
+ * Exact OBB/SAT tests are out of scope for now -- the diagnostic
+ * use case (furniture layout) wants candidates with magnitudes,
+ * and axis-aligned furniture is exact under AABB.
+ *
+ * Cost is O(|a| * |b|) pair tests with precomputed part AABBs. */
+float rt_instances_overlap(RtInstances *a, RtInstances *b,
+                           float *depth_out) {
+    for (int i = 0; i < 3; i++) depth_out[i] = -INFINITY;
+    if (a->count == 0 || b->count == 0) return -INFINITY;
+    /* precompute per-part AABBs: [count][2][3] */
+    float *ba = malloc(sizeof(float) * 6 * (size_t)a->count);
+    float *bb = malloc(sizeof(float) * 6 * (size_t)b->count);
+    for (int i = 0; i < a->count; i++) {
+        bounds_init(ba + i * 6, ba + i * 6 + 3);
+        bounds_grow(a->items[i].m, ba + i * 6, ba + i * 6 + 3);
+    }
+    for (int j = 0; j < b->count; j++) {
+        bounds_init(bb + j * 6, bb + j * 6 + 3);
+        bounds_grow(b->items[j].m, bb + j * 6, bb + j * 6 + 3);
+    }
+    float best = -INFINITY;
+    for (int i = 0; i < a->count; i++) {
+        for (int j = 0; j < b->count; j++) {
+            float d[3];
+            float pen = INFINITY;
+            for (int axis = 0; axis < 3; axis++) {
+                float lo = ba[i * 6 + axis] > bb[j * 6 + axis]
+                               ? ba[i * 6 + axis] : bb[j * 6 + axis];
+                float hi = ba[i * 6 + 3 + axis] < bb[j * 6 + 3 + axis]
+                               ? ba[i * 6 + 3 + axis]
+                               : bb[j * 6 + 3 + axis];
+                d[axis] = hi - lo;
+                if (d[axis] < pen) pen = d[axis];
+            }
+            if (pen > best) {
+                best = pen;
+                for (int axis = 0; axis < 3; axis++)
+                    depth_out[axis] = d[axis];
+            }
+        }
+    }
+    free(ba);
+    free(bb);
+    return best;
+}
+
 
 /* ---- splats values (v0.10): procedural 3D Gaussians ---- */
 

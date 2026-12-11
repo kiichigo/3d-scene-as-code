@@ -1,0 +1,98 @@
+// 6DOF IK (v0.41): tip *pose* matching, not just tip position.
+// Left: an analytic arm with a spherical wrist (ik_arm6) whose
+// hand tracks a moving target frame -- position on a Lissajous
+// path, orientation sweeping. Right: a FABRIK tentacle
+// (ik_chain_pose) whose last segment is the hand; the target
+// frame points outward from the base and its up hint rotates, so
+// the hand twists about its own axis while tracking. The thumb
+// box offset along +X makes the twist visible; the thin axis
+// boxes at each target show the requested frame.
+//
+// Orientation is exact by construction when the wrist point is
+// reachable and (for the chain) the joint limit does not bind on
+// the final segment; err / ang_err ports report any shortfall
+// numerically, asserted every frame here.
+//
+// Animated preview: python3 tools/preview_gif.py examples/ik6.scene
+//   --frames 120 --dt 0.0416667
+import "../lib/ik.scene";
+import "../lib/segment.scene";
+
+// Requested-frame marker: three thin boxes along the frame axes.
+compound frame_marker(frame: mat4, len: f32) -> (parts: instances) {
+  let o = translation_of(frame);
+  let x = transform_dir(frame, vec3(1.0, 0.0, 0.0));
+  let y = transform_dir(frame, vec3(0.0, 1.0, 0.0));
+  let z = transform_dir(frame, vec3(0.0, 0.0, 1.0));
+  return instances_one("axis_x",
+           segment(o, o + x * len, 0.02, 0.02, 0.0).m)
+       + instances_one("axis_y",
+           segment(o, o + y * len, 0.02, 0.02, 0.0).m)
+       + instances_one("axis_z",
+           segment(o, o + z * len, 0.03, 0.03, 0.0).m);
+}
+
+scene(t: f32) {
+  let ground = instances_one("frame",
+    mat4_translation(vec3(0.0, -0.03, 0.0))
+      * mat4_scale(vec3(4.4, 0.06, 2.4)));
+  let post = instances_one("frame",
+    mat4_translation(vec3(-1.15, 0.675, 0.0))
+      * mat4_scale(vec3(0.08, 1.35, 0.08)));
+  instance ground + post;
+
+  // arm6: hand tip on a Lissajous path, hand direction sweeping
+  // in a cone, up hint fixed -- position and orientation both move
+  let shoulder = vec3(-1.15, 1.35, 0.0);
+  let arm_pos = vec3(-0.55 + 0.35 * cos(1.9 * t),
+                     1.05 + 0.3 * sin(2.6 * t),
+                     0.3 * sin(1.3 * t));
+  let arm_dir = vec3(0.55 + 0.45 * cos(1.1 * t),
+                     -0.3 + 0.25 * sin(1.7 * t),
+                     0.45 * sin(1.1 * t));
+  let arm_target = mat4_look_at(arm_pos, arm_pos + arm_dir,
+                                vec3(0.0, 1.0, 0.0));
+  let arm = ik_arm6(shoulder, arm_target, 0.7, 0.65, 0.32,
+                    vec3(-1.15, 0.2, -1.0), 0.09);
+  instance arm.parts;
+  instance frame_marker(arm_target, 0.22).parts;
+  assert "arm tip position" arm.err < 0.0001;
+  assert "arm tip orientation" arm.ang_err < 0.0001;
+  assert "arm wrist bend sane" arm.wrist_bend < 2.9;
+  assert "hand length"
+    abs(length(arm.tip - arm.wrist) - 0.32) < 0.0001;
+
+  // chain pose: tentacle tip circles the base, hand pointing
+  // outward and slightly up, up hint rotating for visible twist
+  let base = vec3(1.15, 0.0, 0.0);
+  let tip_pos = vec3(1.15 + 0.85 * cos(1.4 * t),
+                     1.0 + 0.25 * sin(2.1 * t),
+                     0.85 * sin(1.4 * t));
+  let outward = normalize(tip_pos - base + vec3(0.0, 0.25, 0.0));
+  let up_hint = vec3(cos(1.3 * t), sin(1.3 * t), 0.35);
+  let chain_target = mat4_look_at(tip_pos, tip_pos + outward, up_hint);
+  let lengths = collect i in range(6.0) { 0.25 };
+  let chain = ik_chain_pose(base, chain_target, lengths, 1.35, 40.0,
+                            vec3(0.0, 1.0, 0.0), 0.07);
+  instance chain.parts;
+  instance frame_marker(chain_target, 0.22).parts;
+  assert "chain tip position" chain.err < 0.02;
+  assert "chain tip orientation" chain.ang_err < 0.02;
+  assert "joint limit respected" chain.bend_max <= 1.3501;
+  assert "chain joints count" array_len(chain.joints) == 7.0;
+
+  // determinism: same inputs, same pose, bit for bit
+  let chain_again = ik_chain_pose(base, chain_target, lengths, 1.35,
+                                  40.0, vec3(0.0, 1.0, 0.0), 0.07);
+  assert "deterministic chain pose"
+    chain.tip.x == chain_again.tip.x
+      && chain.tip.y == chain_again.tip.y
+      && chain.tip.z == chain_again.tip.z
+      && chain.ang_err == chain_again.ang_err;
+
+  output arm.err;
+  output arm.ang_err;
+  output chain.err;
+  output chain.ang_err;
+  output chain.bend_max;
+}

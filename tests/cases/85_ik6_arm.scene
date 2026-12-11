@@ -1,0 +1,46 @@
+// 6DOF IK, analytic arm (v0.41): reachable target frame matched
+// exactly in position and orientation; unreachable target keeps
+// exact orientation with err reporting the shortfall.
+import "../../lib/ik.scene";
+scene {
+  let root = vec3(0.0, 1.4, 0.0);
+  let target = mat4_translation(vec3(0.9, 1.1, 0.2))
+    * mat4_rotation_y(0.7) * mat4_rotation_x(-0.4);
+  let arm = ik_arm6(root, target, 0.7, 0.65, 0.3,
+                    vec3(0.0, 0.2, -1.0), 0.09);
+  assert "tip position exact" arm.err < 0.0001;
+  assert "tip orientation exact" arm.ang_err < 0.0001;
+  assert "tip at target origin"
+    length(arm.tip - vec3(0.9, 1.1, 0.2)) < 0.0001;
+  assert "hand length" abs(length(arm.tip - arm.wrist) - 0.3) < 0.0001;
+  assert "upper length" abs(length(arm.elbow - root) - 0.7) < 0.0001;
+  assert "fore length" abs(length(arm.wrist - arm.elbow) - 0.65) < 0.0001;
+  // tip frame axes equal the target's (twist matched, not just z)
+  assert "tip x axis matches"
+    length(transform_dir(arm.tip_frame, vec3(1.0, 0.0, 0.0))
+           - transform_dir(target, vec3(1.0, 0.0, 0.0))) < 0.0001;
+  let again = ik_arm6(root, target, 0.7, 0.65, 0.3,
+                      vec3(0.0, 0.2, -1.0), 0.09);
+  assert "deterministic" arm.tip.x == again.tip.x
+                      && arm.wrist_bend == again.wrist_bend;
+  output arm.err;
+  output arm.ang_err;
+  output arm.wrist_bend;
+  output arm.tip;
+  output instances_count(arm.parts);
+
+  // unreachable: wrist clamped, orientation still exact
+  let far = ik_arm6(root,
+    mat4_translation(vec3(3.0, 1.4, 0.0)) * mat4_rotation_y(1.2),
+    0.7, 0.65, 0.3, vec3(0.0, 0.2, -1.0), 0.09);
+  assert "unreachable err reported" far.err > 1.0;
+  assert "unreachable orientation exact" far.ang_err < 0.0001;
+  output far.err;
+  output far.ang_err;
+
+  // frame angle helper: known rotations
+  output ik_frame_angle_err(mat4_identity(),
+                            mat4_rotation_y(pi * 0.5)).angle;
+  output ik_frame_angle_err(mat4_rotation_x(0.3),
+                            mat4_rotation_x(0.3)).angle;
+}

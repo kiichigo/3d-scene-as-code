@@ -1281,7 +1281,7 @@ compound pendulum(t: f32, length: f32, amplitude: f32, phase: f32,
                   pivot: vec3)
     -> (parts: instances, bob: vec3, angle: f32)
 
-// lib/ik.scene — 逆運動学（v0.14）。ソルバは純粋コンパウンドで、
+// lib/ik.scene — 逆運動学（v0.14、先端姿勢の6DOFはv0.41）。ソルバは純粋コンパウンドで、
 // 反復は fold の中。長さはすべて > 0 前提。部品は剛体の
 // セグメント箱（メッシュ変形は geometry_skin、v0.31）
 compound ik_two_bone(root: vec3, target: vec3,
@@ -1312,6 +1312,35 @@ compound ik_chain(root: vec3, target: vec3, lengths: f32[],
     // 関節位置は vec3[] の fold 状態で FABRIK を回す。関節制限・
     // 固定反復・決定的は ik_chain6 と同じ。parts は chain
     // セグメント箱＋joint 箱、joints は最終関節位置の配列
+compound ik_arm6(root: vec3, target_frame: mat4,
+                 len1: f32, len2: f32, hand_len: f32,
+                 pole: vec3, thickness: f32)
+    -> (parts: instances, elbow: vec3, wrist: vec3, tip: vec3,
+        tip_frame: mat4, err: f32, ang_err: f32, wrist_bend: f32)
+    // 6DOF IK・解析版（v0.41）。目標はフレーム（原点=先端位置、
+    // +Z=手の向き、接続座標系の慣習）。手首点 = 目標原点 -
+    // z*hand_len を ik_two_bone で狙い、手は目標フレーム通りに
+    // 置く（球面手首）。向きは構成上厳密で、届かない場合も
+    // ang_err は約0のまま err だけが残る。wrist_bend は前腕と
+    // 手のなす角（制限はせず報告のみ）。parts は upper_arm /
+    // forearm / hand / thumb（+Xにずれた非対称マーカーで
+    // ねじれが見える）＋joint 箱
+compound ik_chain_pose(root: vec3, target_frame: mat4,
+                       lengths: f32[], max_bend: f32,
+                       iterations: f32, init_dir: vec3,
+                       thickness: f32)
+    -> (parts: instances, tip: vec3, tip_frame: mat4,
+        err: f32, ang_err: f32, bend_max: f32, joints: vec3[])
+    // 6DOF IK・チェーン版（v0.41）。最後のセグメントが手で、
+    // 手首点までの FABRIK（ik_chain）＋手セグメントを目標+Zに
+    // 配置。関節制限は最終セグメントにも効き、目標+Zが前
+    // セグメント方向から max_bend を超えて逸れる場合は
+    // コーンクランプ＋手首点を解き直す（固定3パス）。不足分は
+    // err と ang_err の両方に数値で出る。lengths は2個以上。
+    // joints は先端関節を含み skin_chain_bones に渡せる
+    // （先端のねじれは tip_frame が運ぶ）
+compound ik_frame_angle_err(a: mat4, b: mat4) -> (angle: f32)
+    // 2フレームの向きのなす回転角 [0, pi]。原点は無視
 
 // lib/skinning.scene — IKチェーン＋スキニング統合（v0.32）。
 // 関節位置列からボーン行列列を導出する。セグメントごとに

@@ -1,0 +1,46 @@
+// 6DOF IK, chain (v0.41): FABRIK prefix + hand segment along the
+// target +Z. Exact pose when reachable within the joint limit;
+// tight limit clamps the final segment and ang_err reports it.
+// joints[] feeds skin_chain_bones (tip bone follows hand segment).
+import "../../lib/ik.scene";
+import "../../lib/skinning.scene";
+scene {
+  let lengths = collect i in range(6.0) { 0.3 };
+  let target = mat4_look_at(vec3(1.15, 1.25, 0.0),
+                            vec3(2.15, 1.45, 0.0),
+                            vec3(0.0, 0.0, 1.0));
+  let chain = ik_chain_pose(vec3(0.0, 0.0, 0.0), target, lengths,
+                            1.2, 40.0, vec3(0.0, 1.0, 0.0), 0.07);
+  assert "tip position" chain.err < 0.01;
+  assert "tip orientation" chain.ang_err < 0.01;
+  assert "joint limit" chain.bend_max <= 1.2001;
+  assert "joints count" array_len(chain.joints) == 7.0;
+  assert "last joint is tip"
+    length(chain.joints[6.0] - chain.tip) < 0.0001;
+  assert "hand segment length"
+    abs(length(chain.joints[6.0] - chain.joints[5.0]) - 0.3) < 0.0001;
+  output chain.err;
+  output chain.ang_err;
+  output chain.bend_max;
+  output instances_count(chain.parts);
+
+  // skinning bridge: last bone maps bind tip joint to current tip
+  let body = tentacle(lengths, 0.08, 0.4, 12.0);
+  let bones = skin_chain_bones(body.bind_joints, chain.joints,
+                               vec3(0.0, 0.0, 1.0)).bones;
+  assert "bone count" array_len(bones) == 6.0;
+  assert "last bone maps bind tip to tip"
+    length(transform_point(bones[5.0], body.bind_joints[6.0])
+           - chain.tip) < 0.001;
+
+  // tight limit + hand pointing back down: clamped, reported
+  let tight = ik_chain_pose(vec3(0.0, 0.0, 0.0),
+    mat4_translation(vec3(0.3, 1.5, 0.0)) * mat4_rotation_x(2.6),
+    lengths, 0.35, 40.0, vec3(0.0, 1.0, 0.0), 0.07);
+  assert "tight limit respected" tight.bend_max <= 0.3501;
+  assert "tight ang_err reported" tight.ang_err > 0.5;
+  assert "tight err reported" tight.err > 0.05;
+  output tight.err;
+  output tight.ang_err;
+  output tight.bend_max;
+}

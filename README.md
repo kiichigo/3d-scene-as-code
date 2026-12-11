@@ -162,6 +162,10 @@ python3 tools/export_obj.py examples/field.scene
 # IK（v0.14）: 2ボーンの腕とFABRIKチェーンが動く目標を追う
 python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 
+# 6DOF IK（v0.41）: 先端の位置だけでなく姿勢（向き＋ねじれ）も
+# 目標フレームに合わせる。腕（解析）と触手（FABRIK＋手セグメント）
+python3 tools/preview_gif.py examples/ik6.scene --frames 120 --dt 0.0416667
+
 # 配列型（v0.27）: 点列プロファイル押し出し／回転体／パス掃引と
 # 任意長IKチェーン（セグメント長 f32[]、関節位置 vec3[]）
 python3 dcc.py run examples/arrays.scene --summary
@@ -289,6 +293,9 @@ scene {
 - 実例：`examples/ik.scene`（2ボーンの腕と6セグメントの
   触手チェーンが動く目標を追うIKアニメーション。到達誤差・
   関節制限・決定性を assert）、
+  `examples/ik6.scene`（6DOF IK。腕と触手の先端姿勢が動く
+  目標フレームに追従し、位置誤差・角度誤差・関節制限を
+  assert）、
   `examples/field.scene`（メタボール生物3種・繰り返し
   格子ブロック・CSG穴あきブロック。場の式で書き、抽出メッシュの
   閉判定・体積・bounds と距離値を assert）、

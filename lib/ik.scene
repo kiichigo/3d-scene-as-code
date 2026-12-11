@@ -1,4 +1,5 @@
-// Library: inverse kinematics (v0.14).
+// Library: inverse kinematics (v0.14; 6DOF tip-pose
+// matching at the end of this file, v0.41).
 //
 // Two solvers, both pure compounds (the graph stays acyclic; the
 // iteration is a fold inside the compound):
@@ -297,4 +298,212 @@ compound ik_chain(root: vec3, target: vec3, lengths: f32[],
           err: length(target - joints[n]),
           bend_max: bend_max,
           joints: joints);
+}
+
+// ---- 6DOF IK: tip pose matching (v0.41) ----
+//
+// The solvers above match a tip *position*. These match a tip
+// *pose*: the target is a frame (mat4, orthonormal rotation part,
+// origin at the desired tip position, local +Z the direction the
+// tip segment points -- the connection-frame convention).
+//
+// Why this is mostly a reduction, stated plainly: with a spherical
+// wrist (the last joint can rotate freely), orientation costs no
+// reach. The wrist joint position is target_pos - z * hand_len,
+// the existing position solver aims at that, and the hand segment
+// then lies along the target +Z with the target twist. So:
+//
+// - ik_arm6: analytic. ik_two_bone aims at the wrist point; the
+//   hand is a third segment along the target frame. Orientation
+//   is exact by construction (ang_err ~ 0 even when the wrist is
+//   out of reach and err > 0: the hand still points the requested
+//   way, just from the clamped wrist). The wrist bend angle is
+//   reported (wrist_bend) instead of limited -- a spherical wrist
+//   has no limit in this model; assert on it if your rig has one.
+// - ik_chain_pose: FABRIK chain whose last segment is the hand.
+//   ik_chain aims the second-to-last joint at the wrist point,
+//   then the last segment is placed along the target +Z. Here the
+//   joint limit *is* enforced on the final segment too: if the
+//   target +Z deviates from the previous segment direction by
+//   more than max_bend, it is cone-clamped and the wrist point
+//   re-solved against the clamped direction (three fixed
+//   passes), and any remaining shortfall
+//   shows up honestly in both err and ang_err. When the limit
+//   does not bind, position and orientation are both exact (up to
+//   FABRIK convergence).
+//
+// Twist: the tip frame's x/y axes come from the target frame
+// (re-orthonormalized), so twist about the tip axis is matched,
+// not left to parallel transport. That is the difference from
+// skin_chain_bones (v0.32), where joint positions alone cannot
+// determine twist; here the target frame supplies it. For a
+// skinned chain, joints[] includes the final tip joint, so
+// skin_chain_bones still applies -- its last bone follows the
+// final segment direction, while the exact tip twist is carried
+// by tip_frame / the hand parts.
+//
+// Degenerate target frames (zero or parallel axes) are
+// re-orthonormalized with deterministic fallbacks, never NaN.
+// A target frame with scale/shear in its rotation part is
+// treated as directions only: axes are normalized, scale is
+// dropped (hand_len is the length authority).
+
+// Orthonormal axes of a frame: z normalized, x orthogonalized
+// against z, y = z cross x. Deterministic fallbacks throughout.
+compound ik_frame_axes(frame: mat4)
+    -> (x: vec3, y: vec3, z: vec3, origin: vec3) {
+  let z = ik_dir_or(transform_dir(frame, vec3(0.0, 0.0, 1.0)),
+                    vec3(0.0, 0.0, 1.0)).dir;
+  let x_raw = transform_dir(frame, vec3(1.0, 0.0, 0.0));
+  let x_orth = x_raw - z * dot(x_raw, z);
+  let helper = if abs(z.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let x = normalize(if length(x_orth) > 0.000001 { x_orth }
+                    else { helper - z * dot(helper, z) });
+  return (x, cross(z, x), z, translation_of(frame));
+}
+
+// Rotation angle between two frames' orientations, in radians
+// [0, pi]: acos((trace(Ra^T Rb) - 1) / 2), the trace written as
+// the sum of column dot products. Origins are ignored.
+compound ik_frame_angle_err(a: mat4, b: mat4) -> (angle: f32) {
+  let aa = ik_frame_axes(a);
+  let bb = ik_frame_axes(b);
+  let trace = dot(aa.x, bb.x) + dot(aa.y, bb.y) + dot(aa.z, bb.z);
+  return acos(clamp((trace - 1.0) * 0.5, -1.0, 1.0));
+}
+
+// Hand parts in a tip frame: a flat "hand" box from the wrist
+// (tip - z*hand_len) to the tip, plus an asymmetric "thumb" box
+// offset along +X so twist about the tip axis is visible.
+compound ik_hand_parts(tip_frame: mat4, hand_len: f32,
+                       thickness: f32) -> (parts: instances) {
+  let hand = instances_one("hand",
+    tip_frame * mat4_translation(vec3(0.0, 0.0, -hand_len * 0.5))
+      * mat4_scale(vec3(thickness * 1.5, thickness * 0.7, hand_len)));
+  let thumb = instances_one("thumb",
+    tip_frame * mat4_translation(vec3(thickness * 1.1, 0.0,
+                                      -hand_len * 0.3))
+      * mat4_scale(vec3(thickness * 0.7, thickness * 0.7,
+                        hand_len * 0.45)));
+  return hand + thumb;
+}
+
+// Analytic 6DOF arm: upper arm + forearm + hand (spherical
+// wrist). err is the tip position error, ang_err the tip
+// orientation error (~0 by construction; see header), wrist_bend
+// the angle between forearm and hand directions.
+compound ik_arm6(root: vec3, target_frame: mat4,
+                 len1: f32, len2: f32, hand_len: f32,
+                 pole: vec3, thickness: f32)
+    -> (parts: instances, elbow: vec3, wrist: vec3, tip: vec3,
+        tip_frame: mat4, err: f32, ang_err: f32,
+        wrist_bend: f32) {
+  let axes = ik_frame_axes(target_frame);
+  let wrist_goal = axes.origin - axes.z * hand_len;
+  let sol = ik_two_bone(root, wrist_goal, len1, len2, pole);
+  let wrist = sol.tip;
+  let tip = wrist + axes.z * hand_len;
+  let tip_frame = mat4_basis(axes.x, axes.y, axes.z, tip);
+  let upper = segment(root, sol.elbow, thickness, thickness, thickness);
+  let fore = segment(sol.elbow, wrist, thickness, thickness, thickness);
+  let joint_size = thickness * 1.7;
+  let parts = instances_one("upper_arm", upper.m)
+    + instances_one("forearm", fore.m)
+    + ik_hand_parts(tip_frame, hand_len, thickness).parts
+    + instances_one("joint", mat4_translation(root)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(sol.elbow)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(wrist)
+                      * mat4_scale(vec3(joint_size)));
+  let fore_dir = ik_dir_or(wrist - sol.elbow, axes.z).dir;
+  return (parts: parts,
+          elbow: sol.elbow,
+          wrist: wrist,
+          tip: tip,
+          tip_frame: tip_frame,
+          err: length(tip - axes.origin),
+          ang_err: ik_frame_angle_err(tip_frame, target_frame).angle,
+          wrist_bend: acos(clamp(dot(fore_dir, axes.z), -1.0, 1.0)));
+}
+
+// One pass of ik_chain_pose: aim the prefix chain at the wrist
+// point implied by z_guess, then cone-clamp the target +Z
+// against the resulting previous segment direction. Feeding the
+// clamped z back as the next pass's z_guess moves the wrist
+// point so the chain arrives from a direction the hand can
+// legally continue; three passes (fixed, deterministic) remove
+// most of the one-pass shortfall when the limit binds.
+compound ik_chain_pose_pass(root: vec3, origin: vec3,
+                            z_target: vec3, z_guess: vec3,
+                            prefix: f32[], hand_len: f32,
+                            max_bend: f32, iterations: f32,
+                            init_dir: vec3, thickness: f32)
+    -> (parts: instances, wrist: vec3, z: vec3,
+        bend_max: f32, joints: vec3[]) {
+  let chain = ik_chain(root, origin - z_guess * hand_len, prefix,
+                       max_bend, iterations, init_dir, thickness);
+  let prev_dir = ik_dir_or(
+    chain.tip - chain.joints[array_len(chain.joints) - 2.0],
+    z_target).dir;
+  return (parts: chain.parts,
+          wrist: chain.tip,
+          z: ik_clamp_dir(z_target, prev_dir, max_bend).dir,
+          bend_max: chain.bend_max,
+          joints: chain.joints);
+}
+
+// 6DOF chain: FABRIK over all but the last segment, last segment
+// placed along the target +Z (cone-clamped to max_bend against
+// the previous segment direction, with the wrist point re-solved
+// against the clamped direction; see header). lengths needs at
+// least 2 entries (the last is the hand segment). joints includes
+// the final tip joint, ready for skin_chain_bones.
+compound ik_chain_pose(root: vec3, target_frame: mat4,
+                       lengths: f32[], max_bend: f32,
+                       iterations: f32, init_dir: vec3,
+                       thickness: f32)
+    -> (parts: instances, tip: vec3, tip_frame: mat4,
+        err: f32, ang_err: f32, bend_max: f32, joints: vec3[]) {
+  let n = array_len(lengths);
+  let hand_len = lengths[n - 1.0];
+  let prefix = collect k in range(n - 1.0) { lengths[k] };
+  let axes = ik_frame_axes(target_frame);
+  let pass1 = ik_chain_pose_pass(root, axes.origin, axes.z, axes.z,
+                                prefix, hand_len, max_bend,
+                                iterations, init_dir, thickness);
+  let pass2 = ik_chain_pose_pass(root, axes.origin, axes.z, pass1.z,
+                                prefix, hand_len, max_bend,
+                                iterations, init_dir, thickness);
+  let chain = ik_chain_pose_pass(root, axes.origin, axes.z, pass2.z,
+                                prefix, hand_len, max_bend,
+                                iterations, init_dir, thickness);
+  let wrist = chain.wrist;
+  let prev_dir = ik_dir_or(
+    wrist - chain.joints[array_len(chain.joints) - 2.0],
+    axes.z).dir;
+  let z = chain.z;
+  let x_orth = axes.x - z * dot(axes.x, z);
+  let helper = if abs(z.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let x = normalize(if length(x_orth) > 0.000001 { x_orth }
+                    else { helper - z * dot(helper, z) });
+  let tip = wrist + z * hand_len;
+  let tip_frame = mat4_basis(x, cross(z, x), z, tip);
+  let joint_size = thickness * 1.7;
+  let parts = chain.parts
+    + instances_one("chain",
+        segment(wrist, tip, thickness, thickness, thickness).m)
+    + ik_hand_parts(tip_frame, hand_len, thickness).parts
+    + instances_one("joint", mat4_translation(tip)
+                      * mat4_scale(vec3(joint_size)));
+  let wrist_bend = acos(clamp(dot(prev_dir, z), -1.0, 1.0));
+  return (parts: parts,
+          tip: tip,
+          tip_frame: tip_frame,
+          err: length(tip - axes.origin),
+          ang_err: ik_frame_angle_err(tip_frame, target_frame).angle,
+          bend_max: max(chain.bend_max, wrist_bend),
+          joints: chain.joints + [tip]);
 }

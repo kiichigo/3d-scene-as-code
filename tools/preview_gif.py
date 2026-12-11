@@ -23,6 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import preview_iso as iso  # noqa: E402
 from view_notes import parse_view_notes  # noqa: E402
+import time_report  # noqa: E402
 
 ROOT = iso.ROOT
 
@@ -72,8 +73,15 @@ def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print("usage: preview_gif.py <scene-file> [-o out.gif] "
               "[--frames N] [--dt D] [--time T0] [--width N] "
-              "[--strip out.png] [--no-view-notes]", file=sys.stderr)
+              "[--strip out.png] [--no-view-notes] "
+              "[--time-budget SECONDS]", file=sys.stderr)
         return 0 if len(argv) >= 2 else 2
+    try:
+        budget, argv = time_report.extract_budget(argv)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    timer = time_report.Timer()
     scene = argv[1]
     if not os.path.exists(scene):
         print(f"error: scene file not found: {scene}", file=sys.stderr)
@@ -94,6 +102,7 @@ def main(argv):
     strip = argv[argv.index("--strip") + 1] if "--strip" in argv else None
 
     per_frame, text = run_frames(scene, frames, dt, t0)
+    timer.mark("scene_eval")
     view = {}
     if "--no-view-notes" not in argv:
         try:
@@ -135,6 +144,9 @@ def main(argv):
                         ((i % 3) * sw, (i // 3) * sh))
         sheet.save(strip)
         print(f"wrote {strip} (6-frame strip)")
+    timer.mark("draw")
+    time_report.emit("preview_gif", timer.phases, budget,
+                     extra={"frames": frames})
     return 0
 
 

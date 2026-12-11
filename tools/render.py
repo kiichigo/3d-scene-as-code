@@ -138,6 +138,7 @@ from preview_iso import CORNERS, FACES, shape_color  # noqa: E402
 from export_usd import (parse_instanced_block,  # noqa: E402
                         prototype_face_materials)
 from view_notes import parse_view_notes, sun_direction  # noqa: E402
+import time_report  # noqa: E402
 
 # fixed lighting (world space): direction TO the light
 LIGHT_DIR = np.array([-0.45, 0.85, 0.35], dtype=np.float64)
@@ -1935,11 +1936,23 @@ def main(argv):
                     help="do not draw the ground plane")
     ap.add_argument("--no-shadow", action="store_true",
                     help="disable shadow rays")
+    ap.add_argument("--time-budget", type=float, default=None,
+                    metavar="SECONDS",
+                    help="time budget; exceeding it is a warning "
+                         "in the stderr time-report line, not "
+                         "an error (v1.31)")
     ap.add_argument("--no-view-notes", action="store_true",
                     help="ignore the scene's view.camera / view.sun "
                     "/ view.sky notes (v1.23); fixed defaults "
                     "apply unless flags say otherwise")
     args = ap.parse_args(argv[1:])
+    timer = time_report.Timer()
+    budget = args.time_budget if args.time_budget is not None \
+        else time_report.env_budget()
+    if budget is not None and budget <= 0:
+        print("error: --time-budget must be positive",
+              file=sys.stderr)
+        return 2
 
     if not os.path.exists(args.scene):
         print(f"error: scene file not found: {args.scene}", file=sys.stderr)
@@ -2007,6 +2020,7 @@ def main(argv):
                 print("view notes applied: "
                       + ", ".join(sorted(view))
                       + " (flags override)", file=sys.stderr)
+    timer.mark("scene_eval" if not is_gltf else "load")
     cam = view.get("camera", {})
 
     def pick(flag, field, default):
@@ -2030,8 +2044,10 @@ def main(argv):
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    timer.mark("render")
     from PIL import Image
     Image.fromarray(img, "RGB").save(out)
+    timer.mark("write")
     n_faces = sum(len(geo[2]) for geo in geometries)
     if is_gltf:
         n_tex = sum(1 for tset in texture_sets
@@ -2043,6 +2059,10 @@ def main(argv):
         print(f"wrote {out} ({len(instances)} instances, "
               f"{len(geometries)} geometries/{n_faces} faces, "
               f"{args.width}x{args.height} ss={args.ss})")
+    time_report.emit("render", timer.phases, budget,
+                     extra={"width": args.width,
+                            "height": args.height,
+                            "ss": args.ss, "gi": args.gi})
     return 0
 
 

@@ -8,11 +8,21 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.30、2026-12-12）
+## 現在地（v1.31、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン130件（v0.1〜v1.30、タグ124件）を積んだ時点。
-直近は布パラメータの探索（v1.30：風を受けるカーテンの
+マイルストーン131件（v0.1〜v1.31、タグ125件）を積んだ時点。
+直近は時間報告（v1.31：ユーザーの提案で、主要道具が
+実行時間を stderr の機械可読な1行 `time-report {JSON}` で
+報告する形にした。dcc.py は compile/run、render.py は
+scene_eval/render/write、preview系は scene_eval/draw の
+フェーズ別。予算は --time-budget / 環境変数
+DCC_TIME_BUDGET_S / 探索宣言 time_budget_s で宣言でき、
+超過は警告であってエラーではない。探索結果には timing
+オブジェクト（総時間・コンパイル時間・1評価費用の分布・
+計画費用の見積もり・警告）が付く。bench には highlights
+も追加。言語テスト318ケース、ツール検証群21本）。
+その前は布パラメータの探索（v1.30：風を受けるカーテンの
 bend／wind_drag／gust／stiffness／damping の5次元を、
 t=2.0 の裾の膨らみ・持ち上がり・揺れの目標形状に対して
 探索。ソルバのつまみを公開する cloth_at_tuned を lib に

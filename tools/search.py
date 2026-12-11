@@ -29,6 +29,12 @@ Spec (JSON):
     ]},
     "refine": {"rounds": 2, "factor": 0.25},   // optional
     "max_evaluations": 20000,        // optional safety bound
+    "time_budget_s": 120,            // optional time budget;
+                                     // exceeding it (or the
+                                     // planned-cost estimate
+                                     // exceeding it) is a
+                                     // warning in the result,
+                                     // not an error (v1.31)
     "strategy": {"method": "grid"}   // optional, default grid;
                                      // see below for "random"
   }
@@ -90,6 +96,18 @@ Result (JSON on stdout):
          actual, violation, satisfied}], assert_failures}
   evaluations, grid_evaluations, refine_evaluations,
   feasible_count, elapsed_s, eval_ms_median, stop_reason,
+  timing: {total_s, compile_s, search_s, eval_ms_median,
+           eval_ms_mean, eval_ms_p95, eval_ms_max,
+           planned_evaluations, estimate_s, budget_s,
+           warnings} -- time report (v1.31). estimate_s is
+           compile + planned_evaluations * median eval cost
+           (grid: grid size, refinement excluded; random:
+           the planned maximum). Warnings flag a budget the
+           run or its estimate exceeded, a long operation
+           with no budget declared, and eval-cost skew
+           (p95 far above the median: a few candidates cost
+           much more than the typical one). elapsed_s /
+           eval_ms_median stay as the legacy fields.
   top: up to 5 best candidates (feasible first)
   (random strategy instead reports strategy {...,
    planned_max_evaluations}, sample_evaluations, starts_used)
@@ -103,6 +121,9 @@ import statistics
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import time_report  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPS = ("<=", ">=", "<", ">", "==")
@@ -342,6 +363,55 @@ def rank_key(cand):
             tuple(cand["params"].values()))
 
 
+def _percentile(sorted_vals, q):
+    if not sorted_vals:
+        return None
+    idx = min(len(sorted_vals) - 1,
+              int(q * len(sorted_vals)))
+    return sorted_vals[idx]
+
+
+def timing_dict(spec, evaluator, compile_s, total_s, planned,
+                planned_is_max):
+    """Time report for the result JSON (v1.31): total and
+    compile time, per-evaluation cost distribution, the
+    planned-cost estimate (compile + planned evaluations at
+    the measured median -- the number to check before
+    repeating a search at a bigger scale), and warnings."""
+    times = sorted(evaluator.times)
+    median = statistics.median(times) if times else None
+    estimate = None
+    if median is not None and planned is not None:
+        estimate = compile_s + planned * median
+    budget = spec.get("time_budget_s")
+    if budget is None:
+        budget = time_report.env_budget()
+    warnings = time_report.warnings_for(total_s, budget, estimate)
+    p95 = _percentile(times, 0.95)
+    if median and p95 and p95 > 5.0 * median and p95 > 0.05:
+        warnings.append({
+            "kind": "eval_cost_skew",
+            "eval_ms_median": median * 1000.0,
+            "eval_ms_p95": p95 * 1000.0,
+            "ratio": p95 / median,
+        })
+    return {
+        "total_s": total_s,
+        "compile_s": compile_s,
+        "search_s": total_s - compile_s,
+        "eval_ms_median": median * 1000.0 if median else None,
+        "eval_ms_mean": (statistics.mean(times) * 1000.0
+                         if times else None),
+        "eval_ms_p95": p95 * 1000.0 if p95 else None,
+        "eval_ms_max": times[-1] * 1000.0 if times else None,
+        "planned_evaluations": planned,
+        "planned_is_max": planned_is_max,
+        "estimate_s": estimate,
+        "budget_s": budget,
+        "warnings": warnings,
+    }
+
+
 def run_random(spec, names, evaluator, candidates, consider):
     """Random strategy (v1.28): center + Latin-hypercube
     samples, then coordinate pattern refinement from the best
@@ -444,6 +514,7 @@ def run_random(spec, names, evaluator, candidates, consider):
 
 
 def run_search(spec, scene_path, build=True):
+    total_start = time.perf_counter()
     names = list(spec["params"].keys())
     strategy = spec.get("strategy", {"method": "grid"})
     method = strategy.get("method", "grid")
@@ -457,6 +528,7 @@ def run_search(spec, scene_path, build=True):
         grid_size = 1
         for axis in axes:
             grid_size *= len(axis)
+        planned, planned_is_max = grid_size, False
         if grid_size > max_evals:
             return {"status": "error",
                     "error": f"grid of {grid_size} exceeds "
@@ -465,6 +537,7 @@ def run_search(spec, scene_path, build=True):
                              "bound, or use strategy random"}
     else:  # random: the evaluation bound is known up front
         planned = planned_random_evaluations(spec, len(names))
+        planned_is_max = True
         if planned > max_evals:
             return {"status": "error",
                     "error": f"random strategy plans up to "
@@ -476,6 +549,7 @@ def run_search(spec, scene_path, build=True):
 
     stem = os.path.splitext(os.path.basename(scene_path))[0]
     exe = os.path.join(ROOT, "build", stem + "_search")
+    compile_start = time.perf_counter()
     if build:
         r = subprocess.run(
             [sys.executable, os.path.join(ROOT, "dcc.py"), "build",
@@ -484,6 +558,7 @@ def run_search(spec, scene_path, build=True):
         if r.returncode != 0:
             return {"status": "error",
                     "error": f"build failed: {r.stderr.strip()[:500]}"}
+    compile_s = time.perf_counter() - compile_start
 
     evaluator = Evaluator(exe, spec.get("fixed_params", {}),
                           spec.get("time"))
@@ -518,8 +593,13 @@ def run_search(spec, scene_path, build=True):
         return cand
 
     if method == "random":
-        return run_random(spec, names, evaluator, candidates,
-                          consider)
+        result = run_random(spec, names, evaluator, candidates,
+                            consider)
+        result["timing"] = timing_dict(
+            spec, evaluator, compile_s,
+            time.perf_counter() - total_start, planned,
+            planned_is_max)
+        return result
     start = time.perf_counter()
     for values in itertools.product(*axes):
         consider(values)
@@ -574,11 +654,19 @@ def run_search(spec, scene_path, build=True):
                 "error": "no candidate produced the named outputs "
                          "the spec reads (check output names)",
                 "evaluations": len(evaluator.cache),
-                "evaluation_errors": errors}
+                "evaluation_errors": errors,
+                "timing": timing_dict(
+                    spec, evaluator, compile_s,
+                    time.perf_counter() - total_start, planned,
+                    planned_is_max)}
     candidates.sort(key=rank_key)
     best = candidates[0]
     feasible = best["total_violation"] == 0.0
     return {
+        "timing": timing_dict(
+            spec, evaluator, compile_s,
+            time.perf_counter() - total_start, planned,
+            planned_is_max),
         "status": "feasible" if feasible else "infeasible_in_grid",
         "scene": spec["scene"],
         "best": best,
@@ -619,7 +707,8 @@ def _check_keys(obj, allowed, where):
 def validate_spec(spec):
     _check_keys(spec, ("scene", "params", "fixed_params", "time",
                        "constraints", "objective", "refine",
-                       "max_evaluations", "strategy"), "spec")
+                       "max_evaluations", "strategy",
+                       "time_budget_s"), "spec")
     for key in ("scene", "params", "constraints", "objective"):
         if key not in spec:
             raise ValueError(f"spec is missing {key!r}")
@@ -646,6 +735,10 @@ def validate_spec(spec):
             "fixed_params must be an object of finite numbers")
     if "time" in spec and not _is_number(spec["time"]):
         raise ValueError("time must be a finite number")
+    if "time_budget_s" in spec and (
+            not _is_number(spec["time_budget_s"])
+            or spec["time_budget_s"] <= 0):
+        raise ValueError("time_budget_s must be a positive number")
     if not isinstance(spec["constraints"], list):
         raise ValueError("constraints must be a list")
     for c in spec["constraints"]:
@@ -732,6 +825,10 @@ Numeric search over scene parameters. The spec JSON declares:
                  (optional; factor default 0.25, step shrinks
                  by factor each round, walking while improving)
   max_evaluations  safety bound (optional, default 20000)
+  time_budget_s    time budget in seconds (optional);
+                   exceeding it, or the planned-cost
+                   estimate exceeding it, is a warning in
+                   result.timing, not an error
   strategy       {method: "grid"} (default; full Cartesian
                  grid, exponential in dimension) or
                  {method: "random", seed, samples, starts,

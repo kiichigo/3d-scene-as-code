@@ -46,6 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from export_usd import (parse_instanced_block,  # noqa: E402
                         prototype_face_materials)
 from view_notes import parse_view_notes, sun_direction  # noqa: E402
+import time_report  # noqa: E402
 
 # base colors (RGB 0-255) for known shape names; others get a hashed hue
 PALETTE = {
@@ -522,9 +523,16 @@ def run_scene(scene):
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print("usage: preview_iso.py <scene-file> [-o out.png|out.svg] "
-              "[--width N] [--hide name,name] [--no-view-notes]",
+              "[--width N] [--hide name,name] [--no-view-notes] "
+              "[--time-budget SECONDS]",
               file=sys.stderr)
         return 0 if len(argv) >= 2 else 2
+    try:
+        budget, argv = time_report.extract_budget(argv)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    timer = time_report.Timer()
     scene = argv[1]
     if not os.path.exists(scene):
         print(f"error: scene file not found: {scene}", file=sys.stderr)
@@ -536,6 +544,7 @@ def main(argv):
         base = os.path.splitext(os.path.basename(scene))[0]
         out = os.path.join(ROOT, "build", base + "_iso.png")
     instances, text = run_scene(scene)
+    timer.mark("scene_eval")
     view = {}
     if "--no-view-notes" not in argv:
         try:
@@ -569,6 +578,9 @@ def main(argv):
     extra = f", {bound} prototype-expanded" if bound else ""
     print(f"wrote {out} ({len(instances)} instances{extra}, "
           f"shapes: {', '.join(shapes)})")
+    timer.mark("draw")
+    time_report.emit("preview_iso", timer.phases, budget,
+                     extra={"instances": len(instances)})
     return 0
 
 

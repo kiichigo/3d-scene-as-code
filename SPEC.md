@@ -3920,6 +3920,7 @@ python3 tools/search.py examples/search_room.json
 #                              "weight": 1.0}, ...]},
 #     "refine": {"rounds": 2, "factor": 0.25},  // 任意
 #     "max_evaluations": 20000,          // 任意、安全上限
+#     "time_budget_s": 120,              // 任意、時間予算（v1.31）
 #     "strategy": {"method": "grid"}     // 任意、既定 grid
 #   }
 # params は探索対象のシーンパラメータ（min/max/step 必須、
@@ -3974,6 +3975,25 @@ python3 tools/search.py examples/search_room.json
 # 中央値170ms/評価で、チェックポイントキャッシュは
 # 調整パラメータがキーに入るため候補間では効かない。
 # 費用は計画上限×1評価費用で事前に見積もる）
+#
+# 時間報告（v1.31）：主要道具は実行時間を stderr の1行
+# `time-report {"tool": ..., "total_s": ..., "phases_s": {...},
+# "budget_s": ..., "warnings": [...]}` で報告する（stdout は
+# 不変）。対象は dcc.py（compile/run フェーズ）・
+# tools/render.py（scene_eval/render/write）・
+# tools/preview_iso.py / preview_gif.py / preview_geometry.py /
+# preview_splats.py（scene_eval/draw）・tools/bench.py。
+# 予算は --time-budget <秒> フラグか環境変数
+# DCC_TIME_BUDGET_S で宣言でき、超過は警告
+# （kind: budget_exceeded、倍率付き）で終了コードは変えない。
+# 予算未宣言で60秒を超えると kind: long_operation の通知が
+# 出る。探索（tools/search.py）は代わりに結果JSONの timing
+# オブジェクトに総時間・コンパイル時間・1評価費用の
+# 中央値/平均/p95/最大・計画評価数・計画費用の見積もり
+# （コンパイル＋計画評価数×中央値）・予算・警告を出す。
+# 予算は探索宣言の "time_budget_s" で宣言し、見積もり超過は
+# kind: estimate_exceeded、p95が中央値の5倍超は
+# kind: eval_cost_skew として警告する
 
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結

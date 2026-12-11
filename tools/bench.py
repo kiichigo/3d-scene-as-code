@@ -13,6 +13,10 @@ for several N, which exposes the quadratic merge-copy cost, and
 the same total part count built by nested collect for contrast.
 
 Usage: python3 tools/bench.py [--repeats N] [--quick]
+       [--time-budget SECONDS]
+A time-report line (v1.31) goes to stderr; the table ends
+with highlights (fastest run, slowest compile, cached-build
+speedup) -- the occasional speed boast, with numbers.
 Output is a Markdown table on stdout; timings are wall clock on
 this machine and will vary -- the point is the relative shape
 (which stage dominates, how costs scale), not absolute numbers.
@@ -26,6 +30,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import time_report  # noqa: E402
 # the driver dcc.py is shadowed by the dcc/ package; load by path
 import importlib.util  # noqa: E402
 _spec = importlib.util.spec_from_file_location(
@@ -167,6 +173,12 @@ def fmt_s(x):
 
 
 def main(argv):
+    try:
+        budget, argv = time_report.extract_budget(argv)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    timer = time_report.Timer()
     repeats = 3
     quick = "--quick" in argv
     if "--repeats" in argv:
@@ -178,8 +190,10 @@ def main(argv):
     print("| scene | frontend | opt | llc | clang | compile total "
           "| cached build | run | peak RSS | output |")
     print("|---|---|---|---|---|---|---|---|---|---|")
+    rows = []
     for label, rel, args in SCENES:
         r = bench_scene(label, rel, args, repeats, tmp)
+        rows.append(r)
         print(f"| {r['label']} | {fmt_s(r['frontend'])} "
               f"| {fmt_s(r['opt'])} | {fmt_s(r['llc'])} "
               f"| {fmt_s(r['clang'])} | {fmt_s(r['compile'])} "
@@ -202,6 +216,19 @@ def main(argv):
             NESTED_COLLECT % (side, side, n), repeats, tmp)
         print(f"| {label} | {fmt_s(run_s)} | {rss:.0f}MiB "
               f"| {out / 1024:.0f}KiB |")
+    fastest = min(rows, key=lambda r: r["run"])
+    slowest_compile = max(rows, key=lambda r: r["compile"])
+    speedup = max(r["compile"] / r["cached"] for r in rows
+                  if r["cached"] > 0)
+    print(f"\nhighlights: fastest run {fastest['label']} "
+          f"{fmt_s(fastest['run'])}; slowest compile "
+          f"{slowest_compile['label']} "
+          f"{fmt_s(slowest_compile['compile'])}; cached build "
+          f"up to {speedup:.0f}x faster than compiling")
+    timer.mark("bench")
+    time_report.emit("bench", timer.phases, budget,
+                     extra={"scenes": len(rows),
+                            "repeats": repeats})
     return 0
 
 

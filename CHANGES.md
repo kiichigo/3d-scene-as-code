@@ -3708,3 +3708,36 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   実行可能・objective・制約・評価上限）。言語テスト
   318ケース維持。SPEC に cloth_at_tuned と布探索の
   費用注記を追加。
+
+## v1.31 時間報告（2026-12-12）
+
+- ユーザーの提案（探索の時間計測、LLM向けDCCには時間報告が
+  色んな所にあるといい、異常な時間経過を繰り返す前に気が
+  つけるように、速さ自慢もたまには）に基づく。
+- 新規 `tools/time_report.py`：stderr 1行
+  `time-report {JSON}`（tool・total_s・人間向け total・
+  phases_s・budget_s・warnings）の共通部品。stdout は
+  バイト互換。予算は --time-budget / 環境変数
+  DCC_TIME_BUDGET_S で宣言、超過は警告（budget_exceeded、
+  倍率付き）で終了コード不変。予算未宣言で60秒超は
+  long_operation 通知。
+- dcc.py（compile/run、emit-ir は frontend）・render.py
+  （scene_eval/render/write）・preview_iso/gif/geometry/
+  splats（scene_eval/draw）・bench.py に配線。bench には
+  highlights（最速run・最遅compile・キャッシュ高速化倍率）
+  も追加。
+- tools/search.py の結果JSONに timing オブジェクト追加：
+  総時間・コンパイル時間・1評価の中央値/平均/p95/最大・
+  計画評価数・計画費用の見積もり（コンパイル＋計画評価数×
+  中央値）・予算・警告（budget_exceeded /
+  estimate_exceeded / long_operation / eval_cost_skew）。
+  宣言に time_budget_s を追加（不正値は宣言エラー）。
+  既存 elapsed_s / eval_ms_median は互換維持。
+- 実測：椅子配置探索3,848評価で total 5.39s・compile
+  0.19s・中央値1.21ms・見積もり4.75s、予算0.5sで両警告。
+  bench --quick 総9.60s、最速run room 3ms、キャッシュ
+  最大104倍。
+- 検証追加：tests/test_time_report.py 新規30件（整形・警告
+  判定・予算読み取り・dcc/render/preview の報告行と
+  stdout不変・探索 timing と予算警告）。ツール検証群
+  20→21本。言語・ランタイム無変更。

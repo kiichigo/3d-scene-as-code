@@ -20,6 +20,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import time_report  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VIEW = (1.0, 0.85, 1.0)  # camera direction, same as preview_iso.py
 
@@ -145,8 +148,15 @@ def render(splats, width):
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print("usage: preview_splats.py <scene-file> [-o out.png] "
-              "[--width N] [--time T]", file=sys.stderr)
+              "[--width N] [--time T] [--time-budget SECONDS]",
+              file=sys.stderr)
         return 0 if len(argv) >= 2 else 2
+    try:
+        budget, argv = time_report.extract_budget(argv)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    timer = time_report.Timer()
     scene = argv[1]
     if not os.path.exists(scene):
         print(f"error: scene file not found: {scene}", file=sys.stderr)
@@ -159,12 +169,16 @@ def main(argv):
         base = os.path.splitext(os.path.basename(scene))[0]
         out = os.path.join(ROOT, "build", base + "_splats.png")
     splats = run_scene(scene, time)
+    timer.mark("scene_eval")
     if not splats:
         print("no splats in scene output", file=sys.stderr)
         return 1
     img = render(splats, width)
     img.save(out)
     print(f"wrote {out} ({len(splats)} splats)")
+    timer.mark("draw")
+    time_report.emit("preview_splats", timer.phases, budget,
+                     extra={"splats": len(splats)})
     return 0
 
 

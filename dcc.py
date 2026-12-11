@@ -3,6 +3,7 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -10,6 +11,10 @@ from dcc.lexer import CompileError
 from dcc.loader import load_source
 from dcc.checker import Checker
 from dcc.codegen import Codegen
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "tools"))
+import time_report  # noqa: E402
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LLVM_BIN = os.environ.get(
@@ -430,11 +435,17 @@ def main(argv):
               "[--no-lto] "
               "[--check-overlap] [--overlap-ignore <name,...>] "
               "[--overlap-eps <eps>] [--overlap-by-path <depth>] "
-              "[--sim-stats] [--no-sim-cache] [--arena-stats]",
+              "[--sim-stats] [--no-sim-cache] [--arena-stats] "
+              "[--time-budget <seconds>]",
               file=sys.stderr)
         return 2
     cmd, scene_file = argv[1], argv[2]
-    rest = argv[3:]
+    try:
+        budget, rest = time_report.extract_budget(argv[3:])
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    timer = time_report.Timer()
     out_exe = None
     if "-o" in rest:
         out_exe = rest[rest.index("-o") + 1]
@@ -487,6 +498,8 @@ def main(argv):
     try:
         if cmd == "emit-ir":
             print(compile_to_ir(src, base_dir, scene_file))
+            timer.mark("frontend")
+            time_report.emit("dcc emit-ir", timer.phases, budget)
             return 0
         workdir = os.path.join(ROOT, "build")
         if out_exe is None:
@@ -494,6 +507,7 @@ def main(argv):
             out_exe = os.path.join(workdir, base)
         info = build(src, out_exe, workdir, base_dir=base_dir,
                      filename=scene_file, lto="--no-lto" not in rest)
+        timer.mark("compile")
         print(f"built {out_exe} ({'cache hit' if info['cached'] else 'compiled'})",
               file=sys.stderr)
         if cmd == "run":
@@ -507,6 +521,8 @@ def main(argv):
                     overlap_by_path)
                 for line in report:
                     print(line)
+                timer.mark("run")
+                time_report.emit("dcc run", timer.phases, budget)
                 if vacuous and r.returncode == 0:
                     # The diagnostic compared nothing (no instances
                     # or geometry path groups to scan, everything
@@ -519,7 +535,10 @@ def main(argv):
                     return 2
                 return r.returncode
             r = subprocess.run([out_exe] + run_args)
+            timer.mark("run")
+            time_report.emit("dcc run", timer.phases, budget)
             return r.returncode
+        time_report.emit("dcc build", timer.phases, budget)
         return 0
     except CompileError as e:
         print(str(e), file=sys.stderr)

@@ -28,6 +28,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import time_report  # noqa: E402
 from export_usd import (parse_instanced_block,  # noqa: E402
                         prototype_face_materials)
 VIEW = (1.0, 0.85, 1.0)     # camera direction, same as preview_iso.py
@@ -348,13 +349,19 @@ def render(geometries, width):
 
 
 USAGE = ("usage: preview_geometry.py <scene-file> [-o out.png] "
-         "[--width N] [--time T]")
+         "[--width N] [--time T] [--time-budget SECONDS]")
 
 
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(USAGE, file=sys.stderr)
         return 0 if len(argv) >= 2 else 2
+    try:
+        budget, argv = time_report.extract_budget(argv)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    timer = time_report.Timer()
     scene = argv[1]
     if not os.path.exists(scene):
         print(f"error: scene file not found: {scene}", file=sys.stderr)
@@ -371,7 +378,7 @@ def main(argv):
             raise SystemExit(2)
         return rest[i + 1]
 
-    known = {"-o", "--width", "--time"}
+    known = {"-o", "--width", "--time", "--time-budget"}
     for tok in rest:
         if tok.startswith("-") and tok not in known:
             print(f"error: unknown option {tok}\n{USAGE}",
@@ -384,6 +391,7 @@ def main(argv):
     width = int(opt_value("--width") or 1200)
     time = opt_value("--time")
     geometries = run_scene(scene, float(time) if time else None)
+    timer.mark("scene_eval")
     if not geometries:
         print("error: scene emitted no geometry", file=sys.stderr)
         return 1
@@ -393,6 +401,9 @@ def main(argv):
     total_f = sum(len(geo[2]) for geo in geometries)
     print(f"wrote {out} ({len(geometries)} geometries, "
           f"{total_v} vertices, {total_f} faces)")
+    timer.mark("draw")
+    time_report.emit("preview_geometry", timer.phases, budget,
+                     extra={"faces": total_f})
     return 0
 
 

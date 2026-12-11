@@ -8,11 +8,17 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.96、2026-12-12）
+## 現在地（v0.97、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン96件（v0.1〜v0.96、タグ90件）を積んだ時点。
-直近は干渉チェックの空虚な通過の防止（v0.96：CLI
+マイルストーン97件（v0.1〜v0.97、タグ91件）を積んだ時点。
+直近はメッシュ間距離問い合わせの最小形（v0.97：
+`geometry_distance` / `geometry_intersects` で表面同士の
+正確な最小距離と三角形交差判定。AABBプロキシの偽陽性を
+解消し、「隙間0.38」「載っているが沈んでいない」を
+assertで言える。両メッシュBVHのbest-first走査で
+65k面同士の球が約0.08秒）と、
+干渉チェックの空虚な通過の防止（v0.96：CLI
 `--check-overlap` が geometry 出力も走査対象になり、
 パスグループ内の連結成分ごとの AABB で要素粒度を回復。
 ベイク出力のみの子供部屋が診断用コピー無しで
@@ -69,7 +75,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/
   `prototypes`（形状名→geometry束縛表、v0.94）/
-  配列（`f32[]` 等）。組み込み184本（全一覧は SPEC.md）。
+  配列（`f32[]` 等）。組み込み186本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -77,7 +83,8 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   由来パス（番号セグメント形と、読みやすい
   `chair1` 形の番号付き命名 v0.55。geometry は面グループ
   単位の由来パス＋部分選択 v0.75）と部分差し替え、構造的差分、干渉チェック
-  （geometry 同士／instances とのグループAABBプロキシ含む）、接続座標系（接続口の `frame` 型付け v0.60）、
+  （geometry 同士／instances とのグループAABBプロキシ含む）と
+  正確なメッシュ間距離・交差問い合わせ（v0.97）、接続座標系（接続口の `frame` 型付け v0.60）、
   キーフレーム補間（線形／smoothstep／Catmull-Rom）、
   色・材質属性（発光 v0.57 含む）とカバレッジ／値の
   問い合わせ（発光数・透明数・最大発光・最小不透明度、v0.76）、
@@ -265,6 +272,11 @@ python3 tools/render.py examples/desk_set.scene \
 python3 dcc.py run examples/face_budget.scene --summary
 python3 tools/render.py examples/face_budget.scene \
   --param detail=0.5
+
+# メッシュ間距離（v0.97）: 家具の隙間と天板上の本の接触判定を
+# 正確な表面間距離・交差判定でassert
+python3 dcc.py run examples/mesh_gap.scene
+python3 tools/render.py examples/mesh_gap.scene
 
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \
@@ -517,7 +529,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全180本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全186本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

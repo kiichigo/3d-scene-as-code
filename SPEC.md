@@ -1140,10 +1140,27 @@ geometry の面は、材質スロットと同型の**面グループ由来パス
   しないためで、粒度は著者の名前付けで決まる。プロキシの
   限界：回転・凹形グループの AABB は表面が触れていなくても
   重なりうる（偽陽性あり）。逆に表面が触れていれば AABB は
-  必ず重なる（偽陰性なし）。正確なメッシュ同士の交差判定は
-  無い。注意：同じ部品を複数置くとき全個体に同一の前置を付けると
+  必ず重なる（偽陰性なし）。注意：同じ部品を複数置くとき全個体に同一の前置を付けると
   全個体が1グループ AABB に融合し、間にある部品と偽干渉する。
   個体ごとに `geometry_prefix_numbered` で分けること（実験8）。
+- 正確な距離・交差問い合わせ（v0.97）：
+  `geometry_distance(a, b)` は両メッシュの**表面同士の
+  最小距離**（三角形集合として。パス・材質は無視するので、
+  部品単位で聞くときは `geometry_filter_path` で先に絞る）。
+  常に 0 以上で、接触・交差では 0。どちらかが空なら +inf。
+  `geometry_intersects(a, b)` は正確な三角形交差判定で、
+  接触（面がちょうど触れる）も真。距離 0 の内訳は
+  intersects が担い、「載っているが沈んでいない」は
+  `geometry_intersects` かつ `geometry_penetration <= 0`、
+  「隙間がこれだけある」は distance の下限 assert で書く。
+  負の貫入深さ（分離に要る最小移動量）は定義が重いので
+  無く、符号付きの見積もりは AABB プロキシの担当のまま。
+  表面が触れずに一方が他方の内部にある包含は交差ではなく、
+  distance は内壁までの隙間を返す。両メッシュに BVH を
+  建てて下界優先で走査するので、面数の積にはならない
+  （65k面同士の球で約0.08秒、家具ペアは数ms）。
+  実例は `examples/mesh_gap.scene`（家具の隙間、寄せても
+  触れないこと、天板に載った本の接触判定）。
 - 出力：パス表は `geometry_path <path>` 行として材質表の
   後に出て、face 行にパススロットが第5要素として付く
   （材質表が無くても材質スロット -1 が第4要素に付く）。
@@ -1425,7 +1442,9 @@ closed / 材質カバレッジ / 由来パスの部分選択）で統一され�
 出力も1つの geometry になる。干渉はベイク前の
 `instances_penetration`（箱同士）に加え、ベイク後の
 `geometry_penetration` / `geometry_instances_penetration`
-（パスグループ AABB プロキシ、v0.75）でも確認できる。
+（パスグループ AABB プロキシ、v0.75）に加え、正確な
+`geometry_distance` / `geometry_intersects`（v0.97）でも
+確認できる。
 著者側の値は分けたままでよい：統一されるのは検証と出力の
 形だけである。実例は
 `examples/garden_mesh.scene`（石灯籠の笠＝回転体・宝珠＝球・
@@ -2123,6 +2142,11 @@ geometry_penetration(a, b) -> f32
     // 0=接触、負=離間、空は -inf。v0.75）
 geometry_instances_penetration(g, parts) -> f32
     // グループAABB対 instances 箱AABB の同じ量
+geometry_distance(a, b) -> f32
+    // 表面同士の正確な最小距離（0以上、接触・交差で0、
+    // 空は +inf。パス・材質は無視。v0.97）
+geometry_intersects(a, b) -> bool
+    // 正確な三角形交差判定（接触も真、空は偽。v0.97）
 geometry_has_uv(g) -> bool                 // UV属性を持つか（v0.72）
 geometry_uv_planar(g, scale) -> geometry   // uv=(x,z)*scale（v0.72）
 geometry_uv_cylindrical(g, v_scale) -> geometry

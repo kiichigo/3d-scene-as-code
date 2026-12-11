@@ -66,7 +66,10 @@ def main():
                  ["--frames", "24", "--dt", "0.0416667"]),
                 ("examples/geometry.scene", []),
                 ("examples/fractal_tree.scene", []),
-                ("examples/cloth.scene", ["--time", "1.0"])]:
+                ("examples/cloth.scene", ["--time", "1.0"]),
+                # exact mesh distance/intersection (v0.97):
+                # double arithmetic + BVH traversal must agree
+                ("examples/mesh_gap.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

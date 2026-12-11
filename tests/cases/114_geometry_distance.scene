@@ -1,0 +1,93 @@
+// Exact mesh distance / intersection (v0.97): surface-to-surface
+// minimum distance and the exact triangle intersection test,
+// checked against analytic values. Boxes are unit size centered
+// at the origin unless moved.
+scene {
+  let a = geometry_box(vec3(1.0, 1.0, 1.0));
+
+  // Face-to-face gap 0.3.
+  let gap = mat4_translation(vec3(1.3, 0.0, 0.0)) * a;
+  output geometry_distance(a, gap);
+  output geometry_intersects(a, gap);
+  // Symmetry.
+  output geometry_distance(gap, a);
+
+  // Diagonal offset: dx = 0.3, dy = 0.4 -> distance 0.5.
+  let diag = mat4_translation(vec3(1.3, 1.4, 0.0)) * a;
+  output geometry_distance(a, diag);
+
+  // Corner-to-corner diagonal gap: dx = dy = 0.1.
+  let corner = mat4_translation(vec3(1.1, 1.1, 0.0)) * a;
+  output geometry_distance(a, corner);
+  output geometry_intersects(a, corner);
+
+  // AABB proxy false positive resolved: a bar rotated 45
+  // degrees passes beside a's corner; its AABB overlaps a's
+  // (penetration > 0) but the surfaces are ~0.89 apart.
+  let bar_diag = mat4_translation(vec3(1.2, 0.0, 1.2))
+    * mat4_rotation_y(0.7853982)
+    * geometry_box(vec3(2.0, 0.2, 0.2));
+  assert "proxy false positive"
+    geometry_penetration(a, bar_diag) > 0.0;
+  assert "exact distance clears it"
+    geometry_distance(a, bar_diag) > 0.8
+      && !geometry_intersects(a, bar_diag);
+
+  // Exact face contact: distance 0 and intersecting (contact
+  // counts), which is what separates resting from interfering
+  // only together with the penetration sign.
+  let touch = mat4_translation(vec3(1.0, 0.0, 0.0)) * a;
+  output geometry_distance(a, touch);
+  output geometry_intersects(a, touch);
+  output geometry_penetration(a, touch);
+
+  // Overlap: distance 0, intersecting, proxy positive.
+  let over = mat4_translation(vec3(0.5, 0.0, 0.0)) * a;
+  output geometry_distance(a, over);
+  output geometry_intersects(a, over);
+  assert "overlap proxy positive"
+    geometry_penetration(a, over) > 0.0;
+
+  // Crossing bars: surfaces intersect although every vertex is
+  // far from the other bar (edge-through-face case).
+  let bar_x = geometry_box(vec3(3.0, 0.2, 0.2));
+  let bar_z = geometry_box(vec3(0.2, 0.2, 3.0));
+  output geometry_distance(bar_x, bar_z);
+  output geometry_intersects(bar_x, bar_z);
+
+  // Coplanar plates overlapping in plan, same thickness:
+  // coplanar face contact over an area.
+  let plate = geometry_box(vec3(1.0, 0.1, 1.0));
+  let plate2 = mat4_translation(vec3(0.5, 0.0, 0.0)) * plate;
+  output geometry_intersects(plate, plate2);
+  output geometry_distance(plate, plate2);
+
+  // Containment without surface contact: not intersecting,
+  // distance is the gap to the inner wall (1.0 - 0.25).
+  let big = geometry_box(vec3(2.0, 2.0, 2.0));
+  let small = geometry_box(vec3(0.5, 0.5, 0.5));
+  output geometry_distance(big, small);
+  output geometry_intersects(big, small);
+
+  // Rotated box: 45 degrees about Y, vertex pointing at a's
+  // face; vertex x-extent is sqrt(2)/2, gap set to 0.2.
+  let rot = mat4_translation(vec3(0.5 + 0.7071068 + 0.2, 0.0, 0.0))
+    * mat4_rotation_y(0.7853982) * a;
+  output geometry_distance(a, rot);
+  output geometry_intersects(a, rot);
+
+  // Sphere (tessellated) vs box face: sphere center 1.0 from
+  // a's face plane x = 0.5, radius 0.5; the tessellation's
+  // nearest vertex is within a few mm of the analytic 0.5 gap.
+  let ball = mat4_translation(vec3(1.5, 0.0, 0.0))
+    * geometry_sphere(0.5, 32.0, 16.0);
+  assert "sphere gap near analytic"
+    abs(geometry_distance(a, ball) - 0.5) < 0.005;
+  output geometry_intersects(a, ball);
+
+  // Empty side: distance +inf, intersects false.
+  output geometry_distance(a, geometry_empty()) > 1000000.0;
+  output geometry_intersects(a, geometry_empty());
+  output geometry_distance(geometry_empty(), geometry_empty())
+    > 1000000.0;
+}

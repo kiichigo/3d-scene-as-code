@@ -4413,6 +4413,649 @@ float rt_geometry_instances_penetration(RtGeometry *g,
     return best;
 }
 
+/* ---- exact mesh distance / intersection (v0.97) ----
+ *
+ * geometry_distance(a, b) is the exact minimum distance between
+ * the two surfaces (triangle soups; provenance paths and
+ * materials are ignored -- select first with
+ * geometry_filter_path to ask about one part). It is >= 0:
+ * touching or intersecting surfaces give 0, and distinguishing
+ * the two is geometry_intersects(a, b), the exact
+ * triangle-triangle intersection test the distance computation
+ * needs anyway (an edge crossing a face interior has positive
+ * vertex/edge candidate distances, so intersection must be
+ * tested explicitly). No negative penetration depth: the
+ * minimum translation that separates two meshes is a much
+ * heavier definition, and the AABB proxy
+ * (geometry_penetration) already gives a signed estimate.
+ * Containment without surface contact is not intersection:
+ * a small mesh inside a big one reports the gap to the wall.
+ * Empty on either side: distance +inf (the mirror of
+ * penetration's -inf), intersects false.
+ *
+ * Acceleration: a BVH over each mesh's triangles (median split
+ * on the largest centroid-extent axis, index tie-break, leaf
+ * <= 8), then a dual traversal pruning node pairs whose AABB
+ * distance lower bound cannot beat the current best. Build is
+ * O(n log n); the query is output-sensitive -- worst case is
+ * still the face-count product for surfaces interleaved within
+ * the final gap over a large area, but separated or touching
+ * parts prune hard (best = 0 exits at once). All arithmetic is
+ * double over the float inputs, traversal order is fixed, and
+ * the minimum is order-independent, so results are
+ * deterministic and identical on native and Wasm. */
+
+typedef struct {
+    double x, y, z;
+} D3;
+
+static D3 d3_make(double x, double y, double z) {
+    D3 v = {x, y, z};
+    return v;
+}
+static D3 d3_sub(D3 a, D3 b) {
+    return d3_make(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+static D3 d3_add_scaled(D3 a, D3 b, double s) {
+    return d3_make(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s);
+}
+static double d3_dot(D3 a, D3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+static D3 d3_cross(D3 a, D3 b) {
+    return d3_make(a.y * b.z - a.z * b.y,
+                   a.z * b.x - a.x * b.z,
+                   a.x * b.y - a.y * b.x);
+}
+static double d3_len2(D3 a) { return d3_dot(a, a); }
+
+static D3 tri_vert(RtGeometry *g, int face, int k) {
+    const float *v = &g->verts[3 * g->faces[3 * face + k]];
+    return d3_make(v[0], v[1], v[2]);
+}
+
+static double point_seg_dist2(D3 p, D3 a, D3 b) {
+    D3 ab = d3_sub(b, a);
+    double denom = d3_len2(ab);
+    double t = denom > 0.0 ? d3_dot(d3_sub(p, a), ab) / denom
+                           : 0.0;
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return d3_len2(d3_sub(p, d3_add_scaled(a, ab, t)));
+}
+
+/* Closest point on triangle (Ericson, Real-Time Collision
+ * Detection 5.1.5), squared distance. Degenerate (zero-area)
+ * triangles fall back to their three edges. */
+static double point_tri_dist2(D3 p, D3 a, D3 b, D3 c) {
+    D3 ab = d3_sub(b, a), ac = d3_sub(c, a);
+    if (d3_len2(d3_cross(ab, ac)) == 0.0) {
+        double d = point_seg_dist2(p, a, b);
+        double d2 = point_seg_dist2(p, b, c);
+        if (d2 < d) d = d2;
+        d2 = point_seg_dist2(p, c, a);
+        if (d2 < d) d = d2;
+        return d;
+    }
+    D3 ap = d3_sub(p, a);
+    double d1 = d3_dot(ab, ap), d2 = d3_dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0)
+        return d3_len2(ap);
+    D3 bp = d3_sub(p, b);
+    double d3 = d3_dot(ab, bp), d4 = d3_dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3)
+        return d3_len2(bp);
+    double vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        double v = d1 / (d1 - d3);
+        return d3_len2(d3_sub(p, d3_add_scaled(a, ab, v)));
+    }
+    D3 cp = d3_sub(p, c);
+    double d5 = d3_dot(ab, cp), d6 = d3_dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6)
+        return d3_len2(cp);
+    double vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        double w = d2 / (d2 - d6);
+        return d3_len2(d3_sub(p, d3_add_scaled(a, ac, w)));
+    }
+    double va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0) {
+        double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return d3_len2(
+            d3_sub(p, d3_add_scaled(b, d3_sub(c, b), w)));
+    }
+    double denom = 1.0 / (va + vb + vc);
+    double v = vb * denom, w = vc * denom;
+    D3 q = d3_add_scaled(d3_add_scaled(a, ab, v), ac, w);
+    return d3_len2(d3_sub(p, q));
+}
+
+/* Segment-segment squared distance (Ericson 5.1.9). */
+static double seg_seg_dist2(D3 p1, D3 q1, D3 p2, D3 q2) {
+    D3 d1 = d3_sub(q1, p1), d2 = d3_sub(q2, p2);
+    D3 r = d3_sub(p1, p2);
+    double a = d3_len2(d1), e = d3_len2(d2);
+    double f = d3_dot(d2, r);
+    double s, t;
+    if (a <= 0.0 && e <= 0.0)
+        return d3_len2(r);
+    if (a <= 0.0) {
+        s = 0.0;
+        t = f / e;
+    } else {
+        double c = d3_dot(d1, r);
+        if (e <= 0.0) {
+            t = 0.0;
+            s = -c / a;
+        } else {
+            double b = d3_dot(d1, d2);
+            double denom = a * e - b * b;
+            s = denom > 0.0 ? (b * f - c * e) / denom : 0.0;
+            if (s < 0.0) s = 0.0;
+            if (s > 1.0) s = 1.0;
+            t = (b * s + f) / e;
+            if (t < 0.0) {
+                t = 0.0;
+                s = -c / a;
+                if (s < 0.0) s = 0.0;
+                if (s > 1.0) s = 1.0;
+            } else if (t > 1.0) {
+                t = 1.0;
+                s = (b - c) / a;
+                if (s < 0.0) s = 0.0;
+                if (s > 1.0) s = 1.0;
+            }
+        }
+    }
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    D3 c1 = d3_add_scaled(p1, d1, s);
+    D3 c2 = d3_add_scaled(p2, d2, t);
+    return d3_len2(d3_sub(c1, c2));
+}
+
+/* Intersection tolerance in meters: authored contact (a part
+ * resting exactly on another) must read as intersecting, and
+ * float inputs converted to double keep exact contacts exact;
+ * 1e-9 only absorbs the arithmetic rounding. */
+#define DIST_TOL 1e-9
+
+/* 2D helpers for the coplanar segment/triangle case, projected
+ * onto the plane's dominant axis. */
+static void project2(D3 p, int drop, double *u, double *v) {
+    double c[3] = {p.x, p.y, p.z};
+    *u = c[(drop + 1) % 3];
+    *v = c[(drop + 2) % 3];
+}
+static double orient2(double ax, double ay, double bx, double by,
+                      double cx, double cy) {
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+static int seg_seg_intersect2(double ax, double ay, double bx,
+                              double by, double cx, double cy,
+                              double dx, double dy) {
+    double o1 = orient2(ax, ay, bx, by, cx, cy);
+    double o2 = orient2(ax, ay, bx, by, dx, dy);
+    double o3 = orient2(cx, cy, dx, dy, ax, ay);
+    double o4 = orient2(cx, cy, dx, dy, bx, by);
+    double eps = 1e-12;
+    if (((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
+            && ((o3 > eps && o4 < -eps)
+                || (o3 < -eps && o4 > eps)))
+        return 1;
+    /* Collinear / endpoint contact: bounding-box overlap of
+     * the projections on both axes. */
+    if (fabs(o1) <= eps || fabs(o2) <= eps || fabs(o3) <= eps
+            || fabs(o4) <= eps) {
+        double mnx1 = ax < bx ? ax : bx, mxx1 = ax > bx ? ax : bx;
+        double mnx2 = cx < dx ? cx : dx, mxx2 = cx > dx ? cx : dx;
+        double mny1 = ay < by ? ay : by, mxy1 = ay > by ? ay : by;
+        double mny2 = cy < dy ? cy : dy, mxy2 = cy > dy ? cy : dy;
+        return mnx1 <= mxx2 + DIST_TOL && mnx2 <= mxx1 + DIST_TOL
+            && mny1 <= mxy2 + DIST_TOL
+            && mny2 <= mxy1 + DIST_TOL;
+    }
+    return 0;
+}
+static int point_in_tri2(double px, double py, double ax,
+                         double ay, double bx, double by,
+                         double cx, double cy) {
+    double o1 = orient2(ax, ay, bx, by, px, py);
+    double o2 = orient2(bx, by, cx, cy, px, py);
+    double o3 = orient2(cx, cy, ax, ay, px, py);
+    double eps = 1e-12;
+    return (o1 >= -eps && o2 >= -eps && o3 >= -eps)
+        || (o1 <= eps && o2 <= eps && o3 <= eps);
+}
+
+static int seg_tri_intersect(D3 p, D3 q, D3 a, D3 b, D3 c) {
+    D3 ab = d3_sub(b, a), ac = d3_sub(c, a);
+    D3 n = d3_cross(ab, ac);
+    double nlen2 = d3_len2(n);
+    if (nlen2 == 0.0) {
+        /* Degenerate triangle: its three edges. */
+        return seg_seg_dist2(p, q, a, b) <= DIST_TOL * DIST_TOL
+            || seg_seg_dist2(p, q, b, c) <= DIST_TOL * DIST_TOL
+            || seg_seg_dist2(p, q, c, a) <= DIST_TOL * DIST_TOL;
+    }
+    double nlen = sqrt(nlen2);
+    double dp = d3_dot(n, d3_sub(p, a)) / nlen;
+    double dq = d3_dot(n, d3_sub(q, a)) / nlen;
+    if ((dp > DIST_TOL && dq > DIST_TOL)
+            || (dp < -DIST_TOL && dq < -DIST_TOL))
+        return 0;
+    if (fabs(dp) <= DIST_TOL && fabs(dq) <= DIST_TOL) {
+        /* Coplanar: 2D segment vs triangle. */
+        double anx = fabs(n.x), any = fabs(n.y), anz = fabs(n.z);
+        int drop = anx >= any && anx >= anz ? 0
+                   : any >= anz             ? 1
+                                            : 2;
+        double pu, pv, qu, qv, au, av, bu, bv, cu, cv;
+        project2(p, drop, &pu, &pv);
+        project2(q, drop, &qu, &qv);
+        project2(a, drop, &au, &av);
+        project2(b, drop, &bu, &bv);
+        project2(c, drop, &cu, &cv);
+        return point_in_tri2(pu, pv, au, av, bu, bv, cu, cv)
+            || point_in_tri2(qu, qv, au, av, bu, bv, cu, cv)
+            || seg_seg_intersect2(pu, pv, qu, qv, au, av, bu, bv)
+            || seg_seg_intersect2(pu, pv, qu, qv, bu, bv, cu, cv)
+            || seg_seg_intersect2(pu, pv, qu, qv, cu, cv, au, av);
+    }
+    double t = dp / (dp - dq);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    D3 hit = d3_add_scaled(p, d3_sub(q, p), t);
+    /* Barycentric inside test (Ericson 5.1.5 quantities). */
+    D3 ap = d3_sub(hit, a);
+    double d00 = d3_len2(ab), d01 = d3_dot(ab, ac);
+    double d11 = d3_len2(ac);
+    double d20 = d3_dot(ap, ab), d21 = d3_dot(ap, ac);
+    double denom = d00 * d11 - d01 * d01;
+    if (denom == 0.0)
+        return 0;
+    double v = (d11 * d20 - d01 * d21) / denom;
+    double w = (d00 * d21 - d01 * d20) / denom;
+    double eps = 1e-9;
+    return v >= -eps && w >= -eps && v + w <= 1.0 + eps;
+}
+
+static int tri_tri_intersect(D3 a0, D3 a1, D3 a2, D3 b0, D3 b1,
+                             D3 b2) {
+    /* Any intersection segment has an endpoint on an edge of
+     * one triangle inside the other (coplanar containment
+     * included via the coplanar segment test). */
+    return seg_tri_intersect(a0, a1, b0, b1, b2)
+        || seg_tri_intersect(a1, a2, b0, b1, b2)
+        || seg_tri_intersect(a2, a0, b0, b1, b2)
+        || seg_tri_intersect(b0, b1, a0, a1, a2)
+        || seg_tri_intersect(b1, b2, a0, a1, a2)
+        || seg_tri_intersect(b2, b0, a0, a1, a2);
+}
+
+static double tri_tri_dist2(D3 a0, D3 a1, D3 a2, D3 b0, D3 b1,
+                            D3 b2) {
+    if (tri_tri_intersect(a0, a1, a2, b0, b1, b2))
+        return 0.0;
+    /* Disjoint triangles: the closest feature pair is
+     * vertex-face or edge-edge. */
+    double best = point_tri_dist2(a0, b0, b1, b2);
+    double d;
+    d = point_tri_dist2(a1, b0, b1, b2);
+    if (d < best) best = d;
+    d = point_tri_dist2(a2, b0, b1, b2);
+    if (d < best) best = d;
+    d = point_tri_dist2(b0, a0, a1, a2);
+    if (d < best) best = d;
+    d = point_tri_dist2(b1, a0, a1, a2);
+    if (d < best) best = d;
+    d = point_tri_dist2(b2, a0, a1, a2);
+    if (d < best) best = d;
+    const D3 ae[3][2] = {{a0, a1}, {a1, a2}, {a2, a0}};
+    const D3 be[3][2] = {{b0, b1}, {b1, b2}, {b2, b0}};
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            d = seg_seg_dist2(ae[i][0], ae[i][1], be[j][0],
+                              be[j][1]);
+            if (d < best) best = d;
+        }
+    return best;
+}
+
+typedef struct {
+    float mn[3], mx[3];
+    int left, right; /* child node indices; left < 0 = leaf */
+    int start, count; /* face range in order[] (leaf) */
+} DistNode;
+
+typedef struct {
+    RtGeometry *g;
+    int *order;   /* face indices, permuted by the build */
+    float *cent;  /* 3 * fcount triangle centroids */
+    DistNode *nodes;
+    int nnodes, cap;
+} DistBvh;
+
+/* Build ordering key: centroid coordinate on the split axis,
+ * face index as tie-break (a total order, so the tree shape is
+ * deterministic). Median split by quickselect partition --
+ * sorting every node range would cost O(n log^2 n). */
+static int dist_face_less(const DistBvh *bvh, int axis, int a,
+                          int b) {
+    float ca = bvh->cent[3 * a + axis];
+    float cb = bvh->cent[3 * b + axis];
+    if (ca != cb) return ca < cb;
+    return a < b;
+}
+
+static void dist_median_partition(DistBvh *bvh, int axis,
+                                  int start, int count, int kth) {
+    int lo = start, hi = start + count - 1;
+    int target = start + kth;
+    /* Median-of-three pivot quickselect; the iteration cap
+     * falls back to a plain insertion sort of the remaining
+     * range so a pathological pivot sequence stays bounded. */
+    for (int iter = 0; lo < hi; iter++) {
+        if (iter > 64) {
+            for (int i = lo + 1; i <= hi; i++) {
+                int v = bvh->order[i], j = i - 1;
+                while (j >= lo
+                       && dist_face_less(bvh, axis, v,
+                                         bvh->order[j])) {
+                    bvh->order[j + 1] = bvh->order[j];
+                    j--;
+                }
+                bvh->order[j + 1] = v;
+            }
+            return;
+        }
+        int mid = lo + (hi - lo) / 2;
+        int x = bvh->order[lo], y = bvh->order[mid],
+            z = bvh->order[hi];
+        int pivot = dist_face_less(bvh, axis, x, y)
+            ? (dist_face_less(bvh, axis, y, z) ? y
+               : dist_face_less(bvh, axis, x, z) ? z : x)
+            : (dist_face_less(bvh, axis, x, z) ? x
+               : dist_face_less(bvh, axis, y, z) ? z : y);
+        int i = lo, j = hi;
+        while (i <= j) {
+            while (dist_face_less(bvh, axis, bvh->order[i], pivot))
+                i++;
+            while (dist_face_less(bvh, axis, pivot, bvh->order[j]))
+                j--;
+            if (i <= j) {
+                int tmp = bvh->order[i];
+                bvh->order[i] = bvh->order[j];
+                bvh->order[j] = tmp;
+                i++;
+                j--;
+            }
+        }
+        if (target <= j)
+            hi = j;
+        else if (target >= i)
+            lo = i;
+        else
+            return;
+    }
+}
+
+static int dist_bvh_build(DistBvh *bvh, int start, int count) {
+    if (bvh->nnodes == bvh->cap) {
+        bvh->cap = bvh->cap ? bvh->cap * 2 : 64;
+        bvh->nodes = realloc(bvh->nodes,
+                             sizeof(DistNode) * (size_t)bvh->cap);
+    }
+    int self = bvh->nnodes++;
+    DistNode *node = &bvh->nodes[self];
+    bounds_init(node->mn, node->mx);
+    float cmn[3], cmx[3];
+    bounds_init(cmn, cmx);
+    for (int i = 0; i < count; i++) {
+        int f = bvh->order[start + i];
+        for (int k = 0; k < 3; k++) {
+            const float *v = &bvh->g->verts[3 * bvh->g->faces[3 * f + k]];
+            for (int axis = 0; axis < 3; axis++) {
+                if (v[axis] < node->mn[axis])
+                    node->mn[axis] = v[axis];
+                if (v[axis] > node->mx[axis])
+                    node->mx[axis] = v[axis];
+            }
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            float c = bvh->cent[3 * f + axis];
+            if (c < cmn[axis]) cmn[axis] = c;
+            if (c > cmx[axis]) cmx[axis] = c;
+        }
+    }
+    node->left = -1;
+    node->right = -1;
+    node->start = start;
+    node->count = count;
+    if (count <= 8)
+        return self;
+    int axis = 0;
+    float extent = cmx[0] - cmn[0];
+    for (int i = 1; i < 3; i++)
+        if (cmx[i] - cmn[i] > extent) {
+            extent = cmx[i] - cmn[i];
+            axis = i;
+        }
+    if (extent <= 0.0f)
+        return self;
+    int half = count / 2;
+    dist_median_partition(bvh, axis, start, count, half);
+    int left = dist_bvh_build(bvh, start, half);
+    int right = dist_bvh_build(bvh, start + half, count - half);
+    /* nodes may have been reallocated by the recursion */
+    bvh->nodes[self].left = left;
+    bvh->nodes[self].right = right;
+    return self;
+}
+
+static void dist_bvh_init(DistBvh *bvh, RtGeometry *g) {
+    bvh->g = g;
+    bvh->order = malloc(sizeof(int) * (size_t)g->fcount);
+    bvh->cent = malloc(sizeof(float) * 3 * (size_t)g->fcount);
+    bvh->nodes = NULL;
+    bvh->nnodes = 0;
+    bvh->cap = 0;
+    for (int f = 0; f < g->fcount; f++) {
+        bvh->order[f] = f;
+        for (int axis = 0; axis < 3; axis++) {
+            float s = 0.0f;
+            for (int k = 0; k < 3; k++)
+                s += g->verts[3 * g->faces[3 * f + k] + axis];
+            bvh->cent[3 * f + axis] = s / 3.0f;
+        }
+    }
+    dist_bvh_build(bvh, 0, g->fcount);
+}
+
+static void dist_bvh_free(DistBvh *bvh) {
+    free(bvh->order);
+    free(bvh->cent);
+    free(bvh->nodes);
+}
+
+static double aabb_dist2(const DistNode *a, const DistNode *b) {
+    double d2 = 0.0;
+    for (int axis = 0; axis < 3; axis++) {
+        double gap = 0.0;
+        if (a->mx[axis] < b->mn[axis])
+            gap = (double)b->mn[axis] - a->mx[axis];
+        else if (b->mx[axis] < a->mn[axis])
+            gap = (double)a->mn[axis] - b->mx[axis];
+        d2 += gap * gap;
+    }
+    return d2;
+}
+
+typedef struct {
+    DistBvh *a, *b;
+    double best2;
+    int intersects_only;
+    int found;
+} DistQuery;
+
+/* Best-first dual traversal: node pairs are visited in order
+ * of their AABB distance lower bound (binary heap, node-index
+ * tie-break), so a near-optimal best is found early and the
+ * search stops as soon as the smallest remaining lower bound
+ * cannot beat it. A plain depth-first order keeps a loose
+ * best for long and explores far more pairs (measured: two
+ * 65k-face spheres 0.2 apart, 1.1 s depth-first). */
+typedef struct {
+    double lb2;
+    int ia, ib;
+} DistHeapItem;
+
+typedef struct {
+    DistHeapItem *items;
+    int n, cap;
+} DistHeap;
+
+static int dist_heap_less(DistHeapItem x, DistHeapItem y) {
+    if (x.lb2 != y.lb2) return x.lb2 < y.lb2;
+    if (x.ia != y.ia) return x.ia < y.ia;
+    return x.ib < y.ib;
+}
+
+static void dist_heap_push(DistHeap *h, DistHeapItem item) {
+    if (h->n == h->cap) {
+        h->cap = h->cap ? h->cap * 2 : 256;
+        h->items = realloc(h->items,
+                           sizeof(DistHeapItem) * (size_t)h->cap);
+    }
+    int i = h->n++;
+    h->items[i] = item;
+    while (i > 0) {
+        int parent = (i - 1) / 2;
+        if (!dist_heap_less(h->items[i], h->items[parent]))
+            break;
+        DistHeapItem tmp = h->items[i];
+        h->items[i] = h->items[parent];
+        h->items[parent] = tmp;
+        i = parent;
+    }
+}
+
+static DistHeapItem dist_heap_pop(DistHeap *h) {
+    DistHeapItem top = h->items[0];
+    h->items[0] = h->items[--h->n];
+    int i = 0;
+    for (;;) {
+        int left = 2 * i + 1, right = left + 1, smallest = i;
+        if (left < h->n
+                && dist_heap_less(h->items[left], h->items[smallest]))
+            smallest = left;
+        if (right < h->n
+                && dist_heap_less(h->items[right],
+                                  h->items[smallest]))
+            smallest = right;
+        if (smallest == i)
+            break;
+        DistHeapItem tmp = h->items[i];
+        h->items[i] = h->items[smallest];
+        h->items[smallest] = tmp;
+        i = smallest;
+    }
+    return top;
+}
+
+static void dist_query_run(DistQuery *q) {
+    DistHeap heap = {NULL, 0, 0};
+    DistHeapItem root = {aabb_dist2(&q->a->nodes[0],
+                                    &q->b->nodes[0]),
+                         0, 0};
+    dist_heap_push(&heap, root);
+    while (heap.n > 0 && !q->found && q->best2 > 0.0) {
+        DistHeapItem item = dist_heap_pop(&heap);
+        if (q->intersects_only) {
+            if (item.lb2 > DIST_TOL * DIST_TOL)
+                break;
+        } else if (item.lb2 >= q->best2) {
+            break;
+        }
+        const DistNode *na = &q->a->nodes[item.ia];
+        const DistNode *nb = &q->b->nodes[item.ib];
+        if (na->left < 0 && nb->left < 0) {
+            for (int i = 0; i < na->count && !q->found; i++) {
+                int fa = q->a->order[na->start + i];
+                D3 a0 = tri_vert(q->a->g, fa, 0);
+                D3 a1 = tri_vert(q->a->g, fa, 1);
+                D3 a2 = tri_vert(q->a->g, fa, 2);
+                for (int j = 0; j < nb->count; j++) {
+                    int fb = q->b->order[nb->start + j];
+                    D3 b0 = tri_vert(q->b->g, fb, 0);
+                    D3 b1 = tri_vert(q->b->g, fb, 1);
+                    D3 b2 = tri_vert(q->b->g, fb, 2);
+                    if (q->intersects_only) {
+                        if (tri_tri_intersect(a0, a1, a2, b0, b1,
+                                              b2)) {
+                            q->found = 1;
+                            break;
+                        }
+                    } else {
+                        double d2 = tri_tri_dist2(a0, a1, a2, b0,
+                                                  b1, b2);
+                        if (d2 < q->best2)
+                            q->best2 = d2;
+                    }
+                }
+            }
+            continue;
+        }
+        /* Split the larger side (face count). */
+        if (na->left >= 0
+                && (nb->left < 0 || na->count >= nb->count)) {
+            int children[2] = {na->left, na->right};
+            for (int k = 0; k < 2; k++) {
+                DistHeapItem child = {
+                    aabb_dist2(&q->a->nodes[children[k]], nb),
+                    children[k], item.ib};
+                dist_heap_push(&heap, child);
+            }
+        } else {
+            int children[2] = {nb->left, nb->right};
+            for (int k = 0; k < 2; k++) {
+                DistHeapItem child = {
+                    aabb_dist2(na, &q->b->nodes[children[k]]),
+                    item.ia, children[k]};
+                dist_heap_push(&heap, child);
+            }
+        }
+    }
+    free(heap.items);
+}
+
+float rt_geometry_distance(RtGeometry *a, RtGeometry *b) {
+    if (a->fcount == 0 || b->fcount == 0)
+        return INFINITY;
+    DistBvh ba, bb;
+    dist_bvh_init(&ba, a);
+    dist_bvh_init(&bb, b);
+    DistQuery q = {&ba, &bb, INFINITY, 0, 0};
+    dist_query_run(&q);
+    dist_bvh_free(&ba);
+    dist_bvh_free(&bb);
+    return (float)sqrt(q.best2);
+}
+
+int rt_geometry_intersects(RtGeometry *a, RtGeometry *b) {
+    if (a->fcount == 0 || b->fcount == 0)
+        return 0;
+    DistBvh ba, bb;
+    dist_bvh_init(&ba, a);
+    dist_bvh_init(&bb, b);
+    DistQuery q = {&ba, &bb, INFINITY, 1, 0};
+    dist_query_run(&q);
+    dist_bvh_free(&ba);
+    dist_bvh_free(&bb);
+    return q.found;
+}
+
 /* Signed volume by the divergence theorem: sum over faces of
  * dot(a, cross(b, c)) / 6. Positive for outward winding; for a
  * closed mesh it is the enclosed volume. */

@@ -284,6 +284,8 @@ class Codegen:
             "declare float @rt_geometry_unpathed_face_count(ptr)",
             "declare float @rt_geometry_penetration(ptr, ptr)",
             "declare float @rt_geometry_instances_penetration(ptr, ptr)",
+            "declare float @rt_geometry_distance(ptr, ptr)",
+            "declare i32 @rt_geometry_intersects(ptr, ptr)",
             "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
             "declare float @rt_geometry_volume(ptr)",
             "declare ptr @rt_geometry_material(ptr, float, float, "
@@ -2160,11 +2162,19 @@ class Codegen:
                 comps.append(v)
             return self.build_vec3(fb, comps)
         if name in ("geometry_penetration",
-                    "geometry_instances_penetration"):
+                    "geometry_instances_penetration",
+                    "geometry_distance"):
             t = fb.fresh("penetration")
             fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]}, "
                     f"ptr {args[1]})")
             return t
+        if name == "geometry_intersects":
+            t = fb.fresh("intersects")
+            fb.emit(f"{t} = call i32 @rt_geometry_intersects"
+                    f"(ptr {args[0]}, ptr {args[1]})")
+            b = fb.fresh("boolv")
+            fb.emit(f"{b} = icmp ne i32 {t}, 0")
+            return b
         if name == "geometry_weld":
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_geometry_weld(ptr {args[0]}, "

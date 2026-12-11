@@ -343,6 +343,16 @@ BUILTINS = {
     "geometry_penetration": [(["geometry", "geometry"], "f32")],
     "geometry_instances_penetration": [(["geometry", "instances"],
                                         "f32")],
+    # Exact mesh distance / intersection (v0.97): surface-to-
+    # surface minimum distance (>= 0, 0 = touching or
+    # intersecting, empty side +inf) and the exact
+    # triangle-triangle intersection test that distinguishes
+    # contact from interference. Paths/materials ignored --
+    # select with geometry_filter_path first. BVH-accelerated
+    # in the runtime; containment without surface contact is
+    # not intersection (distance = gap to the wall).
+    "geometry_distance": [(["geometry", "geometry"], "f32")],
+    "geometry_intersects": [(["geometry", "geometry"], "bool")],
     "geometry_weld": [(["geometry", "f32"], "geometry")],
     # UV attribute (v0.72): explicit assignment only --
     # generation operations never assign UVs, so existing

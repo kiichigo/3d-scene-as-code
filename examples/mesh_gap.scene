@@ -1,0 +1,79 @@
+// Exact mesh distance / intersection (v0.97): the precise
+// counterpart of the AABB-proxy interference query. The proxy
+// answers "do the named groups' boxes overlap"; these answer
+// "how far apart are the surfaces" and "do they actually
+// touch", which is what placement assertions usually mean.
+
+import "../lib/furniture.scene";
+
+scene {
+  let wood = vec3(0.32, 0.18, 0.09);
+  let fabric = vec3(0.16, 0.30, 0.24);
+  let brass = vec3(0.55, 0.42, 0.18);
+
+  let chair = geometry_prefix(
+    mat4_translation(vec3(-0.95, 0.0, 0.0))
+      * mat4_rotation_y(0.35)
+      * armchair(wood, fabric, brass, 1.0).parts,
+    "room/armchair");
+  let table = geometry_prefix(
+    mat4_translation(vec3(0.25, 0.0, 0.15))
+      * round_table(0.42, 0.62, wood, brass, 1.0).parts,
+    "room/table");
+
+  // Furniture gap, measured on the surfaces: the angled
+  // armchair's nearest point is ~0.38 from the table edge.
+  // The AABB proxy only reports a separation of ~0.38 along
+  // one axis here by luck of the layout; in general it
+  // understates diagonal gaps and overstates rotated parts.
+  assert "chair/table gap"
+    geometry_distance(chair, table) > 0.35
+      && geometry_distance(chair, table) < 0.42;
+  assert "chair/table clear"
+    !geometry_intersects(chair, table);
+
+  // Pushed 0.33 closer, the chair still clears the table by
+  // ~0.067 -- a claim the proxy cannot make (it reports the
+  // AABB separation, ~0.048, and for other angles it reports
+  // interference where there is none).
+  let chair_near = mat4_translation(vec3(0.33, 0.0, 0.0)) * chair;
+  assert "chair pushed closer still clears"
+    geometry_distance(chair_near, table) > 0.05
+      && geometry_distance(chair_near, table) < 0.09
+      && !geometry_intersects(chair_near, table);
+
+  // Resting contact refined: a book whose bottom is exactly
+  // the table top (y = 0.62) touches -- distance 0 and
+  // intersecting -- but the proxy penetration is 0, so
+  // "resting, not interfering" is penetration <= 0 together
+  // with intersects. Sunk 1 cm, penetration turns positive.
+  let book = geometry_prefix(
+    mat4_translation(vec3(0.25, 0.64, 0.15))
+      * geometry_material(
+          geometry_rounded_box(vec3(0.24, 0.04, 0.17), 0.008, 2.0),
+          vec3(0.45, 0.12, 0.10), 1.0, 0.7),
+    "room/book");
+  assert "book rests on table"
+    geometry_distance(book, table) == 0.0
+      && geometry_intersects(book, table)
+      && geometry_penetration(book, table) <= 0.0;
+  let book_sunk = mat4_translation(vec3(0.0, -0.01, 0.0)) * book;
+  assert "book sunk interferes"
+    geometry_intersects(book_sunk, table)
+      && geometry_penetration(book_sunk, table) > 0.005;
+
+  // The same questions on the merged value, selecting parts
+  // back out by provenance path.
+  let room = chair + table + book;
+  assert "gap via path selection"
+    abs(geometry_distance(
+          geometry_filter_path(room, "room/armchair"),
+          geometry_filter_path(room, "room/table"))
+        - geometry_distance(chair, table)) < 0.000001;
+  assert "fully pathed" geometry_unpathed_face_count(room) == 0.0;
+
+  note "room/armchair" "gap" "0.38m from table edge, exact";
+  note "room/book" "contact" "resting on table top, not sunk";
+
+  geometry room;
+}

@@ -1,0 +1,3 @@
+scene {
+  output geometry_distance(geometry_empty(), instances_empty());
+}

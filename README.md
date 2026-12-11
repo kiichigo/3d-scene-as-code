@@ -56,6 +56,13 @@ python3 tools/render.py examples/override.scene --azimuth 35 --elevation 28
 python3 dcc.py run examples/chair_circle2.scene --summary
 python3 tools/render.py examples/chair_circle2.scene
 
+# 構造的差分（v0.21）: 由来パス＋形状名をキーに変更前後を比較。
+# 意図した変更だけが出て他が不変か機械的に検証できる（差分あり=終了1）
+python3 tools/diff_scenes.py examples/override_base.scene \
+  examples/override.scene
+python3 tools/diff_scenes.py examples/override_base.scene \
+  examples/override.scene --by-name
+
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \
   --overlap-ignore floor,wall,rug --overlap-eps 0.03

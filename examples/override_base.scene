@@ -1,0 +1,14 @@
+// The "before" side of examples/override.scene (v0.21): the room
+// embedded under the same "room" provenance prefix, with no
+// overrides applied. Diffing the two shows exactly what the
+// override changed -- and, just as importantly, what it did not:
+//
+//   python3 tools/diff_scenes.py examples/override_base.scene \
+//       examples/override.scene
+import "../lib/room.scene";
+
+scene {
+  let base = room(0.0);
+  instance instances_prefix(base.parts, "room");
+  output instances_count(base.parts);
+}

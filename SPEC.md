@@ -866,6 +866,26 @@ python3 dcc.py run examples/room_clash.scene --check-overlap \
 python3 dcc.py run examples/pendulum.scene --time 1.0
 python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 
+# 構造的差分（v0.21）：2シーンを実行し、instance行を完全名
+# （由来パス＋形状名。パス無しは形状名のみ、名前なしは (none)）を
+# キーに比較する。分類は unchanged / moved（平行移動の差分付き）/
+# renamed（同一親パス＋同一トランスフォームの名前違い）/ added /
+# removed。対応付け規則：まず eps 内で一致する同名同士を不変として
+# 対応付け、残りは最近傍で対応付けて moved、余りは added/removed。
+# 等距離の候補が複数ある対応付けには ambiguous-match と付く
+# （識別子の回復ではなく規約であることの明示）。--by-name で
+# 名前ごとに集計、--show-unchanged で不変要素も列挙、--eps で
+# 許容誤差（既定1e-6、行列要素の最大絶対差）、--time は両側共通。
+# 終了コード：差分なし0、差分あり1、使い方・ビルドエラー2。
+# assert失敗は警告を出して差分は続行する。geometry/splat行は
+# 差分対象外（件数を note 行で知らせる）
+python3 tools/diff_scenes.py examples/override_base.scene \
+  examples/override.scene
+# renamed room/desk/desk_top -> room/desk/desk_top_walnut
+# moved room/chairs/chair1/back_post delta 0 0.225... ...
+# added room/rug_red ... / removed room/rug ...
+# summary unchanged 58 moved 8 renamed 1 added 1 removed 1
+
 # 等角投影プレビュー（PNG。形状名で色分け、--hide 名前,名前 で除外）
 python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 

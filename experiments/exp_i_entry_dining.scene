@@ -149,7 +149,7 @@ scene(detail: f32 = 1.0 in [0.25, 2.0]) {
     width: 7.2, length: 4.8, thickness: 0.04,
     color_dark: vec3(0.30, 0.19, 0.10),
     color_light: vec3(0.52, 0.36, 0.20),
-    roughness: 0.55, seed: 7.0);
+    roughness: 0.55, seed: 7.0, palette: 0);
   let back_wall = wall_one(
     width: 7.2, height: 2.6, thickness: 0.16,
     open_cx: 3.05, open_w: 0.85, open_y0: 0.95,

@@ -348,10 +348,13 @@ compound pendant(px: f32, pz: f32) -> (parts: instances) {
 
 scene {
   // ---- floor: plank floor, top y = 0 ----
+  // palette 8 (v1.01, post-experiment): quantize grain/tint
+  // to 8 steps each; floor materials 216 -> 58, scene total
+  // 269 -> 111, GLB 443088 -> 400480 bytes.
   let floor = instances_prefix(
     plank_floor(18, 2, 6, 10.8, 7.2,
       0.08, vec3(0.24, 0.15, 0.08), vec3(0.36, 0.24, 0.13),
-      0.55, 5.0).parts,
+      0.55, 5.0, 8).parts,
     "library/floor");
 
   // ---- back wall with three windows + glass, side wall ----

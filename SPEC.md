@@ -589,13 +589,27 @@ assert できる形で現れる。
 `checker_factor(p, cell)`（XZ 平面の市松の偶奇）、
 `wood_factor(p, freq, seed)`（X 横断の年輪、ノイズで歪ませる）、
 生成面3種 `checker_floor` / `plank_floor` / `panel_wall`
-（署名は lib 一覧）。geometry 側も同じ流儀で、回転体の帯ごとに
+（署名は lib 一覧）。3種とも末尾に `palette: i32` 引数
+（v1.01）を持ち、色を駆動するスカラー係数（木目・板ごとの
+色むら・むら・グラデーション）を `quantize_factor(v, levels)`
+でその段数に量子化する。`palette = 0` は連続（従来挙動と
+ビット同一）、`palette = 1` は中段のみ。異なる材質数は
+係数の組み合わせ数で抑えられる（`plank_floor` /
+`panel_wall` は最大 palette²、`checker_floor` は最大
+2×palette）。要素ごとに一意色だと共有出口（instanced文）で
+要素ごとに別メッシュ・別材質になり共有が消えるため、
+反復要素の生成面では palette を指定すること（実験10の
+図書館：床216要素が一意色で材質216個、palette 8 で58個、
+シーン全体269→111材質、GLB 443,088→400,480バイト）。
+注意：fbm のむら係数は0.5付近に集中するため、段数が
+少ないと中段に潰れてむらが消える（むらを残すなら
+palette 8 前後から）。geometry 側も同じ流儀で、回転体の帯ごとに
 高さの関数で色を付けてマージする（実例の花瓶）。
 
 ```text
 let floor = checker_floor(8, 6, 0.5, 0.08,
   vec3(0.62, 0.58, 0.50), vec3(0.10, 0.11, 0.13),
-  0.35, 7.0, 0.35);
+  0.35, 7.0, 0.35, 8);
 assert "coverage" instances_unmaterialed_count(floor.parts) == 0.0;
 ```
 
@@ -1558,8 +1572,9 @@ let mesh = instances_to_geometry(parts, table);
   ように**量子化**すること（実験10：本色を連続値から
   9色×3段階に量子化して材質1,303個→269個、GLB
   1.77MB→443KB）。`plank_floor` 等のプロシージャル生成面は
-  要素ごとに一意色を付けるため、共有出口では材質数の下限に
-  なる点にも注意。
+  `palette` 引数（v1.01、0 = 連続）で係数を量子化でき、
+  材質数を係数の組み合わせ数以下に抑えられる（図書館の
+  床は palette 8 で216→58材質）。
 
 実例は `examples/prototype_dining.scene`（箱の椅子4脚と机を
 旋盤脚・クッション座面・モールディング笠木・丸み天板で
@@ -2823,6 +2838,10 @@ compound menger_sponge(depth: i32, size: f32)
 // hash01 / noise_f32（決定的、乱数なし）。要素の大きさが
 // 模様の解像度になる
 compound color_lerp(a: vec3, b: vec3, t: f32) -> (color: vec3)
+compound quantize_factor(v: f32, levels: i32) -> (v: f32)
+    // スカラー係数のパレット量子化（v1.01）。levels 段の
+    // 等間隔ステップ（両端含む）へ丸める。0 = 恒等（連続）、
+    // 1 = 中段0.5。require: levels >= 0
 compound fbm_f32(p: vec3, seed: f32) -> (v: f32)
     // 4オクターブの値ノイズ和、[0, 1] に正規化
 compound checker_factor(p: vec3, cell: f32) -> (v: f32)
@@ -2833,25 +2852,32 @@ compound wood_factor(p: vec3, freq: f32, seed: f32) -> (v: f32)
 compound checker_floor(cols: i32, rows: i32, tile: f32,
                        thickness: f32, color_a: vec3,
                        color_b: vec3, roughness: f32,
-                       seed: f32, mottle: f32)
+                       seed: f32, mottle: f32, palette: i32)
     -> (parts: instances, tiles: f32)
     // 市松タイル床。原点中心、上面 y = 0。色は偶奇＋fbm むら
-    // （mottle 0 で平坦な2色）。path は tiles/tile<n>
+    // （mottle 0 で平坦な2色）。path は tiles/tile<n>。
+    // palette はむら係数の量子化段数（0 = 連続、v1.01）。
+    // 材質数は最大 2 * palette
 compound plank_floor(planks: i32, strips: i32, segments: i32,
                      width: f32, length: f32, thickness: f32,
                      color_dark: vec3, color_light: vec3,
-                     roughness: f32, seed: f32)
+                     roughness: f32, seed: f32, palette: i32)
     -> (parts: instances, pieces: f32)
     // 木の板張り床。板は幅方向 strips × 長さ方向 segments に
     // 分割して木目を標本化。板ごとのハッシュ色むら付き。
-    // 原点中心、上面 y = 0。path は planks/plank<n>
+    // 原点中心、上面 y = 0。path は planks/plank<n>。
+    // palette は木目・色むら係数の量子化段数（0 = 連続、
+    // v1.01）。材質数は最大 palette * palette
 compound panel_wall(cols: i32, rows: i32, width: f32,
                     height: f32, thickness: f32,
                     color_bottom: vec3, color_top: vec3,
-                    roughness: f32, seed: f32, mottle: f32)
+                    roughness: f32, seed: f32, mottle: f32,
+                    palette: i32)
     -> (parts: instances, panels: f32)
     // グラデーション＋むらのパネル壁。XY 平面、底辺 y = 0、
-    // x 中心、前面 +Z。path は panels/panel<n>
+    // x 中心、前面 +Z。path は panels/panel<n>。
+    // palette はグラデーション・むら係数の量子化段数
+    // （0 = 連続、v1.01）。材質数は最大 palette * palette
 
 // lib/gear.scene — 歯車・ピニオン・ガンギ車（v0.68）。
 // XY 平面・軸 +Z・歯0は +X 中心。台形歯（押し出しプロファイル

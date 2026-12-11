@@ -18,6 +18,10 @@
 //          bands, geometry_color per band).
 // Element size is the texel size: counts below are the cost
 // of the pattern resolution, asserted like any other count.
+// The generated surfaces take a palette argument (v1.01);
+// this example passes 0 (continuous colors). A nonzero
+// palette quantizes the driving factors so the distinct
+// materials stay bounded for the shared export.
 
 import "../lib/procedural.scene";
 import "../lib/geometry.scene";
@@ -29,7 +33,7 @@ scene {
   // Checker floor, 8 x 6 tiles of 0.5 m (4 x 3 m), top y = 0.
   let checker = checker_floor(8, 6, 0.5, 0.08,
     vec3(0.62, 0.58, 0.50), vec3(0.10, 0.11, 0.13),
-    0.35, 7.0, 0.35);
+    0.35, 7.0, 0.35, 0);
   let checker_g = instances_prefix(
     mat4_translation(vec3(-2.05, 0.0, 0.0)) * checker.parts,
     "floor/checker");
@@ -39,7 +43,7 @@ scene {
   // resolution is the piece count).
   let planks = plank_floor(8, 6, 16, 4.0, 3.0, 0.08,
     vec3(0.16, 0.09, 0.045), vec3(0.42, 0.27, 0.14),
-    0.55, 3.0);
+    0.55, 3.0, 0);
   let planks_g = instances_prefix(
     mat4_translation(vec3(2.05, 0.0, 0.0)) * planks.parts,
     "floor/planks");
@@ -47,7 +51,7 @@ scene {
   // Gradient panel wall behind both floors.
   let wall = panel_wall(14, 6, 8.4, 2.7, 0.1,
     vec3(0.08, 0.16, 0.20), vec3(0.55, 0.48, 0.34),
-    0.85, 11.0, 0.4);
+    0.85, 11.0, 0.4, 0);
   let wall_g = instances_prefix(
     mat4_translation(vec3(0.0, 0.0, -1.55)) * wall.parts,
     "wall");

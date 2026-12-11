@@ -28,6 +28,31 @@ compound color_lerp(a: vec3, b: vec3, t: f32) -> (color: vec3) {
   return a * (1.0 - t) + b * t;
 }
 
+// Palette quantization of a scalar factor in [0, 1] (v1.01):
+// snap v to one of `levels` evenly spaced steps (endpoints
+// included), so a generated surface's colors come from a
+// finite palette instead of one unique color per element.
+// Unique element colors defeat the shared export (one mesh +
+// material per element, experiment 10: plank_floor's 216
+// unique floor colors were the material-count floor of the
+// library scene); quantizing the scalar factors that drive
+// the color bounds the distinct materials by the number of
+// factor combinations, while the hue line itself is exact.
+// levels = 0 is the identity (continuous, the pre-v1.01
+// behavior bit for bit); levels = 1 collapses to the
+// midpoint 0.5. v is clamped to [0, 1] before snapping when
+// levels >= 1.
+compound quantize_factor(v: f32, levels: i32) -> (v: f32) {
+  require "levels >= 0" levels >= 0;
+  let c = min(max(v, 0.0), 1.0);
+  let steps = f32(levels - 1);
+  return if levels == 0 {
+    v
+  } else {
+    if levels == 1 { 0.5 } else { round(c * steps) / steps }
+  };
+}
+
 // Fractal value noise: 4 octaves of noise_f32, amplitude
 // halving, frequency doubling, normalized to [0, 1]. The author
 // scales p to set the base feature size. Fixed octave count --
@@ -75,17 +100,21 @@ compound wood_factor(p: vec3, freq: f32, seed: f32) -> (v: f32) {
 // colored color_a / color_b by checker parity of its center,
 // shaded by fbm mottle: color scaled by
 // 1 - mottle / 2 + mottle * fbm(center * 3, seed), so
-// mottle = 0 is the flat two-color checker.
+// mottle = 0 is the flat two-color checker. `palette`
+// (v1.01) quantizes the mottle factor to that many steps
+// (0 = continuous, the pre-v1.01 behavior), bounding the
+// distinct materials at 2 * palette for the shared export.
 compound checker_floor(cols: i32, rows: i32, tile: f32,
                        thickness: f32, color_a: vec3,
                        color_b: vec3, roughness: f32,
-                       seed: f32, mottle: f32)
+                       seed: f32, mottle: f32, palette: i32)
     -> (parts: instances, tiles: f32) {
   require "cols >= 1" cols >= 1;
   require "rows >= 1" rows >= 1;
   require "tile > 0" tile > 0.0;
   require "thickness > 0" thickness > 0.0;
   require "0 <= mottle <= 1" mottle >= 0.0 && mottle <= 1.0;
+  require "palette >= 0" palette >= 0;
   let parts = collect k in range(cols * rows) {
     let i = k % cols;
     let j = k / cols;
@@ -95,7 +124,8 @@ compound checker_floor(cols: i32, rows: i32, tile: f32,
     let base = color_lerp(color_a, color_b,
                           checker_factor(center, tile).v).color;
     let shade = 1.0 - mottle * 0.5
-      + mottle * fbm_f32(center * 3.0, seed).v;
+      + mottle * quantize_factor(
+          fbm_f32(center * 3.0, seed).v, palette).v;
     instances_prefix_numbered(
       instances_one_material("tile",
         mat4_translation(vec3(cx, -thickness * 0.5, cz))
@@ -117,11 +147,15 @@ compound checker_floor(cols: i32, rows: i32, tile: f32,
 // across each plank, freq set so ~3 rings cross a plank),
 // scaled by a per-plank hash tint (0.85..1.15) so planks read
 // as separate boards. Shape "plank", path planks/plank<n>
-// (pieces of one plank share the path).
+// (pieces of one plank share the path). `palette` (v1.01)
+// quantizes both the grain factor and the per-plank tint
+// hash to that many steps each (0 = continuous, the
+// pre-v1.01 behavior), bounding the distinct materials at
+// palette * palette for the shared export.
 compound plank_floor(planks: i32, strips: i32, segments: i32,
                      width: f32, length: f32, thickness: f32,
                      color_dark: vec3, color_light: vec3,
-                     roughness: f32, seed: f32)
+                     roughness: f32, seed: f32, palette: i32)
     -> (parts: instances, pieces: f32) {
   require "planks >= 1" planks >= 1;
   require "strips >= 1" strips >= 1;
@@ -129,6 +163,7 @@ compound plank_floor(planks: i32, strips: i32, segments: i32,
   require "width > 0" width > 0.0;
   require "length > 0" length > 0.0;
   require "thickness > 0" thickness > 0.0;
+  require "palette >= 0" palette >= 0;
   let plank_w = width / f32(planks);
   let strip_w = plank_w / f32(strips);
   let seg_len = length / f32(segments);
@@ -140,9 +175,11 @@ compound plank_floor(planks: i32, strips: i32, segments: i32,
       + (f32(s) + 0.5) * strip_w;
     let cz = (f32(j) + 0.5 - f32(segments) * 0.5) * seg_len;
     let center = vec3(cx, 0.0, cz);
-    let grain = wood_factor(center, 3.0 / plank_w,
-                            seed + f32(i) * 17.0).v;
-    let tint = 0.85 + 0.3 * hash01(vec3(f32(i), 0.0, 0.0), seed);
+    let grain = quantize_factor(
+      wood_factor(center, 3.0 / plank_w,
+                  seed + f32(i) * 17.0).v, palette).v;
+    let tint = 0.85 + 0.3 * quantize_factor(
+      hash01(vec3(f32(i), 0.0, 0.0), seed), palette).v;
     let color = color_lerp(color_dark, color_light,
                            grain).color * tint;
     instances_prefix_numbered(
@@ -162,10 +199,15 @@ compound plank_floor(planks: i32, strips: i32, segments: i32,
 // (thickness extends to -Z). Panel color lerps color_bottom /
 // color_top by the panel center height, shaded by fbm mottle
 // like checker_floor. Shape "panel", path panels/panel<n>.
+// `palette` (v1.01) quantizes both the gradient factor and
+// the mottle factor to that many steps each (0 = continuous,
+// the pre-v1.01 behavior), bounding the distinct materials
+// at palette * palette for the shared export.
 compound panel_wall(cols: i32, rows: i32, width: f32,
                     height: f32, thickness: f32,
                     color_bottom: vec3, color_top: vec3,
-                    roughness: f32, seed: f32, mottle: f32)
+                    roughness: f32, seed: f32, mottle: f32,
+                    palette: i32)
     -> (parts: instances, panels: f32) {
   require "cols >= 1" cols >= 1;
   require "rows >= 1" rows >= 1;
@@ -173,6 +215,7 @@ compound panel_wall(cols: i32, rows: i32, width: f32,
   require "height > 0" height > 0.0;
   require "thickness > 0" thickness > 0.0;
   require "0 <= mottle <= 1" mottle >= 0.0 && mottle <= 1.0;
+  require "palette >= 0" palette >= 0;
   let panel_w = width / f32(cols);
   let panel_h = height / f32(rows);
   let parts = collect k in range(cols * rows) {
@@ -182,9 +225,10 @@ compound panel_wall(cols: i32, rows: i32, width: f32,
     let cy = (f32(j) + 0.5) * panel_h;
     let center = vec3(cx, cy, 0.0);
     let base = color_lerp(color_bottom, color_top,
-                          cy / height).color;
+      quantize_factor(cy / height, palette).v).color;
     let shade = 1.0 - mottle * 0.5
-      + mottle * fbm_f32(center * 2.5, seed).v;
+      + mottle * quantize_factor(
+          fbm_f32(center * 2.5, seed).v, palette).v;
     instances_prefix_numbered(
       instances_one_material("panel",
         mat4_translation(vec3(cx, cy, -thickness * 0.5))

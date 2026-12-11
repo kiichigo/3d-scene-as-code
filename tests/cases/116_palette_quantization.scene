@@ -1,0 +1,58 @@
+// Palette quantization (v1.01): quantize_factor snaps a
+// scalar factor to `levels` evenly spaced steps (0 =
+// continuous identity, 1 = midpoint, endpoints included,
+// clamped). The generated surfaces take a `palette`
+// argument quantizing their driving factors, so distinct
+// materials are bounded by factor combinations (plank /
+// panel <= palette^2, checker <= 2 * palette) instead of one
+// unique color per element -- unique colors defeat the
+// shared export (experiment 10). palette = 0 keeps the
+// pre-v1.01 colors bit for bit (case 99 pins those).
+import "../../lib/procedural.scene";
+
+scene {
+  assert "palette 0 is identity"
+    quantize_factor(0.37, 0).v == 0.37
+      && quantize_factor(1.7, 0).v == 1.7;
+  assert "palette 1 is midpoint"
+    quantize_factor(0.37, 1).v == 0.5
+      && quantize_factor(0.9, 1).v == 0.5;
+  assert "palette steps"
+    quantize_factor(0.37, 5).v == 0.25
+      && quantize_factor(0.9, 5).v == 1.0
+      && quantize_factor(0.0, 5).v == 0.0
+      && quantize_factor(0.5, 5).v == 0.5;
+  assert "palette clamps"
+    quantize_factor(1.7, 5).v == 1.0
+      && quantize_factor(-0.2, 5).v == 0.0;
+
+  // Small surfaces at palette 4 / 9: counts and coverage are
+  // unchanged; the pinned instance materials below are the
+  // quantized colors (each channel on the factor grid).
+  let planks = plank_floor(2, 2, 2, 1.0, 1.0, 0.08,
+    vec3(0.16, 0.09, 0.045), vec3(0.42, 0.27, 0.14),
+    0.55, 3.0, 4);
+  assert "plank count" instances_count(planks.parts) == 8.0;
+  assert "plank coverage"
+    instances_unmaterialed_count(planks.parts) == 0.0;
+
+  let checker = checker_floor(2, 2, 0.5, 0.08,
+    vec3(0.6, 0.6, 0.6), vec3(0.1, 0.1, 0.1),
+    0.4, 7.0, 0.9, 9);
+  assert "checker count" instances_count(checker.parts) == 4.0;
+  assert "checker coverage"
+    instances_unmaterialed_count(checker.parts) == 0.0;
+
+  let wall = panel_wall(2, 2, 1.0, 1.0, 0.1,
+    vec3(0.1, 0.2, 0.3), vec3(0.5, 0.4, 0.3),
+    0.85, 11.0, 0.9, 9);
+  assert "panel count" instances_count(wall.parts) == 4.0;
+  assert "panel coverage"
+    instances_unmaterialed_count(wall.parts) == 0.0;
+
+  instance planks.parts + checker.parts + wall.parts;
+  output quantize_factor(0.37, 5).v;
+  output planks.pieces;
+  output checker.tiles;
+  output wall.panels;
+}

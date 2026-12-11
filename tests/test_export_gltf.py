@@ -641,13 +641,45 @@ scene(t: f32) {
           "animated TRS + changing-prototype error ok")
 
 
+def test_palette_quantization():
+    # v1.01: plank_floor palette 8 in the library scene
+    # (experiment 10) bounds the floor's distinct materials
+    # by palette^2 = 64 (measured 58 of 216 pieces; the
+    # continuous floor had 216 unique colors and the scene
+    # total was 269 materials / 443088 bytes).
+    scene = os.path.join(ROOT, "experiments",
+                         "exp_k_library.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "library.glb")
+        export(scene, out)
+        g = Gltf(out)
+        size = os.path.getsize(out)
+    floor_mats = set()
+    floor_leaves = 0
+    for path, node in g.leaves():
+        if path.startswith("library/floor/"):
+            floor_leaves += 1
+            mesh = g.json["meshes"][node["mesh"]]
+            for prim in mesh["primitives"]:
+                floor_mats.add(prim["material"])
+    assert floor_leaves == 216, floor_leaves
+    assert len(floor_mats) <= 64, len(floor_mats)
+    assert len(g.json["materials"]) < 269, \
+        len(g.json["materials"])
+    print(f"  palette: library floor 216 pieces -> "
+          f"{len(floor_mats)} materials (bound 64), scene "
+          f"{len(g.json['materials'])} materials, "
+          f"GLB {size} bytes")
+
+
 def main():
     tests = [test_instances_and_materials,
              test_geometry_materials, test_animation,
              test_morph_targets, test_errors,
              test_collision_extras, test_emissive,
              test_geometry_paths,
-             test_instanced]
+             test_instanced,
+             test_palette_quantization]
     passed = failed = 0
     for test in tests:
         try:

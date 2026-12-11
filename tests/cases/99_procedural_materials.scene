@@ -39,7 +39,7 @@ scene {
       && wood_factor(vec3(0.3, 0.0, 1.2), 6.0, 3.0).v <= 1.0;
 
   let checker = checker_floor(4, 3, 0.5, 0.08,
-    vec3(0.6, 0.6, 0.6), vec3(0.1, 0.1, 0.1), 0.4, 7.0, 0.3);
+    vec3(0.6, 0.6, 0.6), vec3(0.1, 0.1, 0.1), 0.4, 7.0, 0.3, 0);
   assert "checker count" instances_count(checker.parts) == 12.0;
   assert "checker coverage"
     instances_unmaterialed_count(checker.parts) == 0.0;
@@ -48,7 +48,7 @@ scene {
       && abs(instances_bounds_max(checker.parts).y) < 0.001;
 
   let planks = plank_floor(4, 3, 5, 2.0, 1.5, 0.08,
-    vec3(0.16, 0.09, 0.045), vec3(0.42, 0.27, 0.14), 0.55, 3.0);
+    vec3(0.16, 0.09, 0.045), vec3(0.42, 0.27, 0.14), 0.55, 3.0, 0);
   assert "plank count" instances_count(planks.parts) == 60.0;
   assert "plank coverage"
     instances_unmaterialed_count(planks.parts) == 0.0;
@@ -56,7 +56,7 @@ scene {
     instances_count_path(planks.parts, "planks/plank2") == 15.0;
 
   let wall = panel_wall(5, 3, 2.5, 1.5, 0.1,
-    vec3(0.1, 0.2, 0.3), vec3(0.5, 0.4, 0.3), 0.85, 11.0, 0.4);
+    vec3(0.1, 0.2, 0.3), vec3(0.5, 0.4, 0.3), 0.85, 11.0, 0.4, 0);
   assert "panel count" instances_count(wall.parts) == 15.0;
   assert "panel coverage"
     instances_unmaterialed_count(wall.parts) == 0.0;

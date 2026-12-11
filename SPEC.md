@@ -3696,6 +3696,23 @@ python3 dcc.py run examples/scene_params.scene \
 # 数値出力が正で、プレイグラウンドはそのビュー
 python3 tools/wasm/playground.py examples/scene_params.scene
 
+# 材質シェーダ（v1.21、試作）：--material-shader で由来パス
+# 接頭辞を指定すると、その配下の要素の基底色を WebGPU
+# プレビューがフラグメント単位で位置→色の式（木目
+# wood_factor 相当、WGSL は tools/wasm/material_shader.py が
+# 生成）から再計算する。色は線形RGB、freq は X 方向の
+# リング数/メートル。整数格子ハッシュはランタイムと同一
+# なので、要素中心では生成時材質色と一致する。Canvas 2D
+# フォールバックは同じ式を面中心で評価する近似。数値出力・
+# レンダラ・書き出しは平坦色のまま変わらず、指定は
+# プレイグラウンド生成時のオプションに住む（シーン側規約は
+# 未決。DESIGN v1.21節）。実例は左半分が生成時評価
+# （detail 引数がサンプル数）、右半分がシェーダ指定の床
+python3 tools/wasm/playground.py examples/material_shader.scene \
+  --material-shader \
+  wood:prefix=shader/planks,freq=6,seed=3,\
+dark=0.16/0.09/0.045,light=0.42/0.27/0.14
+
 # 構造的差分（v0.21、剛体グループ対応付け v0.29）：2シーンを実行し、
 # instance行を完全名（由来パス＋形状名。パス無しは形状名のみ、
 # 名前なしは (none)）をキーに比較する。分類は unchanged /

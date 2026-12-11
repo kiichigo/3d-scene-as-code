@@ -1,0 +1,98 @@
+// Material shader spike (v1.21): one wood floor, two ways.
+//
+// The left four planks are colored at generation time, the
+// procedural-material idiom (lib/procedural.scene): each piece's
+// material is wood_factor evaluated at its center. The scene
+// parameter `detail` is the generation resolution (strips across
+// a plank x 6*detail segments along it); at the default 1 each
+// plank is one flat color, and raising it approaches the
+// per-fragment look at the cost of piece count.
+//
+// The right four planks carry one flat midpoint color in the
+// numeric output. They are the shader-designated half: generate
+// the playground with
+//
+//   python3 tools/wasm/playground.py examples/material_shader.scene \
+//     --material-shader \
+//     wood:prefix=shader/planks,freq=6,seed=3,\
+// dark=0.16/0.09/0.045,light=0.42/0.27/0.14
+//
+// and the WebGPU preview evaluates the same wood expression per
+// fragment on those planks (tools/wasm/material_shader.py
+// generates the WGSL; the integer lattice hash is identical to
+// the runtime's, so at a piece center the shader color equals
+// the generation-time color). The pattern is continuous across
+// the seam because both sides evaluate the same world-position
+// function. In every other view (numeric output, render.py,
+// exports) the right half stays flat: the designation lives in
+// the playground generation, not in the scene -- where it should
+// live permanently is the open design question (DESIGN v1.21).
+
+import "../lib/procedural.scene";
+
+scene(t: f32, detail: i32 = 1 in [1, 24]) {
+  note "left" "generation-time wood, detail = samples per plank";
+  note "right" "flat in numeric output; shader grain in playground";
+
+  let dark = vec3(0.16, 0.09, 0.045);
+  let light = vec3(0.42, 0.27, 0.14);
+  let freq = 6.0;
+  let seed = 3.0;
+  let plank_w = 0.5;
+  let length = 3.0;
+  let thickness = 0.08;
+
+  // Left half: 4 planks (x in [-2, 0)), each subdivided into
+  // detail strips x 6*detail segments, colored at piece centers.
+  let strips = detail;
+  let segments = detail * 6;
+  let gen = collect k in range(4 * strips * segments) {
+    let i = k % 4;
+    let s = (k / 4) % strips;
+    let j = k / (4 * strips);
+    let cx = -2.0 + f32(i) * plank_w
+      + (f32(s) + 0.5) * (plank_w / f32(strips));
+    let cz = (f32(j) + 0.5) * (length / f32(segments))
+      - length * 0.5;
+    let center = vec3(cx, 0.0, cz);
+    let color = color_lerp(dark, light,
+      wood_factor(center, freq, seed).v).color;
+    instances_prefix_numbered(
+      instances_one_material("plank",
+        mat4_translation(vec3(cx, -thickness * 0.5, cz))
+          * mat4_scale(vec3(plank_w / f32(strips), thickness,
+                            length / f32(segments))),
+        color, 1.0, 0.55),
+      "gen/planks/plank", i + 1)
+  };
+
+  // Right half: 4 whole planks (x in [0, 2)), flat midpoint
+  // color, designated for the material shader by path prefix.
+  let flat = color_lerp(dark, light, 0.5).color;
+  let shader = collect i in range(4) {
+    let cx = f32(i) * plank_w + plank_w * 0.5;
+    instances_prefix_numbered(
+      instances_one_material("plank",
+        mat4_translation(vec3(cx, -thickness * 0.5, 0.0))
+          * mat4_scale(vec3(plank_w, thickness, length)),
+        flat, 1.0, 0.55),
+      "shader/planks/plank", i + 5)
+  };
+
+  let parts = gen + shader;
+  assert "gen pieces"
+    instances_count_path(parts, "gen/planks")
+      == f32(4 * strips * segments);
+  assert "shader planks"
+    instances_count_path(parts, "shader/planks") == 4.0;
+  assert "material coverage"
+    instances_unmaterialed_count(parts) == 0.0;
+  assert "floor width"
+    instances_bounds_max(parts).x
+      - instances_bounds_min(parts).x == 4.0;
+  assert "wood factor in range"
+    wood_factor(vec3(0.3, 0.0, 1.2), freq, seed).v >= 0.0
+      && wood_factor(vec3(0.3, 0.0, 1.2), freq, seed).v <= 1.0;
+
+  instance parts;
+}

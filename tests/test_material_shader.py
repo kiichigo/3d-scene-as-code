@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Tests for the material shader spike (v1.21).
+
+tools/wasm/material_shader.py generates a WGSL position ->
+color function (wood grain) from the same expression the
+scene evaluates at generation time (lib/procedural.scene
+wood_factor / fbm_f32 over runtime hash01 / noise_f32), and
+playground.py --material-shader designates a provenance-path
+prefix whose elements the WebGPU preview recolors per fragment.
+
+What is pinned here:
+- spec parsing (defaults, overrides, readable errors);
+- generated WGSL carries the runtime hash constants verbatim
+  and the baked parameters, and is deterministic;
+- the Python mirror of the expression equals the scene's
+  generation-time material colors at piece centers (the seam
+  is exact: integer hash identical, arithmetic to f32 rounding);
+- the shader-designated half of the example scene is flat in
+  the numeric output (designation is view-side only);
+- playground generation with the flag embeds the config and
+  the WGSL; a bad spec is a clean CLI error;
+- the comparison PNG (coarse generation / fine generation /
+  per-pixel mirror) renders.
+
+The WGSL itself is not executed (no browser / WGSL validator
+in the VM, same limitation as v0.79); the JS mirror is pinned
+against this Python mirror in test_playground.py.
+
+Run: python3 tests/test_material_shader.py
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools", "wasm"))
+import material_shader as ms  # noqa: E402
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    print(f"{'ok' if cond else 'FAIL'}: {name}"
+          + (f" ({detail})" if detail and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+SPEC = ("wood:prefix=shader/planks,freq=6,seed=3,"
+        "dark=0.16/0.09/0.045,light=0.42/0.27/0.14")
+
+
+def main():
+    # ---- spec parsing ----
+    cfg = ms.parse_spec(SPEC)
+    check("spec parse",
+          cfg["kind"] == "wood"
+          and cfg["prefix"] == "shader/planks"
+          and cfg["freq"] == 6.0 and cfg["seed"] == 3.0
+          and cfg["dark"] == (0.16, 0.09, 0.045)
+          and cfg["light"] == (0.42, 0.27, 0.14), str(cfg))
+    cfg2 = ms.parse_spec("wood:prefix=a/b")
+    check("spec defaults",
+          cfg2["freq"] == 6.0 and cfg2["seed"] == 3.0
+          and cfg2["dark"] == ms.DEFAULTS["dark"], str(cfg2))
+    for bad in ["", "wood", "checker:prefix=a", "wood:freq=6",
+                "wood:prefix=", "wood:prefix=a,freq=0",
+                "wood:prefix=a,freq=x", "wood:prefix=a,dark=1/2",
+                "wood:prefix=a,rough=1", "wood:prefix=a,freq"]:
+        try:
+            ms.parse_spec(bad)
+            check(f"spec rejects {bad!r}", False)
+        except ValueError:
+            check(f"spec rejects {bad!r}", True)
+
+    # ---- WGSL generation ----
+    wgsl = ms.wood_wgsl(cfg)
+    check("wgsl entry + hash constants verbatim",
+          "fn ms_wood_color(p: vec3<f32>) -> vec3<f32>" in wgsl
+          and all(f"0x{c:08x}u" in wgsl
+                  for c in ms.HASH_CONSTANTS))
+    check("wgsl baked parameters",
+          "p.x * 6.0" in wgsl and "0.16" in wgsl
+          and "0.42" in wgsl and "    3.0);" in wgsl)
+    check("wgsl deterministic", ms.wood_wgsl(cfg) == wgsl)
+    check("stub defines the same entry",
+          "fn ms_wood_color" in ms.STUB_WGSL)
+    # runtime C carries the same constants (the exactness seam)
+    with open(os.path.join(ROOT, "runtime", "runtime.c"),
+              encoding="utf-8") as f:
+        runtime = f.read()
+    check("hash constants match runtime.c",
+          all(f"0x{c:08x}u" in runtime
+              for c in ms.HASH_CONSTANTS))
+
+    # ---- mirror basics ----
+    check("hash at lattice == noise at lattice",
+          ms.hash01((2, -1, 3), 5.0)
+          == ms.noise_f32((2, -1, 3), 5.0))
+    check("hash cell constant + seed varies",
+          ms.hash01((0.2, 0.7, 0.0), 1.0)
+          == ms.hash01((0.9, 0.1, 0.5), 1.0)
+          and ms.hash01((0.2, 0.7, 0.0), 1.0)
+          != ms.hash01((0.2, 0.7, 0.0), 2.0))
+    check("non-finite -> 0",
+          ms.hash01((float("inf"), 0, 0), 1.0) == 0.0
+          and ms.noise_f32((0, float("nan"), 0), 1.0) == 0.0)
+
+    # ---- mirror == generation-time scene colors ----
+    r = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "dcc.py"), "run",
+         os.path.join(ROOT, "examples", "material_shader.scene")],
+        capture_output=True, text=True, cwd=ROOT)
+    check("example scene runs", r.returncode == 0,
+          r.stderr[-500:])
+    gen = []      # (center_x, center_z, material rgb)
+    shader = []
+    lines = r.stdout.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"instance (\S+)((?: \S+){16})$", line)
+        if not m:
+            continue
+        name = m.group(1)
+        mat = [float(v) for v in m.group(2).split()]
+        mm = re.match(r"material (\S+) (\S+) (\S+) ", lines[i + 1])
+        rgb = tuple(float(mm.group(k)) for k in (1, 2, 3))
+        entry = (mat[12], mat[14], rgb)
+        if name.startswith("gen/planks/"):
+            gen.append(entry)
+        elif name.startswith("shader/planks/"):
+            shader.append(entry)
+    check("example halves present",
+          len(gen) == 24 and len(shader) == 4,
+          f"gen {len(gen)} shader {len(shader)}")
+    worst = 0.0
+    for cx, cz, rgb in gen:
+        exp = ms.wood_color((cx, 0.0, cz), cfg)
+        worst = max(worst,
+                    *(abs(a - b) for a, b in zip(rgb, exp)))
+    check("mirror == generation colors at piece centers",
+          worst < 1e-5, f"worst diff {worst:g}")
+    flat = tuple((d + l) / 2
+                 for d, l in zip(cfg["dark"], cfg["light"]))
+    check("shader half flat midpoint in numeric output",
+          all(abs(a - b) < 1e-6
+              for _, _, rgb in shader
+              for a, b in zip(rgb, flat)),
+          str(shader))
+
+    # ---- playground generation with the flag ----
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "ms_playground.html")
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "wasm", "playground.py"),
+             os.path.join(ROOT, "examples",
+                          "material_shader.scene"),
+             "-o", out, "--material-shader", SPEC],
+            capture_output=True, text=True, cwd=ROOT)
+        check("playground --material-shader generates",
+              r.returncode == 0, r.stderr[-500:])
+        if r.returncode == 0:
+            with open(out, encoding="utf-8") as f:
+                page = f.read()
+            check("playground embeds config + generated WGSL",
+                  '"prefix": "shader/planks"' in page
+                  and "fn ms_wood_color" in page
+                  and "0x7feb352du" in page
+                  and "__MATERIAL_SHADER" not in page)
+        r = subprocess.run(
+            [sys.executable,
+             os.path.join(ROOT, "tools", "wasm", "playground.py"),
+             os.path.join(ROOT, "examples",
+                          "material_shader.scene"),
+             "--material-shader", "wood:freq=6"],
+            capture_output=True, text=True, cwd=ROOT)
+        check("bad spec is a clean CLI error",
+              r.returncode == 2 and "prefix" in r.stderr,
+              f"rc {r.returncode} {r.stderr[-200:]}")
+
+        # ---- comparison PNG ----
+        try:
+            png = os.path.join(tmp, "compare.png")
+            ms.render_comparison_png(png, cfg)
+            check("comparison png renders",
+                  os.path.getsize(png) > 10_000,
+                  str(os.path.getsize(png)))
+        except ImportError:
+            print("skip: PIL not available for comparison png")
+
+    print(f"{'FAIL' if failures else 'ok'}: "
+          f"{len(failures)} failures")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

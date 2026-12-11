@@ -14,7 +14,17 @@ requests: the file works from file:// as-is.
 
 Usage: python3 tools/wasm/playground.py <scene> [-o out.html]
        [--title TITLE] [--no-source]
+       [--material-shader wood:prefix=<path>,freq=<f>,seed=<f>,
+           dark=<r/g/b>,light=<r/g/b>]
 Default output: build/<scene>_playground.html
+
+--material-shader (v1.21) designates elements under a
+provenance-path prefix whose base color the WebGPU preview
+recomputes per fragment from a generated WGSL position -> color
+function (wood grain; tools/wasm/material_shader.py), instead
+of the numeric output's flat material color. The Canvas 2D
+fallback evaluates the same expression at face centers. The
+scene and its numeric output are unchanged.
 """
 import argparse
 import base64
@@ -28,11 +38,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
 WASM_DIR = os.path.join(ROOT, "tools", "wasm")
 sys.path.insert(0, WASM_DIR)
 import build_wasm  # noqa: E402
+import material_shader  # noqa: E402
 
 TEMPLATE = os.path.join(WASM_DIR, "playground_template.html")
 
 
-def generate(scene_path, out_html, title=None, include_source=True):
+def generate(scene_path, out_html, title=None, include_source=True,
+             material_shader_cfg=None):
     """Build the scene's wasm module and write the playground HTML.
     Returns (html_size, wasm_size)."""
     name = os.path.splitext(os.path.basename(scene_path))[0]
@@ -64,6 +76,12 @@ def generate(scene_path, out_html, title=None, include_source=True):
         "__WASM_B64__": b64_js,
         "__WASM_SIZE__": f"{len(wasm):,}",
         "__SOURCE__": source,
+        "__MATERIAL_SHADER_JSON__": json.dumps(
+            material_shader_cfg),
+        "__MATERIAL_SHADER_WGSL__": (
+            material_shader.wood_wgsl(material_shader_cfg)
+            if material_shader_cfg
+            else material_shader.STUB_WGSL),
     }
     for placeholder, value in replacements.items():
         if placeholder not in page:
@@ -88,17 +106,30 @@ def main(argv):
     parser.add_argument("--title", help="page title")
     parser.add_argument("--no-source", action="store_true",
                         help="do not embed the scene source text")
+    parser.add_argument(
+        "--material-shader", metavar="SPEC",
+        help="wood:prefix=<path>,freq=<f>,seed=<f>,"
+             "dark=<r/g/b>,light=<r/g/b> -- per-fragment wood "
+             "grain on elements under the path prefix (v1.21)")
     args = parser.parse_args(argv[1:])
     if not os.path.exists(args.scene):
         print(f"error: scene file not found: {args.scene}",
               file=sys.stderr)
         return 2
+    cfg = None
+    if args.material_shader:
+        try:
+            cfg = material_shader.parse_spec(args.material_shader)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
     name = os.path.splitext(os.path.basename(args.scene))[0]
     out = args.output or os.path.join(
         ROOT, "build", name + "_playground.html")
     html_size, wasm_size = generate(
         args.scene, out, title=args.title,
-        include_source=not args.no_source)
+        include_source=not args.no_source,
+        material_shader_cfg=cfg)
     print(f"wrote {out} ({html_size:,} bytes; "
           f"wasm module {wasm_size:,} bytes, base64 embedded)")
     return 0

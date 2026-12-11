@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the browser playground generator (v0.65, WebGPU
-preview v0.79, prototype expansion v1.13).
+preview v0.79, prototype expansion v1.13, material shader
+v1.21).
 
 Generates the single-file HTML for examples/scene_params.scene,
 checks it is self-contained (no external references), then runs
@@ -174,7 +175,8 @@ const sample3 = [
 const parsed3 = pg.parseOutput(sample3);
 const vd3 = pg.buildVertexData(
   parsed3, { azimuth: 45, elevation: 31, zoom: 1 });
-const faceColor = (vd, f) => [...vd.opaque.slice(f * 39 + 6, f * 39 + 9)];
+const faceColor = (vd, f) => [...vd.opaque.slice(
+  f * 3 * pg.VERTEX_STRIDE + 6, f * 3 * pg.VERTEX_STRIDE + 9)];
 result.paint = {
   instances: parsed3.instances.length,
   prototypes: parsed3.prototypes.length,
@@ -369,6 +371,58 @@ result.pathUnder = [
     && pg.WGSL_SOURCE.includes('@fragment')
     && pg.WGSL_SOURCE.includes('fn fs_main')
     && pg.WGSL_SOURCE.includes('@builtin(front_facing)');
+
+  // --- material shader (v1.21): JS mirror values are pinned
+  // against the Python mirror / scene numeric output in
+  // test_material_shader.py; here the designation plumbing:
+  // shader_id marking in vertex data, Canvas face-center
+  // recoloring, and the WGSL branch. This playground was
+  // generated without --material-shader, so the config is null
+  // and the WGSL carries the stub.
+  result.materialShaderDefault = pg.MATERIAL_SHADER;
+  result.wgslHasShaderBranch =
+    pg.WGSL_SOURCE.includes('ms_wood_color(in.world_pos)')
+    && pg.WGSL_SOURCE.includes('@location(4) shader_id');
+  const msCfg = { kind: 'wood', prefix: 'shader/planks',
+    freq: 6, seed: 3, dark: [0.16, 0.09, 0.045],
+    light: [0.42, 0.27, 0.14] };
+  result.woodSamples = [
+    pg.woodColorJS([-1.75, 0, -1.25], msCfg),
+    pg.woodColorJS([0.25, 0, 0.5], msCfg),
+    pg.hash01JS([2, -1, 3], 5),
+    pg.noiseJS([2, -1, 3], 5),
+  ];
+  const msScene = pg.parseOutput([
+    'instance gen/planks/plank1/plank 0.5 0 0 0 0 0.08 0 0 0 0 3 0 -0.25 -0.04 0 1',
+    'material 0.29 0.18 0.09 1 0.55',
+    'instance shader/planks/plank5/plank 0.5 0 0 0 0 0.08 0 0 0 0 3 0 0.25 -0.04 0 1',
+    'material 0.29 0.18 0.09 1 0.55',
+    'instance shader/planks2/plank 0.5 0 0 0 0 0.08 0 0 0 0 3 0 0.75 -0.04 0 1',
+    'material 0.29 0.18 0.09 1 0.55',
+  ].join('\n'));
+  const msVd = pg.buildVertexData(msScene, view, msCfg);
+  result.msShaderTriangles = msVd.counts.shaderTriangles;
+  result.msOpaqueVertices = msVd.counts.opaqueVertices;
+  // shader_id attribute (offset 13) is 1 exactly on the
+  // designated plank's 36 vertices, 0 elsewhere (segment
+  // boundary: shader/planks2 does not match shader/planks)
+  let msOnes = 0, msZeros = 0;
+  for (let i = 13; i < msVd.opaque.length; i += pg.VERTEX_STRIDE) {
+    if (msVd.opaque[i] === 1) msOnes++;
+    else if (msVd.opaque[i] === 0) msZeros++;
+  }
+  result.msShaderIdOnes = msOnes;
+  result.msShaderIdZeros = msZeros;
+  const msPlain = pg.buildVertexData(msScene, view, null);
+  result.msNoShaderTriangles = msPlain.counts.shaderTriangles;
+  // Canvas fallback: designated faces recolor from the
+  // expression at face centers, others keep material color
+  const msFaces = pg.collectFaces(msScene, view, msCfg).faces;
+  const plainFaces = pg.collectFaces(msScene, view, null).faces;
+  result.msCanvasFaceCounts = [msFaces.length, plainFaces.length];
+  result.msCanvasRecolored = msFaces.some(
+    (f, i) => JSON.stringify(f.rgb)
+      !== JSON.stringify(plainFaces[i].rgb));
 
   // --- WebGPU renderer against a recording stub GPU ---
   const gpuLog = { pipelines: [], draws: [], submits: 0,
@@ -832,7 +886,7 @@ def main():
               and vc["transparentVertices"] == 6
               and vc["gridVertices"] > 0
               and vc["gridVertices"] % 2 == 0
-              and info["vertexStride"] == 13,
+              and info["vertexStride"] == 14,
               str(vc))
         gc = info["glassCounts"]
         check("buildVertexData transparent/emissive split",
@@ -863,8 +917,8 @@ def main():
                       and p["depthFormat"] == "depth24plus"
                       and p["vertexEntry"] == "vs_main"
                       and p["fragmentEntry"] == "fs_main"
-                      and p["stride"] == 52
-                      and p["locations"] == [0, 1, 2, 3]
+                      and p["stride"] == 56
+                      and p["locations"] == [0, 1, 2, 3, 4]
                       for p in gpu["pipelines"]),
               str(gpu["pipelines"]))
         check("webgpu draw calls + submit + depth texture reuse",
@@ -893,6 +947,42 @@ def main():
               str(info["gpuGlassDraws"]))
         check("webgpu unavailable throws for fallback",
               info["gpuUnavailableThrows"])
+        check("material shader default off + WGSL branch (v1.21)",
+              info["materialShaderDefault"] is None
+              and info["wgslHasShaderBranch"],
+              str(info["materialShaderDefault"]))
+        check("material shader designation marking (v1.21)",
+              info["msShaderTriangles"] == 12
+              and info["msShaderIdOnes"] == 36
+              and info["msShaderIdZeros"]
+                  == info["msOpaqueVertices"] - 36
+              and info["msNoShaderTriangles"] == 0,
+              f"{info['msShaderTriangles']} "
+              f"{info['msShaderIdOnes']} {info['msShaderIdZeros']}")
+        check("material shader canvas recolor (v1.21)",
+              info["msCanvasFaceCounts"][0]
+                  == info["msCanvasFaceCounts"][1]
+              and info["msCanvasRecolored"],
+              str(info["msCanvasFaceCounts"]))
+        # JS mirror pinned to the Python mirror values
+        # (tools/wasm/material_shader.py wood_color / hash01;
+        # scene numeric output agreement is checked there)
+        sys.path.insert(0, os.path.join(ROOT, "tools", "wasm"))
+        import material_shader as _ms
+        _cfg = _ms.parse_spec("wood:prefix=shader/planks,"
+                              "freq=6,seed=3")
+        _exp = [list(_ms.wood_color((-1.75, 0, -1.25), _cfg)),
+                list(_ms.wood_color((0.25, 0, 0.5), _cfg)),
+                _ms.hash01((2, -1, 3), 5),
+                _ms.noise_f32((2, -1, 3), 5)]
+        _got = info["woodSamples"]
+        check("material shader JS mirror == Python mirror (v1.21)",
+              all(abs(a - b) < 1e-12
+                  for row_g, row_e in zip(_got[:2], _exp[:2])
+                  for a, b in zip(row_g, row_e))
+              and abs(_got[2] - _exp[2]) < 1e-12
+              and abs(_got[3] - _exp[3]) < 1e-12,
+              f"{_got} vs {_exp}")
         # DOM-stub run of the page script itself: UI generation
         # from metadata, slider re-evaluation, range rejection,
         # reset, play/stop.

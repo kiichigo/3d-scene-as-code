@@ -1,0 +1,325 @@
+// Experiment 14 (exp_o): four-bar linkage whose link lengths are
+// solved by numeric search (tools/search.py, production-time).
+//
+// Mechanism (relative coordinates, ground pivots A=(0,0), D=(0.80,0)):
+//   crank   A->B, length 0.38 (fixed), rotates with time
+//   coupler B->C, length coupler_len        (searched)
+//   rocker  D->C, length rocker_len         (searched)
+//   coupler point P = B + alpha*(C-B) + beta*perp(C-B)
+//                   alpha = coupler_alpha   (searched)
+//                   beta  = coupler_beta    (searched)
+// The C branch is the one left of B->D (perp = (-uy, ux)); the
+// assembly margin output reports how far every sampled crank angle
+// is from unreachable, so a clamped sqrt never hides a bad candidate.
+//
+// Target trajectory: while the crank sweeps 50..140 degrees, P should
+// travel along the horizontal straight segment y = 0.70 (relative),
+// x from 0.52 down to 0.02 (span 0.50, centre x = 0.27); the rest of
+// the cycle is the return stroke below it.  Errors are published as
+// named outputs and combined by the search declaration
+// (experiments/exp_o_linkage_search.json) as
+//   objective = 4*err_line + 1*err_span + 1*err_center.
+// Pre-search initial values were coupler_len=0.90, rocker_len=0.90,
+// coupler_alpha=0.60, coupler_beta=-0.15, which miss the target
+// badly (see note "search_initial"); the defaults below are the
+// values baked in from the search result.
+import "../lib/segment.scene";
+
+// One pose of the four-bar.  a = crank length, d = ground length,
+// b = coupler length, c = rocker length.  Positions are relative to
+// the crank pivot A, in the XY plane (z = 0).
+compound linkage_pose(theta: f32, a: f32, b: f32, c: f32, d: f32,
+                      alpha: f32, beta: f32)
+    -> (pin_b: vec3, joint_c: vec3, coupler_p: vec3,
+        margin: f32, transmission: f32) {
+  require "crank > 0" a > 0.0;
+  require "coupler > 0" b > 0.0;
+  require "rocker > 0" c > 0.0;
+  require "ground > 0" d > 0.0;
+  let pin_b = vec3(a * cos(theta), a * sin(theta), 0.0);
+  let to_d = vec3(d, 0.0, 0.0) - pin_b;
+  let dist = length(to_d);
+  let u = to_d / max(dist, 0.000001);
+  let along = (b * b - c * c + dist * dist) / (2.0 * max(dist, 0.000001));
+  let h = sqrt(max(b * b - along * along, 0.0));
+  let perp = vec3(0.0 - u.y, u.x, 0.0);
+  let joint_c = pin_b + u * along + perp * h;
+  let coupler_vec = joint_c - pin_b;
+  let coupler_p = pin_b + coupler_vec * alpha
+    + vec3(0.0 - coupler_vec.y, coupler_vec.x, 0.0) * beta;
+  // Assembly margin: > 0 iff the coupler/rocker circles intersect
+  // with room to spare at this crank angle.
+  let margin = min(b + c - dist, dist - abs(b - c));
+  // Transmission angle at C between coupler and rocker; near 0 or pi
+  // the linkage is at a toggle / self-crossing configuration.
+  let cos_trans = clamp(
+    dot(pin_b - joint_c, vec3(d, 0.0, 0.0) - joint_c) / (b * c),
+    -1.0, 1.0);
+  return (pin_b: pin_b, joint_c: joint_c, coupler_p: coupler_p,
+          margin: margin, transmission: acos(cos_trans));
+}
+
+// Fold state for the full-cycle scan.
+compound scan_state(margin: f32, transmission: f32,
+                    min_y: f32, max_y: f32)
+    -> (margin: f32, transmission: f32, min_y: f32, max_y: f32) {
+  return (margin: margin, transmission: transmission,
+          min_y: min_y, max_y: max_y);
+}
+
+// A materialed box bar between two points (lib/segment frame:
+// local X is world Z for in-plane links, so w is the depth
+// thickness and d is the in-plane width).
+compound bar_part(name: shape, from: vec3, to: vec3,
+                  depth: f32, width: f32, color: vec3)
+    -> (parts: instances) {
+  let seg = segment(from, to, depth, width, width * 0.7);
+  return instances_one_material(name, seg.m, color, 1.0, 0.42);
+}
+
+// A materialed axis-aligned box.
+compound box_part(name: shape, center: vec3, size: vec3,
+                  color: vec3, roughness: f32)
+    -> (parts: instances) {
+  return instances_one_material(
+    name,
+    mat4_translation(center) * mat4_scale(size),
+    color, 1.0, roughness);
+}
+
+scene(t: f32,
+      coupler_len: f32 = 1.20234375 in [0.80, 1.30],
+      rocker_len: f32 = 1.1703125 in [0.80, 1.30],
+      coupler_alpha: f32 = 0.40390625 in [0.25, 0.75],
+      coupler_beta: f32 = 0.04453125 in [-0.25, 0.25]) {
+  let crank_len = 0.38;
+  let ground_len = 0.80;
+  let origin = vec3(-0.27, 0.55, 0.0);
+  let pivot_a = origin;
+  let pivot_d = origin + vec3(ground_len, 0.0, 0.0);
+  let theta = t * tau / 4.0;
+
+  let pose = linkage_pose(theta, crank_len, coupler_len, rocker_len,
+                          ground_len, coupler_alpha, coupler_beta);
+  let pin_b = origin + pose.pin_b;
+  let joint_c = origin + pose.joint_c;
+  let coupler_p = origin + pose.coupler_p;
+
+  // ---- full-cycle scan: assembly, transmission, P height range ----
+  let scan = fold k in range(36) from scan_state(9.0, 9.0, 9.0, -9.0)
+      as state {
+    let sampled = linkage_pose(f32(k) * tau / 36.0, crank_len,
+                               coupler_len, rocker_len, ground_len,
+                               coupler_alpha, coupler_beta);
+    scan_state(min(state.margin, sampled.margin),
+               min(state.transmission, sampled.transmission),
+               min(state.min_y, sampled.coupler_p.y),
+               max(state.max_y, sampled.coupler_p.y))
+  };
+
+  // ---- target straight segment: crank 50..140 degrees, y = 0.70 ----
+  let line_sum = fold k in range(7) from 0.0 as acc {
+    let sampled = linkage_pose((50.0 + 15.0 * f32(k)) * pi / 180.0,
+                               crank_len, coupler_len, rocker_len,
+                               ground_len, coupler_alpha, coupler_beta);
+    let dy = sampled.coupler_p.y - 0.70;
+    acc + dy * dy
+  };
+  let err_line = line_sum / 7.0;
+  let pose_start = linkage_pose(50.0 * pi / 180.0, crank_len,
+                                coupler_len, rocker_len, ground_len,
+                                coupler_alpha, coupler_beta);
+  let pose_end = linkage_pose(140.0 * pi / 180.0, crank_len,
+                              coupler_len, rocker_len, ground_len,
+                              coupler_alpha, coupler_beta);
+  let span_m = pose_start.coupler_p.x - pose_end.coupler_p.x;
+  let center_x = (pose_start.coupler_p.x + pose_end.coupler_p.x) * 0.5;
+  let span_short = max(0.0, 0.50 - span_m);
+  let err_span = span_short * span_short;
+  let center_off = center_x - 0.27;
+  let err_center = center_off * center_off;
+
+  // ---- named outputs: the search objective and constraints ----
+  output "err_line" err_line;
+  output "err_span" err_span;
+  output "err_center" err_center;
+  output "line_rms" sqrt(err_line);
+  output "span_m" span_m;
+  output "center_x" center_x;
+  output "assembly_margin" scan.margin;
+  output "transmission_min" scan.transmission;
+  output "coupler_min_y" scan.min_y;
+  output "coupler_max_y" scan.max_y;
+  output "link_coupler" coupler_len;
+  output "link_rocker" rocker_len;
+
+  // ---- frame: base, posts, crossbar (behind the links, z = -0.16) ----
+  let frame_color = vec3(0.10, 0.12, 0.15);
+  let frame_parts = instances_prefix(
+    box_part("base", vec3(-0.05, 0.035, -0.05),
+             vec3(1.55, 0.05, 0.55), vec3(0.16, 0.13, 0.10), 0.8).parts
+    + box_part("post", vec3(pivot_a.x, 0.305, -0.16),
+               vec3(0.09, 0.49, 0.07), frame_color, 0.6).parts
+    + box_part("post", vec3(pivot_d.x, 0.305, -0.16),
+               vec3(0.09, 0.49, 0.07), frame_color, 0.6).parts
+    + box_part("crossbar", vec3(0.13, 0.55, -0.16),
+               vec3(0.89, 0.09, 0.07), frame_color, 0.6).parts,
+    "linkage/frame");
+
+  // ---- links, in separate z layers so they pass without touching ----
+  let crank_z = vec3(0.0, 0.0, -0.075);
+  let rocker_z = vec3(0.0, 0.0, 0.075);
+  let counter_end = pivot_a - pose.pin_b * 0.55 + crank_z;
+  let crank_parts = instances_prefix(
+    bar_part("crank_arm", pivot_a + crank_z, pin_b + crank_z,
+             0.04, 0.075, vec3(0.55, 0.08, 0.05)).parts
+    + bar_part("counterweight", pivot_a + crank_z, counter_end,
+               0.04, 0.11, vec3(0.40, 0.06, 0.04)).parts
+    + box_part("crank_hub", pivot_a + crank_z,
+               vec3(0.13, 0.13, 0.05), vec3(0.45, 0.07, 0.04), 0.45).parts,
+    "linkage/crank");
+
+  let coupler_parts = instances_prefix(
+    bar_part("coupler_bar", pin_b, joint_c,
+             0.04, 0.065, vec3(0.02, 0.35, 0.38)).parts
+    + bar_part("coupler_arm", pin_b, coupler_p,
+               0.035, 0.05, vec3(0.03, 0.42, 0.45)).parts
+    + bar_part("coupler_arm", joint_c, coupler_p,
+               0.035, 0.05, vec3(0.03, 0.42, 0.45)).parts,
+    "linkage/coupler");
+
+  let rocker_parts = instances_prefix(
+    bar_part("rocker_arm", pivot_d + rocker_z, joint_c + rocker_z,
+             0.04, 0.075, vec3(0.65, 0.35, 0.05)).parts
+    + box_part("rocker_hub", pivot_d + rocker_z,
+               vec3(0.13, 0.13, 0.05), vec3(0.52, 0.28, 0.04), 0.45).parts,
+    "linkage/rocker");
+
+  // ---- coupler-point trajectory (48 dots, behind the links) ----
+  let trajectory_parts = instances_prefix(
+    collect k in range(48) {
+      let sampled = linkage_pose(f32(k) * tau / 48.0, crank_len,
+                                 coupler_len, rocker_len, ground_len,
+                                 coupler_alpha, coupler_beta);
+      instances_one_material(
+        "trajectory_dot",
+        mat4_translation(origin + sampled.coupler_p
+                         + vec3(0.0, 0.0, -0.145))
+          * mat4_scale(vec3(0.02, 0.02, 0.02)),
+        vec3(0.60, 0.22, 0.03), 1.0, 0.5,
+        vec3(0.35, 0.10, 0.0))
+    },
+    "linkage/trajectory");
+
+  // ---- target straight segment guide (world y = 0.55 + 0.70) ----
+  let guide_color = vec3(0.05, 0.50, 0.15);
+  let guide_parts = instances_prefix(
+    instances_one_material(
+      "target_line",
+      mat4_translation(vec3(0.0, 1.25, -0.145))
+        * mat4_scale(vec3(0.56, 0.012, 0.012)),
+      guide_color, 1.0, 0.5, vec3(0.0, 0.25, 0.05))
+    + instances_one_material(
+      "target_tick",
+      mat4_translation(vec3(-0.25, 1.25, -0.145))
+        * mat4_scale(vec3(0.012, 0.07, 0.012)),
+      guide_color, 1.0, 0.5, vec3(0.0, 0.25, 0.05))
+    + instances_one_material(
+      "target_tick",
+      mat4_translation(vec3(0.25, 1.25, -0.145))
+        * mat4_scale(vec3(0.012, 0.07, 0.012)),
+      guide_color, 1.0, 0.5, vec3(0.0, 0.25, 0.05)),
+    "linkage/guide");
+
+  let all_parts = frame_parts + crank_parts + coupler_parts
+    + rocker_parts + trajectory_parts + guide_parts;
+  instance all_parts;
+
+  // ---- joint axles and the coupler-point marker (geometry) ----
+  let steel = vec3(0.45, 0.48, 0.52);
+  let axle = mat4_rotation_x(pi / 2.0) * geometry_cylinder(0.032, 0.30, 20.0);
+  let joint_parts = geometry_prefix(
+    geometry_material(mat4_translation(pivot_a) * axle,
+                      steel, 1.0, 0.35),
+    "linkage/joints/pivot_a")
+    + geometry_prefix(
+    geometry_material(mat4_translation(pivot_d) * axle,
+                      steel, 1.0, 0.35),
+    "linkage/joints/pivot_d")
+    + geometry_prefix(
+    geometry_material(mat4_translation(pin_b) * axle,
+                      steel, 1.0, 0.35),
+    "linkage/joints/pin_b")
+    + geometry_prefix(
+    geometry_material(mat4_translation(joint_c) * axle,
+                      steel, 1.0, 0.35),
+    "linkage/joints/joint_c")
+    + geometry_prefix(
+    geometry_material(
+      mat4_translation(coupler_p) * geometry_sphere(0.045, 20.0, 14.0),
+      vec3(0.60, 0.05, 0.25), 1.0, 0.35, vec3(0.30, 0.0, 0.08)),
+    "linkage/joints/coupler_point");
+  geometry "linkage_joints" joint_parts;
+
+  // ---- notes: intent, target, search conditions, view ----
+  note "purpose"
+    "four-bar linkage; coupler point P carries a load along a straight top stroke and returns below";
+  note "target"
+    "crank 50..140 deg: P on horizontal segment y=0.70 relative to crank pivot, span 0.50 m, centre x=0.27; green guide line in scene";
+  note "search_initial"
+    "pre-search defaults coupler_len=0.90 rocker_len=0.90 coupler_alpha=0.60 coupler_beta=-0.15 miss the target (line RMS about 0.15 m); reproduce with --param";
+  note "search_conditions"
+    "tools/search.py experiments/exp_o_linkage_search.json: grid+pattern over coupler_len/rocker_len in [0.80,1.30] step 0.10, coupler_alpha in [0.25,0.75] step 0.10, coupler_beta in [-0.25,0.25] step 0.10; objective 4*err_line+err_span+err_center; constraints assembly_margin>=0.05, transmission_min>=0.30, span_m>=0.50, coupler_min_y>=0.03, coupler_max_y<=0.85, link lengths in [0.80,1.30]";
+  note "search_result"
+    "baked defaults coupler_len=1.20234375 rocker_len=1.1703125 coupler_alpha=0.40390625 coupler_beta=0.04453125; objective 0.13742 before search to 0.00443 after, line RMS 0.154 m to about 0.033 m, all constraints satisfied; full record in experiments/exp_o_linkage_search_result.json";
+  note "branch_and_layers"
+    "joint C is the branch left of B to D; crank/coupler/rocker run in z layers -0.075/0/+0.075 so links pass without interference";
+  note "view.camera" "azimuth=14 elevation=11 distance=4.0 target=0,0.80,0 fov=38";
+  note "view.sun" "azimuth=-40 elevation=38 color=1.2,1.05,0.85 ambient=0.30,0.36,0.48";
+  note "view.sky" "top=0.25,0.40,0.65 bottom=0.75,0.76,0.74";
+
+  // ---- asserts ----
+  assert "crank length exact"
+    abs(length(pin_b - pivot_a) - crank_len) < 0.0001;
+  assert "coupler length exact"
+    abs(length(joint_c - pin_b) - coupler_len) < 0.0001;
+  assert "rocker length exact"
+    abs(length(joint_c - pivot_d) - rocker_len) < 0.0001;
+  assert "coupler point rigid on coupler"
+    abs(length(coupler_p - pin_b)
+        - coupler_len * sqrt(coupler_alpha * coupler_alpha
+                             + coupler_beta * coupler_beta)) < 0.0001;
+  assert "assembles at every sampled crank angle"
+    scan.margin >= 0.05;
+  assert "transmission angle away from toggle"
+    scan.transmission >= 0.30;
+  assert "straight-stroke line RMS under 40 mm"
+    sqrt(err_line) < 0.040;
+  assert "straight-stroke span at least 0.50 m"
+    span_m >= 0.50;
+  assert "straight-stroke centre near x=0.27"
+    abs(center_x - 0.27) < 0.03;
+  assert "coupler point stays above pivot line"
+    scan.min_y >= 0.03;
+  assert "coupler point height bounded"
+    scan.max_y <= 0.85;
+  assert "coupler length in searched range"
+    coupler_len >= 0.80 && coupler_len <= 1.30;
+  assert "rocker length in searched range"
+    rocker_len >= 0.80 && rocker_len <= 1.30;
+  assert "crank and rocker layers do not interfere"
+    instances_penetration(crank_parts, rocker_parts) <= 0.0001;
+  assert "trajectory has 48 dots"
+    instances_count_shape(all_parts, "trajectory_dot") == 48.0;
+  assert "target guide present"
+    instances_count_shape(all_parts, "target_line") == 1.0
+      && instances_count_shape(all_parts, "target_tick") == 2.0;
+  assert "all instances materialed"
+    instances_unmaterialed_count(all_parts) == 0.0;
+  assert "all instances pathed"
+    instances_unpathed_count(all_parts) == 0.0;
+  assert "all joint faces materialed"
+    geometry_unmaterialed_face_count(joint_parts) == 0.0;
+  assert "all joint faces pathed"
+    geometry_unpathed_face_count(joint_parts) == 0.0;
+}

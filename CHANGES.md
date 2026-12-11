@@ -3604,3 +3604,28 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   最適化後にコンパウンド呼び出しが
   残らないことも毎回検証している。
 - 未決事項は DESIGN.md の「未決・要判断」参照。
+
+## 2026-12-12 v1.27 実験14：数値探索を使った制作
+
+- 制作担当エージェントに SPEC.md と lib/*.scene のみを渡し、
+  四節リンク機構のリンク長調整を tools/search.py で解く
+  課題を実施（experiments/exp_o_linkage_search.scene＋
+  探索宣言・結果JSON）。カップラ点のD字軌道を目標に
+  4パラメータを探索し、6,897評価・約12秒で objective
+  0.13742→0.00443（直線RMS 154mm→33.2mm）、制約9件
+  全て充足、assert 20件・note 9件、決定的（再実行で
+  完全一致）。詳細は EXPERIMENTS.md 実験14。
+- 最大の摩擦は探索宣言JSONのスキーマがSPECに無いこと
+  （黒箱探査約35回）。SPEC の数値探索節にスキーマ全体・
+  refine の意味論・結果JSON・終了コード・assert失敗と
+  実行可能性判定の関係を明記。preview_gif の -o / --strip
+  もSPECに追記。
+- tools/search.py の小さい不整合を修正：--help 追加、
+  宣言の厳密検証（未知キー・型・範囲は status error
+  JSON＋終了コード2。従来は未知キー黙殺と traceback が
+  混在）、feasible_count の二重計上（精密化の再訪点を
+  候補として数え直し evaluations を上回っていた。
+  重複排除で修正し実験14の結果JSONを再生成、best不変）。
+- 検証追加：探索検証26→33件（feasible_count の上限、
+  宣言の厳密検証5件、--help）。言語テスト317ケース
+  全合格、言語・ランタイム無変更。

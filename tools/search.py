@@ -226,10 +226,15 @@ def run_search(spec, scene_path, build=True):
     evaluator = Evaluator(exe, spec.get("fixed_params", {}),
                           spec.get("time"))
     candidates = []
+    seen = set()
     errors = 0
 
     def consider(values):
         nonlocal errors
+        key = tuple(values)
+        if key in seen:
+            return None  # already a candidate; do not recount
+        seen.add(key)
         params = tuple(zip(names, values))
         result = evaluator.evaluate(params)
         if result["error"] is not None:
@@ -327,32 +332,121 @@ def run_search(spec, scene_path, build=True):
     }
 
 
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and math.isfinite(v)
+
+
+def _check_keys(obj, allowed, where):
+    if not isinstance(obj, dict):
+        raise ValueError(f"{where} must be an object")
+    unknown = sorted(set(obj) - set(allowed))
+    if unknown:
+        raise ValueError(
+            f"{where} has unknown key(s) {unknown}; "
+            f"allowed: {sorted(allowed)}")
+
+
 def validate_spec(spec):
+    _check_keys(spec, ("scene", "params", "fixed_params", "time",
+                       "constraints", "objective", "refine",
+                       "max_evaluations"), "spec")
     for key in ("scene", "params", "constraints", "objective"):
         if key not in spec:
             raise ValueError(f"spec is missing {key!r}")
-    if not spec["params"]:
-        raise ValueError("spec params must not be empty")
+    if not isinstance(spec["scene"], str) or not spec["scene"]:
+        raise ValueError("spec scene must be a non-empty string")
+    if not isinstance(spec["params"], dict) or not spec["params"]:
+        raise ValueError("spec params must be a non-empty object")
     for name, p in spec["params"].items():
+        _check_keys(p, ("min", "max", "step"), f"param {name!r}")
         for key in ("min", "max", "step"):
             if key not in p:
                 raise ValueError(f"param {name!r} is missing {key!r}")
+            if not _is_number(p[key]):
+                raise ValueError(
+                    f"param {name!r} {key} must be a finite number")
+        if p["step"] <= 0:
+            raise ValueError(f"param {name!r} step must be positive")
+        if p["min"] > p["max"]:
+            raise ValueError(f"param {name!r} min must be <= max")
+    fixed = spec.get("fixed_params", {})
+    if not isinstance(fixed, dict) or not all(
+            _is_number(v) for v in fixed.values()):
+        raise ValueError(
+            "fixed_params must be an object of finite numbers")
+    if "time" in spec and not _is_number(spec["time"]):
+        raise ValueError("time must be a finite number")
+    if not isinstance(spec["constraints"], list):
+        raise ValueError("constraints must be a list")
     for c in spec["constraints"]:
+        _check_keys(c, ("output", "op", "value"), "constraint")
+        if not isinstance(c.get("output"), str) or not c["output"]:
+            raise ValueError(f"constraint output must be a name: {c}")
         if c.get("op") not in OPS:
             raise ValueError(f"constraint op must be one of {OPS}: {c}")
-    if not spec["objective"].get("terms"):
-        raise ValueError("objective.terms must not be empty")
+        if not _is_number(c.get("value")):
+            raise ValueError(
+                f"constraint value must be a finite number: {c}")
+    _check_keys(spec["objective"], ("terms",), "objective")
+    terms = spec["objective"].get("terms")
+    if not isinstance(terms, list) or not terms:
+        raise ValueError("objective.terms must be a non-empty list")
+    for term in terms:
+        _check_keys(term, ("output", "weight"), "objective term")
+        if not isinstance(term.get("output"), str) \
+                or not term["output"]:
+            raise ValueError(
+                f"objective term output must be a name: {term}")
+        if "weight" in term and not _is_number(term["weight"]):
+            raise ValueError(
+                f"objective term weight must be finite: {term}")
+    refine = spec.get("refine", {})
+    _check_keys(refine, ("rounds", "factor"), "refine")
+    rounds = refine.get("rounds", 0)
+    if not isinstance(rounds, int) or isinstance(rounds, bool) \
+            or rounds < 0:
+        raise ValueError("refine.rounds must be a non-negative int")
+    factor = refine.get("factor", 0.25)
+    if not _is_number(factor) or not 0.0 < factor < 1.0:
+        raise ValueError("refine.factor must be in (0, 1)")
+    max_evals = spec.get("max_evaluations", 20000)
+    if not isinstance(max_evals, int) \
+            or isinstance(max_evals, bool) or max_evals <= 0:
+        raise ValueError("max_evaluations must be a positive int")
+
+USAGE = """usage: search.py <spec.json>
+
+Numeric search over scene parameters. The spec JSON declares:
+  scene          path to the .scene file (relative to repo root)
+  params         {name: {min, max, step}} searched parameters
+  fixed_params   {name: value} held constant (optional)
+  time           evaluation time (optional)
+  constraints    [{output, op, value}] hard constraints on
+                 named outputs; op one of <= >= < > ==
+  objective      {terms: [{output, weight}]} weighted sum,
+                 minimized among feasible candidates
+  refine         {rounds, factor} pattern-search refinement
+                 (optional; factor default 0.25, step shrinks
+                 by factor each round, walking while improving)
+  max_evaluations  safety bound (optional, default 20000)
+
+Result JSON on stdout. Exit: 0 feasible, 1 infeasible_in_grid,
+2 spec/tool error. See SPEC.md numeric search section."""
 
 
 def main(argv):
-    if len(argv) < 2:
-        print("usage: search.py <spec.json>", file=sys.stderr)
+    if len(argv) == 2 and argv[1] in ("-h", "--help"):
+        print(USAGE)
+        return 0
+    if len(argv) != 2:
+        print(USAGE, file=sys.stderr)
         return 2
-    with open(argv[1]) as f:
-        spec = json.load(f)
     try:
+        with open(argv[1]) as f:
+            spec = json.load(f)
         validate_spec(spec)
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         print(json.dumps({"status": "error", "error": str(e)}))
         return 2
     scene_path = spec["scene"]

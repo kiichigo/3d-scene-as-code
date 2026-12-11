@@ -86,6 +86,8 @@ check(result["evaluations"] ==
       result["grid_evaluations"] + result["refine_evaluations"],
       "evaluation accounting")
 check(result["feasible_count"] > 0, "feasible candidates exist")
+check(result["feasible_count"] <= result["evaluations"],
+      "feasible_count never exceeds evaluations (v1.27 dedupe)")
 
 # determinism: same spec, same best (cache-warm build aside)
 again = search.run_search(
@@ -126,5 +128,31 @@ summary_vals = [ln for ln in vals_only.stdout.splitlines()
 check(summary_full == summary_vals and summary_full,
       "summary counts unchanged under --values-only")
 check(vals_only.returncode == 0, "baked pose asserts pass")
+
+# --- unit: spec validation is strict (v1.27, experiment 14) ---
+def spec_error(mutate):
+    bad = json.loads(json.dumps(trial))
+    mutate(bad)
+    try:
+        search.validate_spec(bad)
+    except ValueError:
+        return True
+    return False
+
+
+check(spec_error(lambda b: b.update(bogus=1)),
+      "unknown top-level key rejected")
+check(spec_error(lambda b: b["refine"].update(bogus=1)),
+      "unknown refine key rejected")
+check(spec_error(lambda b: b.update(objective={"terms": "x"})),
+      "malformed objective.terms rejected, not traceback")
+check(spec_error(lambda b: b["params"]["chair_x"].update(step=0)),
+      "non-positive step rejected")
+check(not spec_error(lambda b: None), "trial spec itself is valid")
+help_run = subprocess.run(
+    [sys.executable, os.path.join(ROOT, "tools", "search.py"),
+     "--help"], capture_output=True, text=True)
+check(help_run.returncode == 0 and "usage:" in help_run.stdout,
+      "search.py --help prints usage")
 
 print(f"search tests: {passed} passed")

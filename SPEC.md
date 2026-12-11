@@ -3845,6 +3845,41 @@ python3 dcc.py run examples/search_room.scene --values-only
 # 固定値は前者）。実例は部屋に椅子1脚を置く
 # examples/search_room.scene + examples/search_room.json
 python3 tools/search.py examples/search_room.json
+#
+# 探索宣言JSONのスキーマ（v1.27で明記。未知キー・型違いは
+# エラーで、綴りミスは黙って無視されない）：
+#   {
+#     "scene": "examples/search_room.scene",
+#     "params": {"chair_x": {"min": -2.0, "max": 2.0,
+#                            "step": 0.25}, ...},
+#     "fixed_params": {"detail": 0.5},   // 任意、固定値
+#     "time": 0.0,                       // 任意、評価時刻
+#     "constraints": [{"output": "pen_furniture",
+#                      "op": "<=", "value": 0.0001}, ...],
+#     "objective": {"terms": [{"output": "dist_desired",
+#                              "weight": 1.0}, ...]},
+#     "refine": {"rounds": 2, "factor": 0.25},  // 任意
+#     "max_evaluations": 20000           // 任意、安全上限
+#   }
+# params は探索対象のシーンパラメータ（min/max/step 必須、
+# step > 0）。constraints は名前付き output への不等式で
+# op は <= >= < > == のいずれか。objective は名前付き
+# output の重み付き和で、制約を満たす候補の中で最小化する
+# （weight 省略時 1.0）。refine はグリッド最良点の周りの
+# パターン探索で、round ごとに刻みが factor 倍（既定0.25、
+# (0,1)）に縮み、各刻みで改善する間は歩き続ける。評価回数
+# は次元と地形次第で事前には読めない（max_evaluations が
+# 安全上限）。候補の assert 失敗は結果の assert_failures に
+# 数えるだけで実行可能性の判定には入らない（判定は
+# constraints のみ。assert は焼き込み後の姿勢を固定する
+# ためのもので、探索中の候補が落とすのは通常）。結果JSONは
+# status（feasible / infeasible_in_grid / error）・best
+# （params・objective・制約ごとの actual/violation/
+# satisfied・assert_failures）・evaluations /
+# grid_evaluations / refine_evaluations / feasible_count・
+# elapsed_s / eval_ms_median / stop_reason・top（上位5候補）。
+# 終了コードは 0=feasible、1=infeasible_in_grid、2=宣言/
+# 道具エラー。--help で同じ要約が出る。
 
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結
@@ -3985,6 +4020,9 @@ python3 tools/render.py build/uv_projections_crate_baked.glb
 # geometry出力のすべてを描く。v1.15でgeometry主体シーンも対象）
 python3 tools/preview_gif.py examples/pendulum.scene
 python3 tools/preview_gif.py experiments/exp_m_karakuri.scene --frames 49 --dt 0.25
+# 出力先は -o（既定 build/<シーン名>.gif）、--strip で
+# フレーム帯PNGも出せる
+python3 tools/preview_gif.py examples/pendulum.scene -o build/pendulum.gif --strip build/pendulum_strip.png
 
 # シミュレーション（二重振り子）: 任意時刻評価とキャッシュ統計
 python3 dcc.py run examples/double_pendulum.scene --time 10 --sim-stats

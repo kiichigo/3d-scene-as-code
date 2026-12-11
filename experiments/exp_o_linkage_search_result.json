@@ -1,0 +1,525 @@
+{
+  "status": "feasible",
+  "scene": "experiments/exp_o_linkage_search.scene",
+  "best": {
+    "params": {
+      "coupler_alpha": 0.4039062500000001,
+      "coupler_beta": 0.04453125000000007,
+      "coupler_len": 1.2023437500000012,
+      "rocker_len": 1.1703125000000023
+    },
+    "objective": 0.0044262996949,
+    "total_violation": 0.0,
+    "constraints": [
+      {
+        "output": "assembly_margin",
+        "op": ">=",
+        "value": 0.05,
+        "actual": 0.387968838,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "transmission_min",
+        "op": ">=",
+        "value": 0.3,
+        "actual": 0.35489431,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "span_m",
+        "op": ">=",
+        "value": 0.5,
+        "actual": 0.559709191,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "coupler_min_y",
+        "op": ">=",
+        "value": 0.03,
+        "actual": 0.103973486,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "coupler_max_y",
+        "op": "<=",
+        "value": 0.85,
+        "actual": 0.737647057,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "link_coupler",
+        "op": ">=",
+        "value": 0.8,
+        "actual": 1.2023437,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "link_coupler",
+        "op": "<=",
+        "value": 1.3,
+        "actual": 1.2023437,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "link_rocker",
+        "op": ">=",
+        "value": 0.8,
+        "actual": 1.17031252,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "link_rocker",
+        "op": "<=",
+        "value": 1.3,
+        "actual": 1.17031252,
+        "violation": 0.0,
+        "satisfied": true
+      }
+    ],
+    "assert_failures": 0
+  },
+  "top": [
+    {
+      "params": {
+        "coupler_alpha": 0.4039062500000001,
+        "coupler_beta": 0.04453125000000007,
+        "coupler_len": 1.2023437500000012,
+        "rocker_len": 1.1703125000000023
+      },
+      "objective": 0.0044262996949,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "assembly_margin",
+          "op": ">=",
+          "value": 0.05,
+          "actual": 0.387968838,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "transmission_min",
+          "op": ">=",
+          "value": 0.3,
+          "actual": 0.35489431,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "span_m",
+          "op": ">=",
+          "value": 0.5,
+          "actual": 0.559709191,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_min_y",
+          "op": ">=",
+          "value": 0.03,
+          "actual": 0.103973486,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_max_y",
+          "op": "<=",
+          "value": 0.85,
+          "actual": 0.737647057,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.2023437,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.2023437,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "coupler_alpha": 0.4039062500000001,
+        "coupler_beta": 0.04453125000000007,
+        "coupler_len": 1.2027343750000012,
+        "rocker_len": 1.1703125000000023
+      },
+      "objective": 0.0044263039551,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "assembly_margin",
+          "op": ">=",
+          "value": 0.05,
+          "actual": 0.387578189,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "transmission_min",
+          "op": ">=",
+          "value": 0.3,
+          "actual": 0.354810417,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "span_m",
+          "op": ">=",
+          "value": 0.5,
+          "actual": 0.559838057,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_min_y",
+          "op": ">=",
+          "value": 0.03,
+          "actual": 0.104153357,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_max_y",
+          "op": "<=",
+          "value": 0.85,
+          "actual": 0.737650454,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.20273435,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.20273435,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "coupler_alpha": 0.4039062500000001,
+        "coupler_beta": 0.04492187500000007,
+        "coupler_len": 1.2027343750000012,
+        "rocker_len": 1.1703125000000023
+      },
+      "objective": 0.0044263671981,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "assembly_margin",
+          "op": ">=",
+          "value": 0.05,
+          "actual": 0.387578189,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "transmission_min",
+          "op": ">=",
+          "value": 0.3,
+          "actual": 0.354810417,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "span_m",
+          "op": ">=",
+          "value": 0.5,
+          "actual": 0.559858739,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_min_y",
+          "op": ">=",
+          "value": 0.03,
+          "actual": 0.104140565,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_max_y",
+          "op": "<=",
+          "value": 0.85,
+          "actual": 0.738006413,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.20273435,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.20273435,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "coupler_alpha": 0.40429687500000006,
+        "coupler_beta": 0.04453125000000007,
+        "coupler_len": 1.201953125000001,
+        "rocker_len": 1.1703125000000023
+      },
+      "objective": 0.0044264003187,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "assembly_margin",
+          "op": ">=",
+          "value": 0.05,
+          "actual": 0.388359368,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "transmission_min",
+          "op": ">=",
+          "value": 0.3,
+          "actual": 0.354977638,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "span_m",
+          "op": ">=",
+          "value": 0.5,
+          "actual": 0.559601784,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_min_y",
+          "op": ">=",
+          "value": 0.03,
+          "actual": 0.104262903,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_max_y",
+          "op": "<=",
+          "value": 0.85,
+          "actual": 0.737950206,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.20195317,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.20195317,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "coupler_alpha": 0.4035156250000001,
+        "coupler_beta": 0.04492187500000007,
+        "coupler_len": 1.2027343750000012,
+        "rocker_len": 1.1703125000000023
+      },
+      "objective": 0.004426415507199999,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "assembly_margin",
+          "op": ">=",
+          "value": 0.05,
+          "actual": 0.387578189,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "transmission_min",
+          "op": ">=",
+          "value": 0.3,
+          "actual": 0.354810417,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "span_m",
+          "op": ">=",
+          "value": 0.5,
+          "actual": 0.559837341,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_min_y",
+          "op": ">=",
+          "value": 0.03,
+          "actual": 0.10367091,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "coupler_max_y",
+          "op": "<=",
+          "value": 0.85,
+          "actual": 0.737699807,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.20273435,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_coupler",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.20273435,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": ">=",
+          "value": 0.8,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "link_rocker",
+          "op": "<=",
+          "value": 1.3,
+          "actual": 1.17031252,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    }
+  ],
+  "evaluations": 6897,
+  "grid_evaluations": 1296,
+  "refine_evaluations": 5601,
+  "feasible_count": 5906,
+  "evaluation_errors": 0,
+  "elapsed_s": 11.646106901999929,
+  "eval_ms_median": 1.473282000006293,
+  "stop_reason": "refinement move bound reached",
+  "note": "bake best.params into the scene and keep the search conditions as note/assert"
+}

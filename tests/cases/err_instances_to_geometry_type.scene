@@ -1,0 +1,3 @@
+scene {
+  geometry instances_to_geometry(geometry_box(vec3(1.0, 1.0, 1.0)));
+}

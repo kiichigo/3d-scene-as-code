@@ -1,0 +1,79 @@
+// instances_to_geometry (v0.59): bake a part set into a mesh.
+// Each element's unit box becomes 8 vertices / 12 faces under its
+// transform; explicit materials become per-face slots (deduped),
+// unmaterialed elements slot -1; shape names / paths are dropped.
+// Box parts then merge with mesh parts into one geometry that a
+// single set of queries covers.
+scene {
+  // A: 2 x 1 x 0.5 box at the origin, red material (volume 1)
+  let a = instances_prefix(
+    instances_one_material("slab",
+      mat4_scale(vec3(2.0, 1.0, 0.5)),
+      vec3(0.8, 0.2, 0.1), 1.0, 0.3),
+    "garden/slab");
+  // B: mirrored box (negative determinant), emissive material,
+  // centre (3, 0, 0), extents 1 x 2 x 1 (volume 2)
+  let b = instances_one_material("lamp",
+    mat4_translation(vec3(3.0, 0.0, 0.0))
+      * mat4_scale(vec3(-1.0, 2.0, 1.0)),
+    vec3(0.1, 0.1, 0.1), 1.0, 0.6, vec3(2.0, 1.0, 0.5));
+  // C: unmaterialed unit box at (0, 2, 0) (volume 1)
+  let c = instances_one("plain",
+    mat4_translation(vec3(0.0, 2.0, 0.0)));
+  let parts = a + b + c;
+
+  let mesh = instances_to_geometry(parts);
+  output geometry_vertex_count(mesh);          // 24 = 3 * 8
+  output geometry_face_count(mesh);            // 36 = 3 * 12
+  output geometry_volume(mesh);                // 4 = 1 + 2 + 1
+  output geometry_material_face_count(mesh);   // 24
+  output geometry_unmaterialed_face_count(mesh); // 12 (plain)
+  output geometry_bounds_min(mesh);            // (-1, -1, -0.5)
+  output geometry_bounds_max(mesh);            // (3.5, 2.5, 0.5)
+  assert "baked boxes are watertight" geometry_closed(mesh);
+  // the mesh bounds are the part-set bounds: same unit boxes
+  assert "bounds agree with instances_bounds"
+    abs(geometry_bounds_min(mesh).x
+        - instances_bounds_min(parts).x) < 0.000001
+    && abs(geometry_bounds_max(mesh).y
+        - instances_bounds_max(parts).y) < 0.000001;
+  // material coverage carries over: 2 of 3 elements materialed
+  // becomes 24 of 36 faces materialed
+  assert "coverage scales by 12 faces per element"
+    geometry_unmaterialed_face_count(mesh)
+      == 12.0 * instances_unmaterialed_count(parts);
+
+  // merge with a mesh part: one geometry, one query set
+  let ball = geometry_material(
+    mat4_translation(vec3(0.0, 3.5, 0.0))
+      * geometry_sphere(0.5, 8.0, 4.0),
+    vec3(0.1, 0.4, 0.2), 1.0, 0.5);
+  let combined = mesh + ball;
+  output geometry_face_count(combined);        // 36 + 48 = 84
+  output geometry_material_face_count(combined); // 24 + 48 = 72
+  output geometry_bounds_max(combined).y;      // 4 (ball top)
+  assert "only the plain box is unmaterialed"
+    geometry_unmaterialed_face_count(combined) == 12.0;
+  assert "combined is watertight" geometry_closed(combined);
+
+  // empty set bakes to the empty geometry
+  let empty = instances_to_geometry(instances_empty());
+  output geometry_vertex_count(empty);         // 0
+  output geometry_face_count(empty);           // 0
+  output geometry_volume(empty);               // 0
+  assert "empty is not closed" !geometry_closed(empty);
+
+  // same material on two elements dedupes to one table entry
+  let twins = instances_color(
+    instances_one("twin", mat4_identity())
+      + instances_one("twin",
+          mat4_translation(vec3(2.0, 0.0, 0.0))),
+    vec3(0.3, 0.3, 0.9));
+  let twin_mesh = instances_to_geometry(twins);
+  output geometry_material_face_count(twin_mesh); // 24
+  assert "twin volume" abs(geometry_volume(twin_mesh) - 2.0)
+    < 0.000001;
+
+  geometry "parts_mesh" mesh;
+  geometry "twin_mesh" twin_mesh;
+}

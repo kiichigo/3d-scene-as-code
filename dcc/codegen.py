@@ -202,6 +202,7 @@ class Codegen:
             "declare float @rt_instances_count(ptr)",
             "declare float @rt_instances_material_count(ptr)",
             "declare float @rt_instances_unmaterialed_count(ptr)",
+            "declare ptr @rt_instances_to_geometry(ptr)",
             "declare ptr @rt_instances_filter(ptr, ptr)",
             "declare ptr @rt_instances_without(ptr, ptr)",
             "declare ptr @rt_instances_rename(ptr, ptr, ptr)",
@@ -1809,6 +1810,12 @@ class Codegen:
                 else:
                     call += ", float 0.0, float 0.0, float 0.0"
             fb.emit(call + ")")
+            return t
+        if name == "instances_to_geometry":
+            # (instances) -> geometry (v0.59): bake unit boxes
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_instances_to_geometry"
+                    f"(ptr {args[0]})")
             return t
         if name in ("instances_empty", "splats_empty", "geometry_empty",
                     "field_empty"):

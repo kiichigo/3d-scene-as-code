@@ -3008,6 +3008,79 @@ RtGeometry *rt_geometry_box(float sx, float sy, float sz) {
     return gb_finish(&b);
 }
 
+/* instances_to_geometry(a) -> geometry (v0.59): bake a part set
+ * into a mesh. Each element is the unit box (-0.5..0.5) under its
+ * transform -- the same box instances_bounds / the views use --
+ * emitted as 8 vertices / 12 faces in element order, with the
+ * geometry_box corner/face convention. Mirror transforms
+ * (negative determinant) flip the winding, as in
+ * rt_geometry_transform, so outward stays outward and the signed
+ * volume is the sum of |det| over elements. Explicit element
+ * materials become per-face slots over the deduplicated material
+ * table (emissive included); unmaterialed elements get slot -1.
+ * Shape names and provenance paths are dropped: geometry has no
+ * per-face name, so an unmaterialed part loses its shape-name
+ * palette colour and falls back to the geometry name colour in
+ * the views. Assert material coverage before converting when
+ * that matters (instances_unmaterialed_count). This is the
+ * one-way bridge that lets box parts merge with mesh parts
+ * (sphere / lathe / ...) into a single geometry value that one
+ * set of queries (bounds / volume / closed / material coverage)
+ * and one export cover; there is no geometry -> instances. */
+RtGeometry *rt_instances_to_geometry(RtInstances *a) {
+    RtGeometry *g = geometry_alloc(a->count * 8, a->count * 12);
+    static const int faces[6][4] = {
+        {0, 1, 3, 2}, {4, 6, 7, 5}, {0, 4, 5, 1},
+        {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 5, 7, 3},
+    };
+    for (int e = 0; e < a->count; e++) {
+        const RtInst *it = &a->items[e];
+        const float *m = it->m;
+        float *verts = &g->verts[3 * 8 * e];
+        /* corner index bits: x*4 + y*2 + z, as in rt_geometry_box */
+        for (int i = 0; i < 8; i++) {
+            float p[3] = {(i & 4) ? 0.5f : -0.5f,
+                          (i & 2) ? 0.5f : -0.5f,
+                          (i & 1) ? 0.5f : -0.5f};
+            for (int row = 0; row < 3; row++) {
+                float acc = m[12 + row];
+                for (int col = 0; col < 3; col++)
+                    acc += m[col * 4 + row] * p[col];
+                verts[3 * i + row] = acc;
+            }
+        }
+        float det =
+            m[0] * (m[5] * m[10] - m[9] * m[6]) -
+            m[4] * (m[1] * m[10] - m[9] * m[2]) +
+            m[8] * (m[1] * m[6] - m[5] * m[2]);
+        int slot = -1;
+        if (it->has_material)
+            slot = geometry_add_material(
+                g, material_make(it->color[0], it->color[1],
+                                 it->color[2], it->opacity,
+                                 it->roughness, it->emissive[0],
+                                 it->emissive[1], it->emissive[2]));
+        int base = 8 * e;
+        int *out_faces = &g->faces[3 * 12 * e];
+        for (int i = 0; i < 6; i++) {
+            int quad[4] = {base + faces[i][0], base + faces[i][1],
+                           base + faces[i][2], base + faces[i][3]};
+            /* triangles (0,1,2) and (0,2,3), as gb_quad; mirror
+             * flips each triangle's winding */
+            int tri[2][3] = {{quad[0], quad[1], quad[2]},
+                             {quad[0], quad[2], quad[3]}};
+            for (int t = 0; t < 2; t++) {
+                int f = 2 * i + t;
+                out_faces[3 * f] = tri[t][0];
+                out_faces[3 * f + 1] = det < 0 ? tri[t][2] : tri[t][1];
+                out_faces[3 * f + 2] = det < 0 ? tri[t][1] : tri[t][2];
+                g->face_mat[12 * e + f] = slot;
+            }
+        }
+    }
+    return g;
+}
+
 RtGeometry *rt_geometry_sphere(float radius, float segments, float rings) {
     int seg = seg_count(segments, 3);
     int rng = seg_count(rings, 2);

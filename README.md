@@ -8,15 +8,15 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.58、2026-12-11）
+## 現在地（v0.59、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン58件（v0.1〜v0.58）を積んだ時点の整理。
+マイルストーン59件（v0.1〜v0.59）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` / `instances` /
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/ 配列（`f32[]` 等）。
-  組み込み136本（全一覧は SPEC.md）。
+  組み込み137本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)`、由来パス（番号セグメント形と、読みやすい
   `chair1` 形の番号付き命名 v0.55）と部分差し替え、構造的差分、干渉チェック、接続座標系、
@@ -25,7 +25,8 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   意味的注釈（note）、
   前提条件（require）。lib には椅子・机・階段・部屋・壁・IK
   （6DOF含む）・スキニング・クランク機構・布シミュレーション・
-  地面パッチと接地の定型（v0.58）等。
+  地面パッチと接地の定型（v0.58）、箱部品の geometry 化
+  （instances_to_geometry、v0.59）等。
 - 出口：USD（USDA、pxr実検証済み。Maya / UE の共通分母）、
   glTF 2.0（GLB、UE / Unity 向け）、OBJ（.mtl付き）、
   PLY（3DGS形式）。プロシージャルはベイク前提で、
@@ -39,7 +40,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修、未踏ドメインの新規制作＝日本庭園）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト237ケース全合格＋ツール検証群
+- 規模：言語テスト239ケース全合格＋ツール検証群
   （USD / glTF / OBJ / PLY / レンダラ / 差分 / 干渉 /
   キャッシュ等）。コンパイラ＋ツール＋ランタイム約13,500行、
   シーンプログラム（lib / examples / experiments）約6,900行。
@@ -158,6 +159,12 @@ python3 tools/render.py examples/emissive.scene
 # 高さを再述せず接地、post は地面に立つ棒（埋め込み可、
 # 傾いても最低角が地面下へ出ない）
 python3 tools/render.py examples/grounding.scene
+
+# instances の geometry 化（v0.59）: instances_to_geometry で
+# 箱部品をメッシュにベイクし、メッシュ部品と1つの geometry に
+# マージして検証・出力も一系統に。形状名・由来パスは落ちるので
+# ベイク前に材質カバレッジを assert するのが定型
+python3 tools/render.py examples/garden_mesh.scene --no-ground
 python3 tools/preview_iso.py examples/materials.scene
 python3 tools/export_usd.py examples/materials.scene
 
@@ -351,7 +358,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全136本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全137本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、
@@ -361,6 +368,7 @@ scene {
   one_material/material/color/emissive（色・不透明度・粗さ・発光、
   v0.37/v0.57）、
   material_count/unmaterialed_count（材質カバレッジ、v0.49）、
+  to_geometry（箱部品のメッシュ化、v0.59）、
   overlap/penetration/overlap_depth（部品ペアAABB干渉、接触は除く）、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
   （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、

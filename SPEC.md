@@ -938,6 +938,45 @@ let spiral = rail_gold + post_matte;  // 両方の材質が残る
 マットなテラコッタ、螺旋チューブ＋柱のマージ、ガラス球＋
 材質なし台座）。
 
+### instances の geometry 化（v0.59）
+
+`instances_to_geometry(parts) -> geometry` は部品集合を
+メッシュにベイクする。各要素の単位箱（-0.5〜0.5、
+`instances_bounds` やビューが使うのと同じ箱）が要素の
+トランスフォームの下で8頂点・12面になり、要素順に並ぶ。
+鏡像トランスフォーム（行列式が負）では面の巻き方向が反転し
+外向きが保たれる（`geometry_transform` と同じ規則）ので、
+符号付き体積は要素ごとの |行列式| の和になる。明示材質は
+面ごとの材質スロットになる（完全一致する材質は重複排除、
+発光含む）。材質なしの要素はスロット -1。
+
+**形状名と由来パスは落ちる**：geometry には面ごとの名前が
+無いため、材質なし部品は形状名色を失い geometry 名色に
+落ちる。色が重要ならベイク前にカバレッジを assert する
+（`instances_unmaterialed_count(parts) == 0.0`）。
+空集合は空メッシュ。逆方向（geometry → instances）は無い。
+
+用途は箱部品とメッシュ部品（球・回転体・掃引等、箱では
+書けない形）の混在シーンを一系統で検証・出力すること：
+
+```text
+assert "coverage before bake"
+  instances_unmaterialed_count(box_parts) == 0.0;
+let whole = instances_to_geometry(box_parts) + mesh_parts;
+assert "fully materialed" geometry_unmaterialed_face_count(whole) == 0.0;
+assert "watertight" geometry_closed(whole);
+geometry "garden" whole;
+```
+
+ベイク後の問い合わせは geometry 側（bounds / volume /
+closed / 材質カバレッジ）で統一され、出力も1つの geometry
+になる。箱同士の干渉チェック（`instances_penetration` 等）は
+ベイク前の instances 値に対して行う（メッシュ部品との干渉
+問い合わせは無い）。著者側の値は分けたままでよい：統一
+されるのは検証と出力の形だけである。実例は
+`examples/garden_mesh.scene`（石灯籠の笠＝回転体・宝珠＝球・
+松の幹＝掃引・葉＝潰した球と、箱部品の砂利・垣根・灯籠本体）。
+
 ### スキニング（頂点ウェイトによるメッシュ変形、v0.31）
 
 線形ブレンドスキニングを値の操作として書く。意味は明示的で、
@@ -1321,6 +1360,7 @@ instances_emissive(a, emissive: vec3) -> instances
     // 無ければ黒 / 1 / 0.6 の純粋な発光体）
 instances_material_count(a) -> f32     // 明示材質を持つ要素数（v0.49）
 instances_unmaterialed_count(a) -> f32 // 形状名色に落ちる要素数
+instances_to_geometry(a) -> geometry   // 箱部品をメッシュにベイク（v0.59）
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32

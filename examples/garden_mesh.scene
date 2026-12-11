@@ -1,0 +1,149 @@
+// instances -> geometry bake (v0.59): box parts and mesh parts
+// in one scene, verified as one geometry.
+//
+// Motivation (experiment 6, Japanese garden): material coverage
+// and interference checks existed in two parallel systems --
+// instances_* queries for box parts, geometry_* queries for
+// meshes -- so the author avoided geometry entirely, and shapes
+// a box cannot say (a lantern cap's warped eave, the jewel on
+// top, pine foliage) went unbuilt.
+//
+// instances_to_geometry(parts) bakes each element's unit box
+// into 8 vertices / 12 faces under its transform. Explicit
+// materials become per-face slots; shape names and provenance
+// paths are dropped (geometry has no per-face name), so assert
+// material coverage BEFORE baking if shape-name colours matter.
+// After the bake, box parts merge with mesh parts into a single
+// geometry value: one bounds / volume / closed / coverage query
+// set, one export. The authoring values stay separate -- only
+// the verification and the emitted form are unified.
+//
+// This scene: a garden corner. Gravel, fence and the lantern
+// body are box parts (instances); the lantern cap (lathe), jewel
+// (sphere), pine trunk (sweep tube), foliage (flattened
+// spheres) and stepping stones (cylinders) are mesh parts
+// (geometry). The emitted form is the single baked geometry.
+
+compound lantern_boxes() -> (parts: instances) {
+  let stone = vec3(0.32, 0.33, 0.35);
+  let base = instances_one_material("lantern_base",
+    mat4_translation(vec3(0.0, 0.06, 0.0))
+      * mat4_scale(vec3(0.52, 0.12, 0.52)), stone, 1.0, 0.95);
+  let pillar = instances_one_material("lantern_pillar",
+    mat4_translation(vec3(0.0, 0.45, 0.0))
+      * mat4_scale(vec3(0.20, 0.66, 0.20)), stone, 1.0, 0.95);
+  let platform = instances_one_material("lantern_platform",
+    mat4_translation(vec3(0.0, 0.82, 0.0))
+      * mat4_scale(vec3(0.46, 0.09, 0.46)), stone, 1.0, 0.95);
+  let core = instances_emissive(
+    instances_one("lantern_fire",
+      mat4_translation(vec3(0.0, 1.00, 0.0))
+        * mat4_scale(vec3(0.30, 0.26, 0.30))),
+    vec3(2.4, 1.5, 0.6));
+  let posts = collect i in range(4) {
+    let sx = if mod(f32(i), 2.0) < 1.0 { -1.0 } else { 1.0 };
+    let sz = if f32(i) < 2.0 { -1.0 } else { 1.0 };
+    instances_one_material("lantern_post",
+      mat4_translation(vec3(sx * 0.17, 1.00, sz * 0.17))
+        * mat4_scale(vec3(0.07, 0.30, 0.07)), stone, 1.0, 0.95)
+  };
+  return base + pillar + platform + core + posts;
+}
+
+scene {
+  note "bake" "box parts verified unified with mesh parts after instances_to_geometry";
+
+  // ---- box parts (instances) ----
+  let gravel = instances_one_material("gravel_ground",
+    mat4_translation(vec3(0.0, -0.05, 0.0))
+      * mat4_scale(vec3(7.0, 0.1, 5.0)),
+    vec3(0.55, 0.53, 0.48), 1.0, 1.0);
+  let fence_posts = collect i in range(9) {
+    instances_one_material("fence_post",
+      mat4_translation(vec3(-3.0 + f32(i) * 0.75, 0.55, -2.1))
+        * mat4_scale(vec3(0.07, 1.1, 0.07)),
+      vec3(0.45, 0.38, 0.22), 1.0, 0.9)
+  };
+  let fence_rails =
+    instances_one_material("fence_rail",
+      mat4_translation(vec3(0.0, 0.85, -2.05))
+        * mat4_scale(vec3(6.2, 0.06, 0.04)),
+      vec3(0.40, 0.33, 0.19), 1.0, 0.9)
+    + instances_one_material("fence_rail",
+      mat4_translation(vec3(0.0, 0.45, -2.05))
+        * mat4_scale(vec3(6.2, 0.06, 0.04)),
+      vec3(0.40, 0.33, 0.19), 1.0, 0.9);
+  let lantern = instances_prefix(
+    mat4_translation(vec3(-1.7, 0.0, -0.7)) * lantern_boxes().parts,
+    "garden/lantern");
+  let box_parts = gravel + fence_posts + fence_rails + lantern;
+
+  // ---- mesh parts (geometry) ----
+  let stone = vec3(0.32, 0.33, 0.35);
+  // lantern cap: lathe with a flared eave, base at y = 1.13
+  let cap = geometry_material(
+    mat4_translation(vec3(-1.7, 1.13, -0.7))
+      * geometry_lathe_profile(
+          [vec3(0.30, 0.00, 0.0), vec3(0.46, 0.04, 0.0),
+           vec3(0.40, 0.10, 0.0), vec3(0.24, 0.20, 0.0),
+           vec3(0.08, 0.27, 0.0), vec3(0.00, 0.30, 0.0)],
+          24.0),
+    stone, 1.0, 0.95);
+  // jewel (houju) on top of the cap
+  let jewel = geometry_material(
+    mat4_translation(vec3(-1.7, 1.52, -0.7))
+      * geometry_sphere(0.09, 16.0, 10.0),
+    stone, 1.0, 0.9);
+  // pine: bent trunk (sweep tube) and flattened-sphere foliage
+  let trunk = geometry_material(
+    mat4_translation(vec3(1.8, 0.0, -0.9))
+      * geometry_sweep_tube(
+          [vec3(0.0, 0.0, 0.0), vec3(0.15, 0.7, 0.0),
+           vec3(-0.10, 1.3, 0.10), vec3(0.25, 1.9, 0.0)],
+          0.09, 8.0),
+    vec3(0.25, 0.16, 0.10), 1.0, 1.0);
+  let foliage = collect i in range(3) {
+    let c = if i == 0 { vec3(2.05, 2.05, -0.9) }
+      else { if i == 1 { vec3(1.35, 1.70, -0.75) }
+             else { vec3(2.45, 1.55, -1.05) } };
+    geometry_material(
+      mat4_translation(c) * mat4_scale(vec3(1.1, 0.35, 0.8))
+        * geometry_sphere(0.55, 16.0, 10.0),
+      vec3(0.05, 0.22, 0.08), 1.0, 1.0)
+  };
+  let stepping = collect i in range(3) {
+    geometry_material(
+      mat4_translation(vec3(-1.2 + f32(i) * 1.2, 0.04, 1.0))
+        * geometry_cylinder(0.35, 0.08, 20.0),
+      vec3(0.40, 0.41, 0.42), 1.0, 0.95)
+  };
+  let mesh_parts = cap + jewel + trunk + foliage + stepping;
+
+  // ---- verification, one system ----
+  // Coverage precondition: names/paths drop at the bake, so no
+  // part may rely on shape-name colouring.
+  assert "box parts fully materialed before bake"
+    instances_unmaterialed_count(box_parts) == 0.0;
+  // Box-box contact still uses the instances query (pre-bake):
+  // the lantern base rests exactly on the gravel top (y = 0).
+  assert "lantern rests on gravel, no penetration"
+    instances_penetration(lantern, gravel) <= 0.000001;
+
+  let whole = instances_to_geometry(box_parts) + mesh_parts;
+  assert "whole scene fully materialed (one query)"
+    geometry_unmaterialed_face_count(whole) == 0.0;
+  assert "whole scene watertight" geometry_closed(whole);
+  assert "ground bottom is the lowest point"
+    abs(geometry_bounds_min(whole).y + 0.1) < 0.000001;
+  assert "pine foliage is the highest point"
+    abs(geometry_bounds_max(whole).y - 2.2425) < 0.001;
+  assert "gravel spans the scene in x"
+    abs(geometry_bounds_min(whole).x + 3.5) < 0.000001
+    && abs(geometry_bounds_max(whole).x - 3.5) < 0.000001;
+  assert "positive enclosed volume" geometry_volume(whole) > 0.0;
+  output instances_count(box_parts);
+  output geometry_face_count(whole);
+  output geometry_volume(whole);
+
+  geometry "garden" whole;
+}

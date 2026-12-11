@@ -152,6 +152,15 @@ BUILTINS = {
     # instances_filter_path for a per-group check.
     "instances_material_count": [(["instances"], "f32")],
     "instances_unmaterialed_count": [(["instances"], "f32")],
+    # Bake a part set into a mesh (v0.59): each element's unit box
+    # becomes 8 vertices / 12 faces under its transform, explicit
+    # materials become per-face slots (deduplicated), unmaterialed
+    # elements get slot -1. Shape names and provenance paths are
+    # dropped -- geometry has no per-face name -- so this is the
+    # one-way bridge that lets box parts merge with mesh parts
+    # and be verified / exported as a single geometry. The
+    # reverse direction does not exist.
+    "instances_to_geometry": [(["instances"], "geometry")],
     # Queries over a part set (v0.7): axis-aligned bounds of the
     # transformed unit boxes. Empty set: min = +inf, max = -inf.
     "instances_bounds_min": [(["instances"], "vec3")],

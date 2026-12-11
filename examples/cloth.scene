@@ -1,0 +1,98 @@
+// Cloth simulation (v0.44): two 13x10 particle grids integrated
+// with Verlet + Jacobi distance-constraint projection, written
+// in the scene language as a fold over a (pos, prev) array state
+// (lib/cloth.scene). Left: a curtain pinned along its top edge,
+// released tilted 35 degrees so it swings and settles. Right: a
+// sheet dropped onto a sphere, draping over it and stopping
+// above the floor. Array state cannot use the checkpoint cache,
+// so each frame re-integrates from t = 0; the result is still
+// deterministic (asserted below).
+//
+//   python3 tools/render.py examples/cloth.scene --time 3.0
+// (Prefer one process per time over --frames: array state has
+// no checkpoint cache, so frame k re-integrates from t = 0 and
+// the arena-allocated intermediates accumulate -- see DESIGN.md.)
+import "../lib/cloth.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  note "cloth" "left curtain pinned at top edge, right sheet drapes over sphere";
+  let cols = i32(13.0);
+  let rows = i32(10.0);
+  let width = 1.2;
+  let height = 0.9;
+
+  // support frame for the curtain
+  let post_l = instances_one("frame",
+    mat4_translation(vec3(-1.55, 0.8, 0.0))
+      * mat4_scale(vec3(0.05, 1.6, 0.05)));
+  let post_r = instances_one("frame",
+    mat4_translation(vec3(-0.15, 0.8, 0.0))
+      * mat4_scale(vec3(0.05, 1.6, 0.05)));
+  let bar = segment(vec3(-1.55, 1.6, 0.0), vec3(-0.15, 1.6, 0.0),
+                    0.04, 0.04, 0.0);
+  instance post_l + post_r + instances_one("frame", bar.m);
+
+  // collision sphere and floor slab (the floor the cloth solver
+  // sees is the plane y = 0; the slab is just its picture)
+  let ball = geometry_material(
+    mat4_translation(vec3(0.85, 0.45, 0.0))
+      * geometry_sphere(0.45, 32.0, 24.0),
+    vec3(0.55, 0.55, 0.58), 1.0, 0.35);
+  geometry "ball" ball;
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(3.4, 0.05, 2.0)),
+    vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+
+  let init_h = cloth_initial_xy(cols, rows, width, height,
+                                vec3(-0.85, 1.6, 0.0), 0.610865);
+  let curtain = cloth_at(t, cols, rows, width, height, init_h.pos,
+                         1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                         vec3(0.55, 0.16, 0.12));
+  geometry "curtain" curtain.mesh;
+
+  let init_d = cloth_initial_xz(cols, rows, width, height,
+                                vec3(0.85, 1.25, 0.0));
+  // collision radius = ball radius + 0.015 cloth thickness:
+  // particles ride on the inflated sphere so the triangles
+  // between them (chords) do not let the ball poke through
+  let sheet = cloth_at(t, cols, rows, width, height, init_d.pos,
+                       0, vec3(0.85, 0.45, 0.0), 0.465, 0.0,
+                       vec3(0.12, 0.30, 0.55));
+  geometry "sheet" sheet.mesh;
+
+  // pins never move, exactly
+  assert "curtain top-left pin fixed"
+    curtain.pos[0].x == init_h.pos[0].x
+      && curtain.pos[0].y == init_h.pos[0].y
+      && curtain.pos[0].z == init_h.pos[0].z;
+  assert "curtain top-right pin fixed"
+    curtain.pos[12].x == init_h.pos[12].x
+      && curtain.pos[12].y == init_h.pos[12].y
+      && curtain.pos[12].z == init_h.pos[12].z;
+  // constraint residual stays small (measured over t in [0, 3]:
+  // curtain < 0.011, sheet < 0.026 settled, 0.061 at impact)
+  assert "curtain strain bounded" curtain.max_strain < 0.02;
+  assert "sheet strain bounded" sheet.max_strain < 0.08;
+  // no penetration of sphere or floor (gap is f32-exact to ~1e-7)
+  assert "sheet does not penetrate sphere"
+    sheet.min_sphere_gap > -0.0001;
+  assert "curtain above floor" curtain.min_y >= 0.0;
+  assert "sheet above floor" sheet.min_y >= 0.0;
+  // motion is bounded and dies out: kinetic energy per particle
+  // peaks ~0.35 (curtain swing) / ~2.1 (sheet free fall before
+  // impact) and is < 0.001 by t=3; the per-frame assert can only
+  // state the bound, the decay is in the test case values
+  assert "curtain kinetic bounded" curtain.kinetic < 0.45;
+  assert "sheet kinetic bounded" sheet.kinetic < 2.5;
+  assert "mesh vertex count"
+    geometry_vertex_count(curtain.mesh) == 130.0
+      && geometry_face_count(sheet.mesh) == 216.0;
+
+
+  output curtain.max_strain;
+  output curtain.kinetic;
+  output sheet.max_strain;
+  output sheet.min_sphere_gap;
+}

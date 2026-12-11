@@ -310,7 +310,12 @@ scene {
   bounds・閉判定・体積を assert、OBJ/USD Mesh へ出せる）、
   `examples/double_pendulum.scene`（二重振り子の数値積分。
   初期値が0.001違う2基のカオス的発散、エネルギー保存と決定性を
-  assert）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
+  assert）、
+  `examples/cloth.scene`（布シミュレーション v0.44。格子質点＋
+  距離拘束を Verlet＋Jacobi 射影で解く fold。上辺ピン留め
+  カーテンの揺れと球ドレープ、ピン不動・伸び・貫入なしを
+  assert。配列状態は checkpoint キャッシュ対象外で毎回
+  t=0 から積分）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
   `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、
@@ -331,7 +336,8 @@ scene {
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / pendulum / splats /
-  double_pendulum / geometry / field / ik / skinning）。importして使う
+  double_pendulum / geometry / field / ik / skinning / cloth）。
+  importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加、
   他人のシーンの部分修正、カフェ店内の新規制作）

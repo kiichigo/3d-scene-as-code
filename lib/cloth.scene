@@ -1,0 +1,296 @@
+// Library: cloth simulation (v0.44).
+//
+// A grid of particles with distance constraints (structural +
+// shear), integrated with Verlet and solved by Jacobi projection
+// (PBD-style), written entirely in the scene language on top of
+// `fold`: the state is a bundle of two vec3[] ports (positions and
+// previous positions -- velocity is implicit in their difference),
+// the step compound maps S(t) to S(t + dt) as a pure function, and
+// `fold` applies it from the initial state, exactly like the
+// double pendulum (lib/double_pendulum.scene). The difference is
+// that the state is arrays, so the fold cannot use the checkpoint
+// cache (numeric bundles only, v0.11): evaluating time t always
+// re-integrates from t = 0. Determinism is unaffected -- same
+// inputs, same trajectory, bit for bit.
+//
+// Why Jacobi projection and not explicit spring forces: a stiff
+// spring needs a tiny dt or an implicit solve to stay stable,
+// while projection is unconditionally stable at dt = 1/240 and
+// the residual stretch is directly measurable (max_strain port).
+// Why Jacobi and not Gauss-Seidel: Gauss-Seidel updates particles
+// in sequence, which in a pure value language means rebuilding
+// the position array per constraint; Jacobi computes every
+// particle's correction from the same snapshot, which is a
+// `collect` -- the natural shape here, and order-independent
+// (hence deterministic under any evaluation order). The price is
+// slower convergence, paid with more iterations (20 per step
+// keeps hanging-cloth strain under 1% at 13x10; see DESIGN.md).
+//
+// The solver is a seam: cloth_step is one compound with a fixed
+// signature, so a different integrator (XPBD compliance, a
+// learned iterative solver in the spirit of NeDO, ...) could
+// replace its body without touching callers, as long as it keeps
+// the state bundle and the pin/collision contract.
+//
+// Pins: pin_mode 0 = none, 1 = whole top row (row 0), 2 = the two
+// top corners. Pinned particles never move, whatever the
+// constraints and collisions say -- if a pin starts inside the
+// collision sphere it stays there (the caller's problem, visible
+// in min_sphere_gap).
+//
+// Collisions: one sphere (sphere_r <= 0 disables it) and one
+// floor plane y >= floor_y (pass a very negative floor_y to
+// disable). Projection only: no friction, no self-collision, no
+// thickness. Particles are pushed out along the sphere normal /
+// +Y after every constraint iteration, so the final positions
+// satisfy the collision constraints up to f32 rounding
+// (measured min_sphere_gap ~ -6e-8 on contact).
+//
+// Indexing: row-major, index = row * cols + col, row 0 is the
+// top edge for a hanging cloth. Rest lengths are width/(cols-1)
+// and height/(rows-1); the initial grid must match them for a
+// strain-free start (cloth_initial_xy / cloth_initial_xz do).
+
+compound cloth_state(pos: vec3[], prev: vec3[])
+    -> (pos: vec3[], prev: vec3[]) {
+  return (pos, prev);
+}
+
+compound cloth_pinned(i: i32, cols: i32, rows: i32, pin_mode: i32)
+    -> (pinned: bool) {
+  let r = i / cols;
+  let c = i % cols;
+  return pin_mode == 1 && r == 0
+      || pin_mode == 2 && r == 0 && (c == 0 || c == cols - 1);
+}
+
+// Correction from one neighbor constraint, or zero when the
+// neighbor is off the grid. valid is 1.0 when the constraint
+// exists (for the Jacobi average), else 0.0.
+compound cloth_corr_one(cur: vec3[], i: i32, c: i32, r: i32,
+                        dc: i32, dr: i32, rest: f32,
+                        cols: i32, rows: i32)
+    -> (corr: vec3, valid: f32) {
+  let nc = c + dc;
+  let nr = r + dr;
+  let inside = nc >= 0 && nc < cols && nr >= 0 && nr < rows;
+  let j = if inside { nr * cols + nc } else { i };
+  let delta = cur[j] - cur[i];
+  let dist = length(delta);
+  let ok = inside && dist > 0.000000001;
+  let corr = if ok {
+    delta * (0.5 * (dist - rest) / dist)
+  } else {
+    vec3(0.0, 0.0, 0.0)
+  };
+  return (corr, if ok { 1.0 } else { 0.0 });
+}
+
+// Push a point out of the collision sphere and above the floor.
+compound cloth_collide(p: vec3, sphere_c: vec3, sphere_r: f32,
+                       floor_y: f32)
+    -> (p: vec3) {
+  let d = p - sphere_c;
+  let dist = length(d);
+  let pushed = if sphere_r > 0.0 && dist < sphere_r {
+    // dist == 0 (center) has no normal; push straight up
+    if dist > 0.000000001 {
+      sphere_c + d * (sphere_r / dist)
+    } else {
+      sphere_c + vec3(0.0, sphere_r, 0.0)
+    }
+  } else {
+    p
+  };
+  return vec3(pushed.x, max(pushed.y, floor_y), pushed.z);
+}
+
+// One Jacobi projection iteration over the whole grid. anchor is
+// the position array at the start of the step: pinned particles
+// are reset to it exactly.
+compound cloth_project(cur: vec3[], anchor: vec3[],
+                       cols: i32, rows: i32,
+                       rest_x: f32, rest_y: f32, stiffness: f32,
+                       pin_mode: i32,
+                       sphere_c: vec3, sphere_r: f32, floor_y: f32)
+    -> (pos: vec3[]) {
+  let rest_d = sqrt(rest_x * rest_x + rest_y * rest_y);
+  let next = collect i in range(cols * rows) {
+    let c = i % cols;
+    let r = i / cols;
+    let e = cloth_corr_one(cur, i, c, r, 1, 0, rest_x, cols, rows);
+    let w = cloth_corr_one(cur, i, c, r, -1, 0, rest_x, cols, rows);
+    let s = cloth_corr_one(cur, i, c, r, 0, 1, rest_y, cols, rows);
+    let n = cloth_corr_one(cur, i, c, r, 0, -1, rest_y, cols, rows);
+    let se = cloth_corr_one(cur, i, c, r, 1, 1, rest_d, cols, rows);
+    let sw = cloth_corr_one(cur, i, c, r, -1, 1, rest_d, cols, rows);
+    let ne = cloth_corr_one(cur, i, c, r, 1, -1, rest_d, cols, rows);
+    let nw = cloth_corr_one(cur, i, c, r, -1, -1, rest_d, cols, rows);
+    let corr = e.corr + w.corr + s.corr + n.corr
+             + se.corr + sw.corr + ne.corr + nw.corr;
+    let count = e.valid + w.valid + s.valid + n.valid
+              + se.valid + sw.valid + ne.valid + nw.valid;
+    let moved = cur[i] + corr * (stiffness / max(count, 1.0));
+    let hit = cloth_collide(moved, sphere_c, sphere_r, floor_y);
+    let pin = cloth_pinned(i, cols, rows, pin_mode);
+    if pin.pinned { anchor[i] } else { hit.p }
+  };
+  return next;
+}
+
+// One simulation step: Verlet predict, then `iterations` Jacobi
+// projection passes. damping is the fraction of velocity removed
+// per step (0 = none). stiffness scales each projection pass
+// (1 = full Jacobi average; lower is softer / stretchier).
+compound cloth_step(pos: vec3[], prev: vec3[],
+                    cols: i32, rows: i32,
+                    rest_x: f32, rest_y: f32,
+                    dt: f32, gravity: f32, damping: f32,
+                    iterations: i32, stiffness: f32, pin_mode: i32,
+                    sphere_c: vec3, sphere_r: f32, floor_y: f32)
+    -> (pos: vec3[], prev: vec3[]) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  require "cloth state length matches grid"
+    i32(array_len(pos)) == cols * rows
+      && i32(array_len(prev)) == cols * rows;
+  require "cloth dt positive" dt > 0.0;
+  require "cloth iterations at least 1" iterations >= 1;
+  let predicted = collect i in range(cols * rows) {
+    let pin = cloth_pinned(i, cols, rows, pin_mode);
+    if pin.pinned {
+      pos[i]
+    } else {
+      pos[i] + (pos[i] - prev[i]) * (1.0 - damping)
+        + vec3(0.0, 0.0 - gravity * dt * dt, 0.0)
+    }
+  };
+  let solved = fold k in range(iterations) from predicted as cur {
+    cloth_project(cur, pos, cols, rows, rest_x, rest_y, stiffness,
+                  pin_mode, sphere_c, sphere_r, floor_y).pos
+  };
+  return (solved, pos);
+}
+
+// Initial grid hanging in the XY plane: row 0 along the top edge
+// through top_center, extending downward. tilt rotates the sheet
+// around the top edge (radians; positive tips the bottom toward
+// +Z), for a released-curtain start. tilt = 0 is strain-free and
+// already at rest apart from constraint stretch.
+compound cloth_initial_xy(cols: i32, rows: i32,
+                          width: f32, height: f32,
+                          top_center: vec3, tilt: f32)
+    -> (pos: vec3[]) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  let dx = width / f32(cols - 1);
+  let dy = height / f32(rows - 1);
+  let pos = collect i in range(cols * rows) {
+    let c = i % cols;
+    let r = i / cols;
+    vec3(top_center.x + (f32(c) - f32(cols - 1) * 0.5) * dx,
+         top_center.y - cos(tilt) * f32(r) * dy,
+         top_center.z + sin(tilt) * f32(r) * dy)
+  };
+  return pos;
+}
+
+// Initial grid lying in the XZ plane at center.y (for draping
+// over a sphere). Row 0 is the -Z edge.
+compound cloth_initial_xz(cols: i32, rows: i32,
+                          width: f32, depth: f32, center: vec3)
+    -> (pos: vec3[]) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  let dx = width / f32(cols - 1);
+  let dz = depth / f32(rows - 1);
+  let pos = collect i in range(cols * rows) {
+    let c = i % cols;
+    let r = i / cols;
+    vec3(center.x + (f32(c) - f32(cols - 1) * 0.5) * dx,
+         center.y,
+         center.z + (f32(r) - f32(rows - 1) * 0.5) * dz)
+  };
+  return pos;
+}
+
+// Diagnostics over a state: worst structural strain
+// |dist/rest - 1|, mean kinetic energy per particle (unit mass),
+// smallest signed gap to the collision sphere (negative would
+// mean penetration; +inf-ish 1e30 when the sphere is disabled),
+// and the lowest particle.
+compound cloth_diagnostics(pos: vec3[], prev: vec3[],
+                           cols: i32, rows: i32,
+                           rest_x: f32, rest_y: f32, dt: f32,
+                           sphere_c: vec3, sphere_r: f32)
+    -> (max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32) {
+  let worst = fold i in range(cols * rows) from 0.0 as acc {
+    let c = i % cols;
+    let r = i / cols;
+    let sx = if c + 1 < cols {
+      abs(length(pos[i + 1] - pos[i]) / rest_x - 1.0)
+    } else { 0.0 };
+    let sy = if r + 1 < rows {
+      abs(length(pos[i + cols] - pos[i]) / rest_y - 1.0)
+    } else { 0.0 };
+    max(acc, max(sx, sy))
+  };
+  let ke = fold i in range(cols * rows) from 0.0 as acc {
+    let v = (pos[i] - prev[i]) / dt;
+    acc + 0.5 * dot(v, v)
+  };
+  let gap = fold i in range(cols * rows) from 1000000000.0 as acc {
+    if sphere_r > 0.0 {
+      min(acc, length(pos[i] - sphere_c) - sphere_r)
+    } else { acc }
+  };
+  let low = fold i in range(cols * rows) from 1000000000.0 as acc {
+    min(acc, pos[i].y)
+  };
+  return (max_strain: worst,
+          kinetic: ke / f32(cols * rows),
+          min_sphere_gap: gap,
+          min_y: low);
+}
+
+// Cloth state at time t, integrated from the initial grid at
+// fixed dt = 1/240 (the state after floor(t/dt) steps; no
+// interpolation between steps, t < 0 is the initial state).
+// gravity 9.81, damping 0.01/step, 20 projection iterations at
+// stiffness 1 are fixed here so callers state only the scene;
+// use cloth_step directly for other solver settings.
+// mesh is the grid surface with a matte material of the given
+// linear-RGB color. No checkpoint cache (array state), so each
+// evaluation re-integrates from t = 0.
+compound cloth_at(t: f32, cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, steps: i32) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  require "cloth size positive" width > 0.0 && height > 0.0;
+  require "cloth initial length matches grid"
+    i32(array_len(initial)) == cols * rows;
+  require "cloth pin_mode is 0, 1 or 2"
+    pin_mode >= 0 && pin_mode <= 2;
+  let dt = 0.004166667;
+  let rest_x = width / f32(cols - 1);
+  let rest_y = height / f32(rows - 1);
+  let steps = max(0, i32(floor(t / dt + 0.001)));
+  let s = fold i in range(steps)
+      from cloth_state(initial, initial) as state {
+    cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
+               dt, 9.81, 0.01, 20, 1.0, pin_mode,
+               sphere_c, sphere_r, floor_y)
+  };
+  let diag = cloth_diagnostics(s.pos, s.prev, cols, rows,
+                               rest_x, rest_y, dt,
+                               sphere_c, sphere_r);
+  let mesh = geometry_material(geometry_grid(s.pos, cols, rows),
+                               color, 1.0, 0.95);
+  return (mesh: mesh, pos: s.pos, prev: s.prev,
+          max_strain: diag.max_strain, kinetic: diag.kinetic,
+          min_sphere_gap: diag.min_sphere_gap, min_y: diag.min_y,
+          steps: steps);
+}

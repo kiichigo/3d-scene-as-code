@@ -657,6 +657,15 @@ y ∈ [-h/2, h/2]）：
   フレームは平行移動（法線を接線に直交する平面へ射影）で、
   パスが強制する以上のねじれは入らない。連続する同一点は
   前の接線を再利用。2点未満は空メッシュ
+- `geometry_grid(positions: vec3[], cols: i32, rows: i32)`：
+  行優先（添字 = row*cols + col）の位置列を格子面に
+  三角形分割する（v0.44）。セルは三角形
+  `(i, i+cols, i+1)` と `(i+1, i+cols, i+cols+1)` で、
+  列方向に x 増加・行方向に y 減少（吊り布）なら +Z 向き。
+  頂点を著者が計算する唯一の生成操作で、fold の結果である
+  布・ハイトフィールド面のためのもの。開いた面（閉じていない、
+  キャップなし）。位置数が cols*rows と違う、または
+  2x2 未満は実行時エラー
 
 合成と問い合わせ：
 
@@ -1162,6 +1171,8 @@ geometry_lathe_profile(points: vec3[], segments) -> geometry
     // profile points (.x = radius, .y = height), bottom to top
 geometry_sweep_tube(path: vec3[], radius, sides) -> geometry
     // capped tube along a polyline, parallel-transport frames
+geometry_grid(positions: vec3[], cols: i32, rows: i32) -> geometry
+    // row-major grid surface (cloth / heightfield, v0.44)
 
 array_empty_f32() -> f32[]                     // empty arrays (v0.27)
 array_empty_vec3() -> vec3[]
@@ -1329,6 +1340,45 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
                                 theta2: f32, omega2: f32,
                                 l1: f32, l2: f32, m1: f32, m2: f32)
     -> (energy: f32)
+
+// lib/cloth.scene — 布シミュレーション（v0.44）。格子質点＋
+// 距離拘束（構造＋せん断）を Verlet＋Jacobi 射影で解く純粋
+// コンパウンド群。状態は (pos, prev) の vec3[] の束で fold が
+// 進める。配列状態は checkpoint キャッシュ対象外のため、
+// 時刻 t の評価は毎回 t=0 から積分し直す（決定的ではある）。
+// ピン留めは pin_mode（0=なし、1=上辺全体、2=上辺両隅）、
+// 衝突は球1個（半径<=0で無効）と床平面 y>=floor_y のみ。
+// 摩擦・自己衝突・厚みは無い（球に被せる場合は衝突半径に
+// 布の厚み分を足すと面の弦の突き抜けを防げる）。
+compound cloth_at(t: f32, cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, steps: i32)
+    // dt=1/240、重力9.81、減衰0.01/step、射影20回固定。
+    // mesh は材質付き格子面。診断ポートで伸び・運動エネルギー・
+    // 球への貫入・最低点を assert できる
+compound cloth_initial_xy(cols: i32, rows: i32,
+                          width: f32, height: f32,
+                          top_center: vec3, tilt: f32)
+    -> (pos: vec3[])
+    // XY平面に吊る初期格子（行0が上辺）。tilt で上辺回りに傾ける
+compound cloth_initial_xz(cols: i32, rows: i32,
+                          width: f32, depth: f32, center: vec3)
+    -> (pos: vec3[])
+    // XZ平面に置く初期格子（球に落とす用。行0が -Z 辺）
+compound cloth_step(pos: vec3[], prev: vec3[],
+                    cols: i32, rows: i32,
+                    rest_x: f32, rest_y: f32,
+                    dt: f32, gravity: f32, damping: f32,
+                    iterations: i32, stiffness: f32, pin_mode: i32,
+                    sphere_c: vec3, sphere_r: f32, floor_y: f32)
+    -> (pos: vec3[], prev: vec3[])
+    // 1ステップ（Verlet予測＋Jacobi射影）。ソルバ設定を
+    // 変えたい場合はこちらを直接 fold する
 
 // lib/pendulum.scene — 振り子（閉形式）。揺れ面は X-Y、pivot は吊り点。
 // angle = amplitude * cos(sqrt(9.81/length) * t + phase)

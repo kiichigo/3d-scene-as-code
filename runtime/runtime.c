@@ -2753,6 +2753,40 @@ RtGeometry *rt_geometry_sweep_tube(RtArray *path, float radius,
     return gb_finish(&b);
 }
 
+/* Grid surface from a row-major position list (v0.44): positions
+ * has rows*cols entries, index = row*cols + col, and each cell
+ * becomes triangles (i, i+cols, i+1) and (i+1, i+cols, i+cols+1).
+ * With x increasing along columns and y decreasing along rows
+ * (a hanging cloth, row 0 at the top) the winding faces +Z.
+ * This is the one generation op whose vertices the author
+ * computes -- cloth and heightfield surfaces whose positions come
+ * out of a fold -- so the shape is still a value built from data,
+ * not a raw vertex list written by hand. Open surface: not
+ * closed, no caps. A length mismatch or a grid smaller than 2x2
+ * is a runtime error, never a silent clamp. */
+RtGeometry *rt_geometry_grid(RtArray *positions, int cols, int rows) {
+    if (cols < 2 || rows < 2 || positions->count != cols * rows) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: geometry_grid needs cols >= 2, rows >= 2 and "
+                "cols*rows positions, got cols %d, rows %d, %d "
+                "positions\n",
+                cols, rows, positions->count);
+        exit(1);
+    }
+    GeomBuilder b = {0};
+    const float *pts = positions->data;
+    for (int i = 0; i < positions->count; i++)
+        gb_vertex(&b, pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]);
+    for (int r = 0; r + 1 < rows; r++)
+        for (int c = 0; c + 1 < cols; c++) {
+            int i = r * cols + c;
+            gb_face(&b, i, i + cols, i + 1);
+            gb_face(&b, i + 1, i + cols, i + cols + 1);
+        }
+    return gb_finish(&b);
+}
+
 /* Emitted-geometry record (for --summary): totals + bounds. */
 static int emitted_geometries = 0;
 static long long emitted_geometry_verts = 0;

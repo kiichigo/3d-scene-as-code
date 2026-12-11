@@ -282,6 +282,7 @@ class Codegen:
             "declare ptr @rt_geometry_extrude_profile(ptr, float)",
             "declare ptr @rt_geometry_lathe_profile(ptr, float)",
             "declare ptr @rt_geometry_sweep_tube(ptr, float, float)",
+            "declare ptr @rt_geometry_grid(ptr, i32, i32)",
             "declare ptr @rt_geometry_skin(ptr, ptr, ptr)",
             "declare ptr @rt_geometry_skin_weights(ptr, ptr, float)",
             "",
@@ -1516,6 +1517,12 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_geometry_sweep_tube"
                     f"(ptr {args[0]}, float {args[1]}, "
                     f"float {args[2]})")
+            return t
+        if name == "geometry_grid":
+            # (positions vec3[], cols i32, rows i32) (v0.44)
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_grid"
+                    f"(ptr {args[0]}, i32 {args[1]}, i32 {args[2]})")
             return t
         if name == "geometry_skin":
             # (geometry, weights f32[], bones mat4[]) (v0.31)

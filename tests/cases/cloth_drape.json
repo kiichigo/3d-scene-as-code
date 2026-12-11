@@ -1,0 +1,5 @@
+{"geometries": [{"name": "sheet", "vertices": 42, "faces": 60}],
+ "outputs": [{"kind": "f32", "v": 0.0167654753},
+             {"kind": "f32", "v": 0.01221825},
+             {"kind": "f32", "v": 0.0},
+             {"kind": "f32", "v": 0.25441727}]}

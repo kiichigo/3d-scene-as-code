@@ -267,6 +267,13 @@ BUILTINS = {
                              "geometry")],
     #   capped tube swept along a polyline path (parallel-transport
     #   frames), tube radius, sides
+    # Grid mesh from a position list (v0.44): row-major vec3[rows*cols]
+    # triangulated as (i, i+cols, i+1) / (i+1, i+cols, i+cols+1).
+    # The one generation op whose vertices the author computes --
+    # cloth / heightfield surfaces whose positions come from a fold.
+    # Open surface (not closed); length mismatch is a runtime error.
+    "geometry_grid": [([("array", "vec3"), "i32", "i32"], "geometry")],
+    #   positions, cols, rows
     # Signed distance fields (v0.13). Primitives are centered at the
     # origin like the geometry ones (box size is the full extent;
     # cylinder/torus axis Y). CSG and smooth blends compose fields

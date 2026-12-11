@@ -202,12 +202,15 @@ typedef struct {
 
 typedef struct {
     int count;
+    int cap; /* capacity of items; > count only while a collect
+              * accumulator is being built (v0.33) */
     RtInst *items;
 } RtInstances;
 
 static RtInstances *instances_alloc(int count) {
     RtInstances *r = malloc(sizeof(RtInstances));
     r->count = count;
+    r->cap = count;
     r->items = count ? malloc(sizeof(RtInst) * (size_t)count) : NULL;
     return r;
 }
@@ -230,6 +233,31 @@ RtInstances *rt_instances_merge(RtInstances *a, RtInstances *b) {
         memcpy(r->items + a->count, b->items,
                sizeof(RtInst) * (size_t)b->count);
     return r;
+}
+
+/* Collect accumulation (v0.33). The accumulator is created empty
+ * by the collect codegen and never escapes until the collect
+ * finishes, so appending in place with geometric growth does not
+ * break value semantics -- the body value is copied from, never
+ * mutated, and no language-level name can alias the accumulator.
+ * This replaces merge-per-iteration, whose copy volume and (arena,
+ * never freed) memory were both quadratic in the collect length:
+ * flat collect of 4000 single parts took 546ms / 618MiB RSS and
+ * 16000 was OOM-killed (tools/bench.py). */
+RtInstances *rt_instances_collect_append(RtInstances *acc,
+                                         RtInstances *b) {
+    int need = acc->count + b->count;
+    if (need > acc->cap) {
+        int cap = acc->cap ? acc->cap : 16;
+        while (cap < need) cap *= 2;
+        acc->items = realloc(acc->items, sizeof(RtInst) * (size_t)cap);
+        acc->cap = cap;
+    }
+    if (b->count)
+        memcpy(acc->items + acc->count, b->items,
+               sizeof(RtInst) * (size_t)b->count);
+    acc->count = need;
+    return acc;
 }
 
 /* out = a * b, column-major (same convention as generated code) */
@@ -542,12 +570,14 @@ typedef struct {
 
 typedef struct {
     int count;
+    int cap; /* see RtInstances.cap */
     RtSplat *items;
 } RtSplats;
 
 static RtSplats *splats_alloc(int count) {
     RtSplats *r = malloc(sizeof(RtSplats));
     r->count = count;
+    r->cap = count;
     r->items = count ? malloc(sizeof(RtSplat) * (size_t)count) : NULL;
     return r;
 }
@@ -590,6 +620,22 @@ RtSplats *rt_splats_merge(RtSplats *a, RtSplats *b) {
         memcpy(r->items + a->count, b->items,
                sizeof(RtSplat) * (size_t)b->count);
     return r;
+}
+
+/* See rt_instances_collect_append. */
+RtSplats *rt_splats_collect_append(RtSplats *acc, RtSplats *b) {
+    int need = acc->count + b->count;
+    if (need > acc->cap) {
+        int cap = acc->cap ? acc->cap : 16;
+        while (cap < need) cap *= 2;
+        acc->items = realloc(acc->items, sizeof(RtSplat) * (size_t)cap);
+        acc->cap = cap;
+    }
+    if (b->count)
+        memcpy(acc->items + acc->count, b->items,
+               sizeof(RtSplat) * (size_t)b->count);
+    acc->count = need;
+    return acc;
 }
 
 /* Exact affine transform: pos' = M pos, Sigma' = A Sigma A^T with
@@ -688,6 +734,7 @@ void rt_splats_emit(RtSplats *a) {
 
 typedef struct {
     int count;
+    int cap;         /* see RtInstances.cap */
     int elem_floats; /* 1 = f32, 3 = vec3, 16 = mat4 */
     float *data;     /* count * elem_floats packed floats */
 } RtArray;
@@ -695,6 +742,7 @@ typedef struct {
 static RtArray *array_alloc(int count, int elem_floats) {
     RtArray *a = malloc(sizeof(RtArray));
     a->count = count;
+    a->cap = count;
     a->elem_floats = elem_floats;
     a->data = count ? malloc(sizeof(float) * (size_t)count *
                              (size_t)elem_floats)
@@ -737,6 +785,22 @@ RtArray *rt_array_append(RtArray *a, const float *elem) {
     memcpy(r->data + (size_t)a->count * (size_t)a->elem_floats, elem,
            sizeof(float) * (size_t)a->elem_floats);
     return r;
+}
+
+/* Collect accumulation for arrays: see
+ * rt_instances_collect_append. rt_array_append above stays the
+ * value-semantics append used by the language-level operation. */
+RtArray *rt_array_collect_append(RtArray *acc, const float *elem) {
+    if (acc->count == acc->cap) {
+        int cap = acc->cap ? acc->cap * 2 : 16;
+        acc->data = realloc(acc->data, sizeof(float) * (size_t)cap *
+                                           (size_t)acc->elem_floats);
+        acc->cap = cap;
+    }
+    memcpy(acc->data + (size_t)acc->count * (size_t)acc->elem_floats,
+           elem, sizeof(float) * (size_t)acc->elem_floats);
+    acc->count++;
+    return acc;
 }
 
 float rt_array_len(RtArray *a) { return (float)a->count; }
@@ -1045,6 +1109,8 @@ void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
 typedef struct {
     int vcount;
     int fcount;
+    int vcap; /* see RtInstances.cap */
+    int fcap;
     float *verts; /* 3 * vcount */
     int *faces;   /* 3 * fcount */
 } RtGeometry;
@@ -1053,6 +1119,8 @@ static RtGeometry *geometry_alloc(int vcount, int fcount) {
     RtGeometry *g = malloc(sizeof(RtGeometry));
     g->vcount = vcount;
     g->fcount = fcount;
+    g->vcap = vcount;
+    g->fcap = fcount;
     g->verts = vcount ? malloc(sizeof(float) * 3 * (size_t)vcount) : NULL;
     g->faces = fcount ? malloc(sizeof(int) * 3 * (size_t)fcount) : NULL;
     return g;
@@ -1127,6 +1195,36 @@ RtGeometry *rt_geometry_merge(RtGeometry *a, RtGeometry *b) {
     for (int i = 0; i < 3 * b->fcount; i++)
         g->faces[3 * a->fcount + i] = b->faces[i] + a->vcount;
     return g;
+}
+
+/* See rt_instances_collect_append. Face indices are rebased by
+ * the accumulator's vertex count at append time. */
+RtGeometry *rt_geometry_collect_append(RtGeometry *acc,
+                                       RtGeometry *b) {
+    int vneed = acc->vcount + b->vcount;
+    int fneed = acc->fcount + b->fcount;
+    if (vneed > acc->vcap) {
+        int cap = acc->vcap ? acc->vcap : 64;
+        while (cap < vneed) cap *= 2;
+        acc->verts = realloc(acc->verts,
+                             sizeof(float) * 3 * (size_t)cap);
+        acc->vcap = cap;
+    }
+    if (fneed > acc->fcap) {
+        int cap = acc->fcap ? acc->fcap : 64;
+        while (cap < fneed) cap *= 2;
+        acc->faces = realloc(acc->faces,
+                             sizeof(int) * 3 * (size_t)cap);
+        acc->fcap = cap;
+    }
+    if (b->vcount)
+        memcpy(acc->verts + 3 * acc->vcount, b->verts,
+               sizeof(float) * 3 * (size_t)b->vcount);
+    for (int i = 0; i < 3 * b->fcount; i++)
+        acc->faces[3 * acc->fcount + i] = b->faces[i] + acc->vcount;
+    acc->vcount = vneed;
+    acc->fcount = fneed;
+    return acc;
 }
 
 RtGeometry *rt_geometry_transform(const float *m, RtGeometry *a) {

@@ -1,0 +1,19 @@
+// Large-scale collect (v0.33 performance work): a 40x40 grid of
+// chairs = 1600 chairs, 20800 parts, built by nested collect.
+// The inner collect merges one row (40 chairs), the outer merges
+// rows. Merge copies the accumulated list each iteration, so the
+// copy volume is quadratic in the collect length at each level --
+// this example is the scale probe for that cost (see DESIGN.md
+// "性能計測（v0.33）" and tools/bench.py).
+import "../lib/chair.scene";
+
+scene {
+  let c = chair(seat_w: 0.45, seat_d: 0.45, seat_h: 0.45, back_h: 0.45);
+  let grid = collect row in range(40.0) {
+    collect col in range(40.0) {
+      mat4_translation(vec3(col * 0.8, 0.0, row * 0.8)) * c.parts
+    }
+  };
+  instance grid;
+  assert "40x40 chairs x 13 parts" instances_count(grid) == 20800.0;
+}

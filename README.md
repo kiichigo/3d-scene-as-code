@@ -285,6 +285,8 @@ scene {
   （フラットシェーディング＋Zバッファ、名前で色分け）
 - `tools/export_obj.py` — OBJエクスポート
   （グループ＋頂点平均スムース法線）
+- `tools/bench.py` — 性能計測（コンパイル内訳・実行・RSS・
+  出力サイズ・collectスケーリング。v0.33）
 - `tools/export_ply.py` — 3DGS形式PLYエクスポート
   （logit opacity / log scale / SH DC色 / クォータニオン回転）
 - `build/` — 生成物（キャッシュ含む）

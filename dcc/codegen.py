@@ -157,6 +157,7 @@ class Codegen:
             "declare ptr @rt_instances_empty()",
             "declare ptr @rt_instances_one(ptr, ptr)",
             "declare ptr @rt_instances_merge(ptr, ptr)",
+            "declare ptr @rt_instances_collect_append(ptr, ptr)",
             "declare ptr @rt_instances_transform(ptr, ptr)",
             "declare float @rt_instances_count(ptr)",
             "declare ptr @rt_instances_filter(ptr, ptr)",
@@ -175,12 +176,14 @@ class Codegen:
             "declare ptr @rt_splats_one(float, float, float, float, float, "
             "float, ptr, float, float, float, float)",
             "declare ptr @rt_splats_merge(ptr, ptr)",
+            "declare ptr @rt_splats_collect_append(ptr, ptr)",
             "declare ptr @rt_splats_transform(ptr, ptr)",
             "declare float @rt_splats_count(ptr)",
             "declare void @rt_splats_bounds(ptr, ptr, ptr)",
             "declare void @rt_splats_emit(ptr)",
             "declare ptr @rt_geometry_empty()",
             "declare ptr @rt_geometry_merge(ptr, ptr)",
+            "declare ptr @rt_geometry_collect_append(ptr, ptr)",
             "declare ptr @rt_geometry_transform(ptr, ptr)",
             "declare float @rt_geometry_vertex_count(ptr)",
             "declare float @rt_geometry_face_count(ptr)",
@@ -242,6 +245,7 @@ class Codegen:
             "declare ptr @rt_array_from(ptr, i32, i32)",
             "declare ptr @rt_array_concat(ptr, ptr)",
             "declare ptr @rt_array_append(ptr, ptr)",
+            "declare ptr @rt_array_collect_append(ptr, ptr)",
             "declare float @rt_array_len(ptr)",
             "declare void @rt_array_get(ptr, float, ptr)",
             # keyframe curves (v0.28): times/values arrays + t +
@@ -638,10 +642,18 @@ class Codegen:
             ef = ELEM_FLOATS[expr.ty[1]]
             buf = fb.alloca(f"[{ef} x float]", "collect_elem")
             self.store_elem(fb, body_val, expr.ty[1], buf, 0)
-            fb.emit(f"{merged} = call ptr @rt_array_append"
+            fb.emit(f"{merged} = call ptr @rt_array_collect_append"
                     f"(ptr {acc}, ptr {buf})")
+        elif expr.ty == "field":
+            # field merge is a union tree node (O(1)); no copy
+            fb.emit(f"{merged} = call ptr @rt_field_merge(ptr {acc}, "
+                    f"ptr {body_val})")
         else:
-            fb.emit(f"{merged} = call ptr @rt_{expr.ty}_merge(ptr {acc}, "
+            # in-place amortized append into the collect-internal
+            # accumulator (v0.33); merge-per-iteration was O(n^2)
+            # in both copy volume and arena memory
+            fb.emit(f"{merged} = call ptr "
+                    f"@rt_{expr.ty}_collect_append(ptr {acc}, "
                     f"ptr {body_val})")
         fb.emit(f"store ptr {merged}, ptr {acc_slot}")
         nxt = fb.fresh("inext")

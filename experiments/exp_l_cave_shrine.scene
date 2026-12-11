@@ -1,0 +1,550 @@
+// exp_l_cave_shrine: rocky cave entrance and crystal shrine.
+// Field-first scene: the cliff, twisted/mirrored pillars and bent
+// arch are SDF expressions extracted with field_to_geometry_adaptive;
+// surface props are placed by projecting seed points onto the cliff
+// field along its analytic gradient (field_gradient + Newton steps).
+
+// Ellipsoid rock lump: unit sphere under a non-uniform scale.
+compound ellipsoid(c: vec3, s: vec3) -> (shape: field) {
+  return mat4_translation(c) * mat4_scale(s) * field_sphere(1.0);
+}
+
+// Project a seed point onto the zero surface of f with Newton steps
+// p <- p - eval(p) * g / dot(g, g), g = field_gradient(f, p).
+// Returns the surface point, the unit outward normal there, the
+// residual |eval(p)|, the gradient length, and the seed distance.
+compound project_surface(f: field, seed: vec3)
+    -> (p: vec3, n: vec3, resid: f32, glen: f32, seed_d: f32) {
+  let seed_d = field_eval(f, seed);
+  let p = fold k in range(6) from seed as q {
+    let g = field_gradient(f, q);
+    q - g * (field_eval(f, q) / max(dot(g, g), 0.0001))
+  };
+  let g = field_gradient(f, p);
+  return (p: p, n: normalize(g), resid: abs(field_eval(f, p)),
+          glen: length(g), seed_d: seed_d);
+}
+
+// Hexagonal crystal / stalactite: lathe profile, base at y = 0,
+// tip at y = len, widest radius wid near the base.
+compound crystal_geo(len: f32, wid: f32) -> (parts: geometry) {
+  return geometry_lathe_profile(
+    [vec3(0.0, 0.0, 0.0), vec3(wid, len * 0.14, 0.0),
+     vec3(wid * 0.76, len * 0.62, 0.0), vec3(0.0, len, 0.0)], 6.0);
+}
+
+// Placement frame whose local +Y (crystal axis) points along the
+// surface normal n, origin offset along n from the surface point
+// (negative offset embeds the base into the rock).
+compound along_normal(p: vec3, n: vec3, offset: f32) -> (m: mat4) {
+  let up = if abs(n.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+           else { vec3(0.0, 1.0, 0.0) };
+  return mat4_translation(p + n * offset) * mat4_facing(n, up)
+    * mat4_rotation_x(pi / 2.0);
+}
+
+// Statistics bundle for the gradient-placement verification fold.
+compound zero_stats()
+    -> (max_resid: f32, min_seed_d: f32, min_align: f32,
+        min_glen: f32, max_glen: f32) {
+  return (0.0, 100.0, 100.0, 100.0, 0.0);
+}
+
+compound update_stats(max_resid: f32, min_seed_d: f32,
+                      min_align: f32, min_glen: f32, max_glen: f32,
+                      f: field, seed: vec3)
+    -> (max_resid: f32, min_seed_d: f32, min_align: f32,
+        min_glen: f32, max_glen: f32) {
+  let s = project_surface(f, seed);
+  let align = dot(s.n, normalize(seed - s.p));
+  return (max(max_resid, s.resid), min(min_seed_d, s.seed_d),
+          min(min_align, align), min(min_glen, s.glen),
+          max(max_glen, s.glen));
+}
+
+// Stone lantern with an amber emissive fire box, base at origin.
+compound lantern() -> (parts: geometry) {
+  let stone = vec3(0.24, 0.23, 0.21);
+  let base = geometry_material(
+    mat4_translation(vec3(0.0, 0.09, 0.0))
+      * geometry_cylinder(0.27, 0.18, 10.0), stone, 1.0, 0.9);
+  let post = geometry_material(
+    mat4_translation(vec3(0.0, 0.55, 0.0))
+      * geometry_cylinder(0.11, 0.78, 10.0), stone, 1.0, 0.9);
+  let platform = geometry_material(
+    mat4_translation(vec3(0.0, 0.98, 0.0))
+      * geometry_box(vec3(0.58, 0.10, 0.58)), stone, 1.0, 0.9);
+  let fire = geometry_material(
+    mat4_translation(vec3(0.0, 1.24, 0.0))
+      * geometry_box(vec3(0.34, 0.38, 0.34)),
+    vec3(0.45, 0.22, 0.04), 1.0, 0.4, vec3(2.4, 1.15, 0.25));
+  let cap = geometry_material(
+    mat4_translation(vec3(0.0, 1.43, 0.0))
+      * geometry_lathe_profile(
+          [vec3(0.46, 0.0, 0.0), vec3(0.40, 0.07, 0.0),
+           vec3(0.10, 0.30, 0.0), vec3(0.0, 0.38, 0.0)], 4.0),
+    stone, 1.0, 0.9);
+  let jewel = geometry_material(
+    mat4_translation(vec3(0.0, 1.90, 0.0))
+      * geometry_sphere(0.09, 10.0, 7.0), stone, 1.0, 0.85);
+  return geometry_prefix(base + post + platform, "stone")
+    + geometry_prefix(fire, "fire")
+    + geometry_prefix(cap + jewel, "cap");
+}
+
+// Small shrine: stone base and pedestal, vermilion pillars and
+// lintel, gabled roof, glowing crystal on the pedestal.
+// Local origin at ground centre, front facing +Z.
+compound shrine() -> (parts: geometry) {
+  let stone = vec3(0.27, 0.25, 0.22);
+  let vermilion = vec3(0.42, 0.07, 0.035);
+  let dark_wood = vec3(0.32, 0.19, 0.10);
+  let base = geometry_material(
+    mat4_translation(vec3(0.0, 0.09, 0.0))
+      * geometry_box(vec3(1.55, 0.18, 1.05)), stone, 1.0, 0.9);
+  let step = geometry_material(
+    mat4_translation(vec3(0.0, 0.26, 0.05))
+      * geometry_box(vec3(1.15, 0.16, 0.80)), stone, 1.0, 0.9);
+  let pedestal = geometry_material(
+    mat4_translation(vec3(0.0, 0.62, -0.05))
+      * geometry_cylinder(0.30, 0.58, 12.0), stone, 1.0, 0.85);
+  let back = geometry_material(
+    mat4_translation(vec3(0.0, 1.00, -0.44))
+      * geometry_box(vec3(1.40, 1.65, 0.10)), dark_wood, 1.0, 0.85);
+  let pillars = collect i in range(2) {
+    let sx = if i == 0 { -0.64 } else { 0.64 };
+    geometry_material(
+      mat4_translation(vec3(sx, 1.00, 0.36))
+        * geometry_cylinder(0.095, 1.70, 12.0), vermilion, 1.0, 0.55)
+  };
+  let lintel = geometry_material(
+    mat4_translation(vec3(0.0, 1.72, 0.36))
+      * geometry_box(vec3(1.62, 0.15, 0.17)), vermilion, 1.0, 0.55);
+  let lintel2 = geometry_material(
+    mat4_translation(vec3(0.0, 1.47, 0.36))
+      * geometry_box(vec3(1.38, 0.10, 0.13)), vermilion, 1.0, 0.55);
+  let roof_l = geometry_material(
+    mat4_translation(vec3(-0.42, 1.96, 0.0))
+      * mat4_rotation_z(0.48)
+      * geometry_box(vec3(1.08, 0.10, 1.22)), vermilion, 1.0, 0.6);
+  let roof_r = geometry_material(
+    mat4_translation(vec3(0.42, 1.96, 0.0))
+      * mat4_rotation_z(-0.48)
+      * geometry_box(vec3(1.08, 0.10, 1.22)), vermilion, 1.0, 0.6);
+  let ridge = geometry_material(
+    mat4_translation(vec3(0.0, 2.20, 0.0))
+      * mat4_rotation_x(pi / 2.0)
+      * geometry_cylinder(0.09, 1.30, 10.0), vermilion, 1.0, 0.55);
+  let crystal = geometry_material(
+    mat4_translation(vec3(0.0, 0.90, -0.05))
+      * crystal_geo(0.88, 0.21).parts,
+    vec3(0.04, 0.32, 0.42), 0.92, 0.12, vec3(0.05, 1.35, 1.80));
+  let side_crystals = collect i in range(2) {
+    let sx = if i == 0 { -0.40 } else { 0.40 };
+    let tilt = if i == 0 { 0.35 } else { -0.35 };
+    geometry_material(
+      mat4_translation(vec3(sx, 0.34, 0.12))
+        * mat4_rotation_z(tilt) * crystal_geo(0.48, 0.11).parts,
+      vec3(0.20, 0.06, 0.38), 0.92, 0.15, vec3(0.85, 0.20, 1.55))
+  };
+  let hang_lights = collect i in range(2) {
+    let sx = if i == 0 { -0.46 } else { 0.46 };
+    geometry_material(
+      mat4_translation(vec3(sx, 1.32, 0.36))
+        * geometry_sphere(0.085, 10.0, 7.0),
+      vec3(0.45, 0.22, 0.04), 1.0, 0.4, vec3(2.2, 1.05, 0.22))
+  };
+  return geometry_prefix(base + step + pedestal, "stone")
+    + geometry_prefix(back, "back_panel")
+    + geometry_prefix(pillars + lintel + lintel2 + ridge, "vermilion")
+    + geometry_prefix(roof_l + roof_r, "roof")
+    + geometry_prefix(crystal + side_crystals, "crystal")
+    + geometry_prefix(hang_lights, "hanging_lights");
+}
+
+scene {
+  // ---- Cliff field -------------------------------------------------
+  // Main mass: smooth union of ellipsoids and a rounded front slab,
+  // so the face reads as one fused rock wall with a bulging brow.
+  let mass = field_smooth_union(
+    field_smooth_union(
+      field_smooth_union(
+        ellipsoid(vec3(0.0, 2.0, -1.25), vec3(3.45, 2.35, 1.85)).shape,
+        ellipsoid(vec3(-2.35, 1.45, -0.65), vec3(1.55, 1.75, 1.45)).shape,
+        0.55),
+      ellipsoid(vec3(2.40, 1.65, -0.70), vec3(1.60, 1.95, 1.50)).shape,
+      0.55),
+    field_smooth_union(
+      ellipsoid(vec3(-0.55, 3.55, -1.30), vec3(2.15, 1.25, 1.35)).shape,
+      field_offset(
+        mat4_translation(vec3(0.0, 1.95, -0.95))
+          * field_box(vec3(6.15, 4.05, 2.10)), 0.38),
+      0.45),
+    0.50);
+  // Brow overhang above the entrance.
+  let mass = field_smooth_union(mass,
+    ellipsoid(vec3(0.0, 3.05, 0.35), vec3(2.35, 1.05, 1.00)).shape, 0.45);
+  // Right shoulder: smooth intersect rounds the junction inward
+  // (material is carved away where ellipsoid and slab cross).
+  let shoulder = field_smooth_intersect(
+    ellipsoid(vec3(2.65, 3.15, -1.00), vec3(1.55, 1.25, 1.55)).shape,
+    field_offset(
+      mat4_translation(vec3(2.65, 3.15, -1.00))
+        * mat4_rotation_y(0.5) * field_box(vec3(2.7, 2.3, 2.7)), 0.22),
+    0.30);
+  let mass = field_smooth_union(mass, shoulder, 0.40);
+  // Angular base boulders: hard union keeps their facets.
+  let boulder_l = field_offset(
+    mat4_translation(vec3(-3.15, 0.42, 0.85))
+      * mat4_rotation_y(0.42) * mat4_rotation_z(0.14)
+      * field_box(vec3(1.45, 0.95, 1.25)), 0.16);
+  let boulder_r = field_offset(
+    mat4_translation(vec3(3.20, 0.48, 0.80))
+      * mat4_rotation_y(-0.38) * mat4_rotation_z(-0.12)
+      * field_box(vec3(1.55, 1.05, 1.30)), 0.16);
+  let mass = field_union(field_union(mass, boulder_l), boulder_r);
+  // Angular peaks and side buttresses: hard union breaks the
+  // smooth ellipsoid silhouette into a rockier skyline.
+  let peak_l = field_offset(
+    mat4_translation(vec3(-1.90, 3.95, -1.20))
+      * mat4_rotation_y(0.40) * mat4_rotation_z(0.35)
+      * field_box(vec3(1.60, 1.05, 1.60)), 0.14);
+  let peak_c = field_offset(
+    mat4_translation(vec3(0.40, 4.18, -1.55))
+      * mat4_rotation_y(-0.30) * mat4_rotation_z(-0.24)
+      * field_box(vec3(1.85, 1.15, 1.70)), 0.14);
+  let peak_r = field_offset(
+    mat4_translation(vec3(2.25, 3.88, -1.10))
+      * mat4_rotation_y(0.35) * mat4_rotation_z(0.30)
+      * field_box(vec3(1.45, 1.00, 1.50)), 0.14);
+  let buttress_l = field_offset(
+    mat4_translation(vec3(-3.55, 1.10, -0.20))
+      * mat4_rotation_z(-0.18) * field_box(vec3(1.10, 2.20, 1.60)), 0.12);
+  let buttress_r = field_offset(
+    mat4_translation(vec3(3.55, 1.10, -0.20))
+      * mat4_rotation_z(0.18) * field_box(vec3(1.10, 2.20, 1.60)), 0.12);
+  let mass = field_union(
+    field_union(field_union(mass, peak_l), peak_c),
+    field_union(field_union(peak_r, buttress_l), buttress_r));
+  // Crack grooves: hard subtract of thin rotated slabs on the face.
+  let crack_l = mat4_translation(vec3(-2.85, 2.25, 0.55))
+    * mat4_rotation_z(0.38) * field_box(vec3(0.20, 1.85, 0.85));
+  let crack_r = mat4_translation(vec3(2.95, 1.95, 0.50))
+    * mat4_rotation_z(-0.30) * field_box(vec3(0.18, 1.45, 0.80));
+  let mass = field_subtract(field_subtract(mass, crack_l), crack_r);
+  // Cave: hard-subtracted entrance tunnel (capsule along -Z) into a
+  // smooth-subtracted chamber; smooth-subtracted side alcoves dimple
+  // the face. The chamber is where the shrine stands.
+  let tunnel = field_capsule(vec3(0.0, 1.20, 2.45),
+                             vec3(0.0, 1.20, -1.90), 1.25);
+  let chamber = mat4_translation(vec3(0.0, 1.60, -1.45))
+    * field_sphere(1.55);
+  let alcoves = mat4_translation(vec3(-3.05, 2.05, 0.35))
+      * field_sphere(0.58)
+    + mat4_translation(vec3(3.10, 2.55, 0.30)) * field_sphere(0.52);
+  let cave = field_smooth_subtract(
+    field_smooth_subtract(field_subtract(mass, tunnel), chamber, 0.35),
+    alcoves, 0.28);
+  // Flat buried bottom: hard intersect with the half-space y > -0.35.
+  let cliff = field_intersect(cave,
+    field_plane(vec3(0.0, -1.0, 0.0), 0.35));
+
+  // ---- Twisted pillars, mirrored -----------------------------------
+  // One twisted rock pillar on the right (box cross-section twisted
+  // about Y, smooth-unioned with base and capital boulders), folded
+  // to the left by field_mirror, so the pair is exactly symmetric.
+  let pillar_right = field_smooth_union(
+    field_smooth_union(
+      mat4_translation(vec3(2.38, 1.48, 0.0))
+        * field_twist(
+            field_offset(field_box(vec3(0.72, 3.35, 0.52)), 0.15), 0.68),
+      ellipsoid(vec3(2.38, 0.28, 0.0), vec3(0.72, 0.48, 0.72)).shape,
+      0.35),
+    ellipsoid(vec3(2.38, 3.22, 0.0), vec3(0.55, 0.42, 0.55)).shape, 0.35);
+  let pillars = mat4_translation(vec3(0.0, 0.0, 1.38))
+    * field_mirror(pillar_right, vec3(1.0, 0.0, 0.0));
+
+  // ---- Bent arch ----------------------------------------------------
+  // Horizontal capsule bent about Z: negative rate drops the ends
+  // and leaves the centre high, an arch spanning the entrance and
+  // landing on the twisted pillars.
+  let arch = mat4_translation(vec3(0.0, 3.18, 1.38))
+    * field_bend(
+        field_capsule(vec3(-2.05, 0.0, 0.0), vec3(2.05, 0.0, 0.0), 0.40),
+        -0.30);
+
+  // ---- Adaptive extraction ------------------------------------------
+  // Bounds enclose each field with margin on every side (surface
+  // never crosses the box, so the meshes stay closed; the first
+  // attempt clipped the base boulders at x = +/-4.30 and the cliff
+  // mesh came out open, hence +/-4.55). Face count is dominated by
+  // tolerance, not cells: at cells 160 / tolerance 0.006 the cliff
+  // alone was 296k faces. The chosen settings (cliff cells 72 /
+  // tolerance 0.08 over a 9.1 m box, pillars and arch cells 44 /
+  // tolerance 0.04) keep the tunnel rim, cracks, twist and bend
+  // readable while the broad face coarsens, landing the whole
+  // scene near 114k faces under the 120k budget.
+  let cliff_geo = geometry_prefix(
+    geometry_material(
+      field_to_geometry_adaptive(cliff,
+        vec3(-4.55, -0.75, -3.95), vec3(4.55, 5.40, 2.05), 72.0, 0.08),
+      vec3(0.175, 0.155, 0.130), 1.0, 0.95),
+    "cave/cliff");
+  let pillars_geo = geometry_prefix(
+    geometry_material(
+      field_to_geometry_adaptive(pillars,
+        vec3(-3.30, -0.55, 0.45), vec3(3.30, 3.95, 2.30), 44.0, 0.04),
+      vec3(0.205, 0.180, 0.150), 1.0, 0.92),
+    "cave/pillars_twisted_mirrored");
+  let arch_geo = geometry_prefix(
+    geometry_material(
+      field_to_geometry_adaptive(arch,
+        vec3(-2.65, 1.85, 0.70), vec3(2.65, 3.95, 2.05), 44.0, 0.04),
+      vec3(0.135, 0.125, 0.110), 1.0, 0.95),
+    "cave/arch_bent");
+
+  // ---- Gradient-placed surface props (28) ---------------------------
+  // Seeds float off the cliff face (first 20) or inside the tunnel
+  // void (last 8); each is Newton-projected onto the cliff surface
+  // and the prop grows along the outward gradient normal. Inside the
+  // tunnel the outward normal points into the void, so the last 8
+  // hang from the ceiling as stalactites.
+  let seeds = [
+    vec3(-2.90, 0.65, 2.30), vec3(-3.25, 1.50, 2.20),
+    vec3(-3.05, 2.35, 2.10), vec3(-2.70, 3.25, 2.10),
+    vec3(-1.65, 0.55, 2.40), vec3(-1.38, 2.55, 2.40),
+    vec3(2.90, 0.75, 2.30), vec3(3.25, 1.60, 2.20),
+    vec3(3.05, 2.45, 2.10), vec3(2.75, 3.30, 2.10),
+    vec3(1.65, 0.60, 2.40), vec3(1.38, 2.55, 2.40),
+    vec3(-3.30, 0.45, 2.00), vec3(-2.05, 0.35, 2.40),
+    vec3(-0.85, 3.30, 2.50), vec3(0.85, 3.35, 2.50),
+    vec3(2.05, 0.35, 2.40), vec3(3.30, 0.50, 2.00),
+    vec3(-3.55, 1.95, 1.90), vec3(3.55, 2.05, 1.90),
+    vec3(-0.55, 1.85, 0.75), vec3(-0.25, 1.95, 0.25),
+    vec3(0.35, 1.90, 0.55), vec3(0.60, 1.80, -0.10),
+    vec3(-0.45, 1.90, -0.65), vec3(0.15, 2.00, -0.95),
+    vec3(0.55, 1.85, -1.35), vec3(-0.60, 1.80, -1.55)];
+
+  let surface_crystals = collect i in range(12) {
+    let s = project_surface(cliff, seeds[i]);
+    let h = hash01(vec3(f32(i), 3.0, 0.0), 7.0);
+    let len = 0.42 + 0.38 * h;
+    let cyan = mod(f32(i), 3.0) < 1.5;
+    geometry_prefix(
+      geometry_material(
+        along_normal(s.p, s.n, -0.07).m
+          * crystal_geo(len, 0.10 + 0.05 * h).parts,
+        if cyan { vec3(0.04, 0.30, 0.40) } else { vec3(0.20, 0.07, 0.36) },
+        0.92, 0.14,
+        if cyan { vec3(0.05, 1.15, 1.55) } else { vec3(0.80, 0.22, 1.45) }),
+      "cave/crystals_surface", i)
+  };
+  let surface_moss = collect i in range(8) {
+    let s = project_surface(cliff, seeds[i + 12]);
+    let h = hash01(vec3(f32(i), 11.0, 0.0), 13.0);
+    let r = 0.19 + 0.12 * h;
+    geometry_prefix(
+      geometry_material(
+        along_normal(s.p, s.n, -0.03).m
+          * mat4_scale(vec3(r, r * 0.52, r * 0.85))
+          * geometry_sphere(1.0, 14.0, 9.0),
+        vec3(0.045 + 0.03 * h, 0.20 + 0.08 * h, 0.055), 1.0, 1.0),
+      "cave/moss_surface", i)
+  };
+  let stalactites = collect i in range(8) {
+    let s = project_surface(cliff, seeds[i + 20]);
+    let h = hash01(vec3(f32(i), 23.0, 0.0), 29.0);
+    let len = 0.60 + 0.50 * h;
+    geometry_prefix(
+      geometry_material(
+        along_normal(s.p, s.n, -0.06).m
+          * crystal_geo(len, 0.16 + 0.06 * h).parts,
+        vec3(0.19, 0.175, 0.155), 1.0, 0.9, vec3(0.008, 0.035, 0.045)),
+      "cave/stalactites", i)
+  };
+  let stats = fold i in range(28) from zero_stats() as acc {
+    update_stats(acc.max_resid, acc.min_seed_d, acc.min_align,
+                 acc.min_glen, acc.max_glen, cliff, seeds[i])
+  };
+
+  // ---- Ground, puddles, path ----------------------------------------
+  let ground = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, -0.14, 0.55))
+        * geometry_cylinder(5.05, 0.28, 40.0),
+      vec3(0.085, 0.145, 0.060), 1.0, 1.0),
+    "site/ground");
+  let puddle_big = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(2.70, 0.018, 3.30))
+        * mat4_scale(vec3(1.35, 1.0, 0.75))
+        * geometry_cylinder(0.95, 0.035, 28.0),
+      vec3(0.045, 0.16, 0.28), 0.72, 0.05),
+    "site/puddle");
+  let puddle_small = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(-2.85, 0.018, 3.05))
+        * mat4_scale(vec3(1.15, 1.0, 0.80))
+        * geometry_cylinder(0.62, 0.035, 24.0),
+      vec3(0.045, 0.16, 0.28), 0.72, 0.05),
+    "site/puddle");
+  let path_stones = collect i in range(5) {
+    let z = 3.55 - f32(i) * 0.72;
+    let x = if mod(f32(i), 2.0) < 0.5 { -0.17 } else { 0.17 };
+    geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(x, 0.035, z))
+          * mat4_rotation_y(0.3 * f32(i))
+          * mat4_scale(vec3(1.25, 1.0, 0.85))
+          * geometry_cylinder(0.40, 0.07, 12.0),
+        vec3(0.23, 0.22, 0.20), 1.0, 0.9),
+      "site/path_stones", i)
+  };
+  // Grass tufts around the clearing rim.
+  let grass = collect i in range(20) {
+    let a = f32(i) * 0.314 + 0.35 * hash01(vec3(f32(i), 5.0, 0.0), 3.0);
+    let rad = 4.05 + 0.55 * hash01(vec3(f32(i), 6.0, 0.0), 5.0);
+    let h = 0.30 + 0.25 * hash01(vec3(f32(i), 7.0, 0.0), 9.0);
+    geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(cos(a) * rad, 0.0, 0.55 + sin(a) * rad))
+          * mat4_rotation_z(0.18 * sin(f32(i) * 2.3))
+          * crystal_geo(h, 0.13).parts,
+        vec3(0.05, 0.24, 0.07), 1.0, 1.0),
+      "site/grass", i)
+  };
+
+  // ---- Shrine, lanterns, ground crystal clusters ---------------------
+  let shrine_geo = geometry_prefix(
+    mat4_translation(vec3(0.0, 0.0, -1.02)) * mat4_scale(vec3(1.12)) * shrine().parts, "shrine");
+  let lantern_l = geometry_prefix(
+    mat4_translation(vec3(-1.72, 0.0, 2.20)) * lantern().parts,
+    "lanterns/left");
+  let lantern_r = geometry_prefix(
+    mat4_translation(vec3(1.72, 0.0, 2.20)) * lantern().parts,
+    "lanterns/right");
+  let ground_crystals = collect i in range(12) {
+    let side = if i < 6 { -1.0 } else { 1.0 };
+    let j = mod(f32(i), 6.0);
+    let h = hash01(vec3(f32(i), 31.0, 0.0), 37.0);
+    let len = 0.35 + 0.55 * h;
+    let cyan = mod(f32(i), 2.0) < 0.5;
+    geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(side * (2.85 + 0.16 * sin(j * 2.1)), 0.0,
+                              1.95 + 0.30 * cos(j * 1.7)))
+          * mat4_rotation_y(j * 1.05)
+          * mat4_rotation_z(side * (0.12 + 0.30 * h))
+          * crystal_geo(len, 0.10 + 0.05 * h).parts,
+        if cyan { vec3(0.04, 0.30, 0.40) } else { vec3(0.20, 0.07, 0.36) },
+        0.92, 0.14,
+        if cyan { vec3(0.05, 1.15, 1.55) } else { vec3(0.80, 0.22, 1.45) }),
+      "crystals/ground_cluster", i)
+  };
+
+  let world = cliff_geo + pillars_geo + arch_geo
+    + surface_crystals + surface_moss + stalactites
+    + ground + puddle_big + puddle_small + path_stones + grass
+    + shrine_geo + lantern_l + lantern_r + ground_crystals;
+
+  geometry "cave_shrine" world;
+
+  output geometry_face_count(world);
+  output geometry_bounds_min(world);
+  output geometry_bounds_max(world);
+  output stats.max_resid;
+  output stats.min_align;
+
+  // ---- Verification ---------------------------------------------------
+  assert "world mesh is closed" geometry_closed(world);
+  assert "face budget 120k" geometry_face_count(world) <= 120000.0;
+  assert "field detail present" geometry_face_count(world) > 20000.0;
+  assert "all faces materialed"
+    geometry_unmaterialed_face_count(world) == 0.0;
+  assert "all faces pathed" geometry_unpathed_face_count(world) == 0.0;
+  assert "cliff dominates face count"
+    geometry_count_path(world, "cave/cliff")
+      > geometry_count_path(world, "shrine") * 4.0;
+  assert "cave group identified"
+    geometry_count_path(world, "cave") > 10000.0;
+  assert "crystal group identified"
+    geometry_count_path(world, "cave/crystals_surface") > 0.0;
+  assert "shrine group identified"
+    geometry_count_path(world, "shrine/crystal") > 0.0;
+  assert "world width sane"
+    geometry_bounds_max(world).x - geometry_bounds_min(world).x > 9.0
+    && geometry_bounds_max(world).x - geometry_bounds_min(world).x < 11.0;
+  assert "world height sane"
+    geometry_bounds_max(world).y > 4.2
+    && geometry_bounds_max(world).y < 5.35;
+  assert "world depth sane"
+    geometry_bounds_max(world).z - geometry_bounds_min(world).z > 8.0
+    && geometry_bounds_max(world).z - geometry_bounds_min(world).z < 10.5;
+  assert "world volume positive" geometry_volume(world) > 10.0;
+  assert "cliff interior is solid"
+    field_eval(cliff, vec3(-2.0, 2.0, -1.2)) < -0.3;
+  assert "tunnel centre is void"
+    field_eval(cliff, vec3(0.0, 1.20, 0.2)) > 0.5;
+  assert "chamber centre is void"
+    field_eval(cliff, vec3(0.0, 1.60, -1.45)) > 0.4;
+  assert "in front of entrance is void"
+    field_eval(cliff, vec3(0.0, 1.6, 3.2)) > 1.0;
+  assert "entrance mouth open at sides"
+    field_eval(cliff, vec3(-0.85, 1.15, 0.0)) > 0.1
+    && field_eval(cliff, vec3(0.85, 1.15, 0.0)) > 0.1;
+  assert "rock flanks the tunnel"
+    field_eval(cliff, vec3(-1.65, 1.15, 0.0)) < 0.0
+    && field_eval(cliff, vec3(1.65, 1.15, 0.0)) < 0.0;
+  assert "mirrored pillars both solid and symmetric"
+    field_eval(pillars, vec3(2.38, 1.48, 1.38)) < -0.2
+    && abs(field_eval(pillars, vec3(2.38, 1.48, 1.38))
+           - field_eval(pillars, vec3(-2.38, 1.48, 1.38))) < 0.0001;
+  assert "twist rotates the pillar cross-section"
+    field_eval(pillars, vec3(2.93, 1.48, 1.38)) > 0.0
+    && field_eval(pillars, vec3(2.93, 2.51, 1.38)) < 0.0;
+  assert "bent arch crown solid, underside void"
+    field_eval(arch, vec3(0.0, 3.18, 1.38)) < -0.2
+    && field_eval(arch, vec3(0.0, 2.45, 1.38)) > 0.1;
+  assert "bent arch ends drop below crown height"
+    field_eval(arch, vec3(1.88, 2.58, 1.38)) < 0.0
+    && field_eval(arch, vec3(1.88, 3.18, 1.38)) > 0.05;
+  assert "gradient projection lands on surface"
+    stats.max_resid < 0.03;
+  assert "all seeds start off the surface" stats.min_seed_d > 0.03;
+  assert "normals point back toward seeds" stats.min_align > 0.45;
+  assert "gradient length bounded below" stats.min_glen > 0.35;
+  assert "gradient length bounded above" stats.max_glen < 1.65;
+  assert "surface props present in all three kinds"
+    geometry_count_path(world, "cave/crystals_surface") > 0.0
+    && geometry_count_path(world, "cave/moss_surface") > 0.0
+    && geometry_count_path(world, "cave/stalactites") > 0.0;
+  assert "emissive faces exist"
+    geometry_emissive_face_count(world) > 100.0;
+  assert "emissive strength above one"
+    geometry_max_emissive(world) > 1.5;
+  assert "puddle is transparent"
+    geometry_min_opacity(world) < 0.8
+    && geometry_transparent_face_count(world) > 0.0;
+  assert "ground top at y=0"
+    abs(geometry_bounds_max(
+      geometry_filter_path(world, "site/ground")).y) < 0.001;
+  assert "shrine centred on tunnel axis"
+    abs(geometry_bounds_min(geometry_filter_path(world, "shrine")).x
+        + geometry_bounds_max(geometry_filter_path(world, "shrine")).x)
+      < 0.05;
+  assert "shrine fits under chamber ceiling"
+    geometry_bounds_max(geometry_filter_path(world, "shrine")).y < 2.75;
+  assert "lanterns flank the entrance"
+    geometry_bounds_max(geometry_filter_path(world, "lanterns/left")).x
+      < -1.2
+    && geometry_bounds_min(geometry_filter_path(world, "lanterns/right")).x
+      > 1.2;
+
+  note "intent" "field-first cave: cliff, twisted mirrored pillars and bent arch are SDF extractions; shrine sits in the smooth-subtracted chamber, seen through the tunnel";
+  note "extraction" "adaptive extraction; cliff cells 72 tol 0.08, pillars/arch cells 44 tol 0.04 (tolerance dominates face count: cells 160 tol 0.006 gave a 296k-face cliff); bounds enclose each field with margin so meshes stay closed";
+  note "gradient_placement" "28 props Newton-projected onto the cliff field along field_gradient normals; residual, seed distance, normal alignment and gradient length are asserted over all seeds";
+  note "cave/cliff" "role" "main rock mass: smooth-union ellipsoids and slab, hard-union boulders, hard-subtract tunnel and cracks, smooth-subtract chamber and alcoves, smooth-intersect shoulder, hard-intersect buried bottom";
+  note "cave/pillars_twisted_mirrored" "role" "one field_twist pillar folded by field_mirror so the entrance pair is exactly symmetric";
+  note "cave/arch_bent" "role" "field_bend capsule arch landing on the pillars, framing the entrance";
+  note "shrine" "role" "vermilion shrine with emissive crystal inside the chamber; lanterns and ground crystals guide the eye from the path to the entrance";
+}

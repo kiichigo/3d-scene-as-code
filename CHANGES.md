@@ -3042,6 +3042,31 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   維持）＋ツール検証群18本全合格（実USD pxr は
   検証venv）。詳細は DESIGN v1.08節。
 
+## 2026-12-12 v1.09 実験11：field主体の新規制作（岩場の洞窟入口と結晶の祠）
+
+- 記述しやすさの実験11を実施。SPEC.md と lib/*.scene のみを
+  渡した制作担当が、硬いCSG 3種・smooth合成3種・
+  ドメイン変形3種（twist／bend／mirror）・`field_gradient`
+  配置28個・`field_to_geometry_adaptive` 抽出をすべて使って
+  「岩場の洞窟入口と結晶の祠」を新規制作した
+  （`experiments/exp_l_cave_shrine.scene`、550行）。
+- 結果：assert 36件全合格、note 7件、合計113,638面
+  （予算120,000以下）、材質／由来パスカバレッジ0件漏れ。
+  実行は dcc.py run 相当6回（コンパイル失敗0回、assert
+  失敗のあった実行3回）、レンダラ3回、修正5ラウンド。
+  統合側でも再実行とレンダ目視確認済み
+  （build/exp_l_cave_shrine_render.png）。
+- 摩擦と対処：適応抽出の tolerance と面数の定量関係が
+  SPEC に無く初回は予算の3.3倍になったため、調整定型
+  （まず tolerance、`--summary` の由来パス別面数）と実測を
+  SPEC に追記。抽出箱が表面を切った際の閉性の切り分け
+  定型（マージ前に部品ごとに閉性 assert）と、
+  `field_bend` の符号の具体例も SPEC に追記。面数の
+  事前見積もりと開いた成分の診断は DESIGN 残候補11へ。
+- 言語・ランタイムは無変更。検証：言語テスト303ケース
+  全合格＋ツール検証群18本全合格（実USD pxr は検証venv）。
+  詳細は EXPERIMENTS.md 実験11と DESIGN v1.09節。
+
 ## 現在の状態
 
 - テスト303ケース全合格＋プレビューZバッファの単体確認

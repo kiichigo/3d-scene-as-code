@@ -40,6 +40,18 @@ BUILTINS = {
     # mat4_basis(x_axis, y_axis, z_axis, origin): axes become the matrix
     # columns verbatim (no normalization/orthogonalization -- explicit).
     "mat4_basis": [(["vec3", "vec3", "vec3", "vec3"], "mat4")],
+    # Orientation construction (v0.16). The part convention is front
+    # = +Z (chair backrest at -Z), so mat4_look_at(eye, target, up)
+    # puts the origin at eye with local +Z pointing eye -> target and
+    # local +Y as close to up as possible; mat4_facing(dir, up) is
+    # the same orientation with origin at 0 and +Z along dir.
+    # Degenerate inputs (zero direction, up parallel to direction)
+    # fall back deterministically, never NaN. mat4_align(target,
+    # local) returns M with M * local == target: the transform that
+    # mates a local connection frame onto a target frame.
+    "mat4_look_at": [(["vec3", "vec3", "vec3"], "mat4")],
+    "mat4_facing": [(["vec3", "vec3"], "mat4")],
+    "mat4_align": [(["mat4", "mat4"], "mat4")],
     "transform_point": [(["mat4", "vec3"], "vec3")],
     "transform_dir": [(["mat4", "vec3"], "vec3")],
     "translation_of": [(["mat4"], "vec3")],

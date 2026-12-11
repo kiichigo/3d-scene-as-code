@@ -539,9 +539,27 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   小さくなった。bboxコーナーの投影から必要距離を解析的に
   求める方式に変更した。
 
+## 2026-12-11 v0.16 接続座標系と向き構築
+
+- 組み込み `mat4_look_at(eye, target, up)` / `mat4_facing(dir, up)`
+  / `mat4_align(target, local)` を追加。正面は +Z（部品慣習）に
+  固定。退化ケース（零方向、up平行、eye == target）は決定的
+  フォールバックで NaN なし。
+- 階段系ライブラリ（stairs / stairs_by_height / stairs_l /
+  stairs_switchback）に接続口ポート entry_frame / exit_frame を
+  追加。既存 arrival / arrival_dir は互換のため残す。
+- examples/chair_circle2.scene を look_at で書き直し（ヨー角
+  `-a - pi/2` の手計算が消滅、数値出力は最大差1.2e-7で一致）。
+- examples/stairs_connect.scene を新規作成：高さ・ヨーの違う
+  2つの床に階段を mat4_align で接続、高さパラメータ変更への
+  追従（段数12→17）と接続一致を assert で検証。レンダラで
+  目視確認済み。
+- テスト4件追加（47_look_at、48_align_connect、エラー2件）で
+  100ケース。既存全件合格、境界消去の検証維持。
+
 ## 現在の状態
 
-- テスト96ケース全合格＋プレビューZバッファの単体確認
+- テスト100ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証8件＋PLYエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証2件＋ジオメトリプレビュー検証1件

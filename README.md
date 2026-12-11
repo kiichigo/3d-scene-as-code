@@ -40,6 +40,10 @@ python3 tools/preview_iso.py examples/desk_room.scene --hide roof
 python3 dcc.py run examples/pendulum.scene --time 1.0
 python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 
+# 接続座標系（v0.16）: 階段の出口フレームを床の接続口に合わせる
+python3 dcc.py run examples/stairs_connect.scene --summary
+python3 tools/render.py examples/stairs_connect.scene --azimuth 200 --elevation 30
+
 # レイトレーシング・レンダ（v0.15）: 影付き方向光＋半球環境光、決定的
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60 --elevation 30

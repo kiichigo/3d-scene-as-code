@@ -1,0 +1,40 @@
+// Connection frames (v0.16): mat4_align(target, local) returns M
+// with M * local == target. Stairs entry/exit frames mate onto
+// floor frames; the placed exit coincides with the target frame.
+import "../../lib/stairs.scene";
+import "../../lib/landing_stairs.scene";
+scene {
+  // align identity cases
+  let f = mat4_translation(vec3(1.0, 2.0, 3.0)) * mat4_rotation_y(0.7);
+  output mat4_align(f, f);
+  output mat4_align(mat4_identity(), mat4_identity());
+  // general mating: placed local frame equals target frame
+  let local = mat4_translation(vec3(0.0, 2.16, 3.12));
+  let target = mat4_translation(vec3(5.0, 2.16, 4.0))
+                 * mat4_rotation_y(0.6);
+  let m = mat4_align(target, local);
+  output translation_of(m * local);
+  output transform_dir(m * local, vec3(0.0, 0.0, 1.0));
+  output transform_dir(target, vec3(0.0, 0.0, 1.0));
+  // stairs frames: entry at origin facing +Z, exit at top edge
+  let s = stairs(12.0, 2.16, 1.0, 0.26);
+  output translation_of(s.entry_frame);
+  output translation_of(s.exit_frame);
+  output transform_dir(s.exit_frame, vec3(0.0, 0.0, 1.0));
+  // mate the exit onto a yawed upper-floor frame; entry lands at y=0
+  let place = mat4_align(target, s.exit_frame);
+  assert "exit mates target"
+    length(translation_of(place * s.exit_frame)
+           - translation_of(target)) < 0.0001;
+  assert "entry at ground level"
+    abs(translation_of(place * s.entry_frame).y) < 0.0001;
+  output translation_of(place * s.entry_frame).y;
+  // landing stairs frames: L exit faces +X at floor level,
+  // switchback exit faces -Z
+  let l = stairs_l(6.0, 6.0, 2.16, 1.0, 0.26, 1.0);
+  output translation_of(l.exit_frame);
+  output transform_dir(l.exit_frame, vec3(0.0, 0.0, 1.0));
+  let w = stairs_switchback(6.0, 6.0, 2.16, 1.0, 0.26, 1.0, 0.1);
+  output translation_of(w.exit_frame);
+  output transform_dir(w.exit_frame, vec3(0.0, 0.0, 1.0));
+}

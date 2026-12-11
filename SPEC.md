@@ -349,6 +349,50 @@ geometry "blob" mesh;
   `assert FAIL "top height": 0.034 < 0.0001 is false` と出る
   （左辺が実際の誤差の大きさ）。
 
+### 向き構築と接続座標系（v0.16）
+
+部品の正面は +Z が慣習（椅子は背もたれが -Z）。向きは角度で
+手計算せず、意図をそのまま書く：
+
+- `mat4_look_at(eye, target, up)`：原点 eye、局所+Z が
+  eye→target 方向、局所+Y が up に最も近い向きの正規直交
+  フレーム。円周配置で中心を向かせるなら
+  `mat4_look_at(pos, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))`
+  で済み、ヨー角の導出は要らない。
+- `mat4_facing(dir, up)`：原点0で局所+Z が dir 方向。向きだけ
+  が要るとき用。dir は正規化される。
+- 退化ケースは決定的にフォールバックし NaN にならない：
+  dir が零（eye == target 含む）なら正面 +Z、up が dir と平行
+  なら代替の上方向（dir がほぼ垂直なら +X、そうでなければ +Y）
+  を使う。結果は常に proper な回転フレーム。
+
+**接続座標系**：コンパウンドが「接続口」を mat4 の出力ポートで
+返す慣習。接続口フレームは、原点が接続点（床レベル・中心線）、
+局所+Z が進行方向（部品を出て次へ進む向き）、局所+Y が上。
+階段系（stairs / stairs_by_height / stairs_l /
+stairs_switchback）は `entry_frame`（初段鼻先）と `exit_frame`
+（最上段の縁、床レベル）を返す。既存の arrival / arrival_dir
+ポートは互換のため残る。
+
+接続は `mat4_align(target_frame, local_frame)` 一つで書く。
+返る変換 M は `M * local_frame == target_frame` を満たすので、
+部品全体は `M * parts` で配置できる。何と何を接続するかは
+著者が判断し、正確な座標変換は処理系が計算する。接続の一致は
+配置後のフレームで assert できる：
+
+```text
+let s = stairs_by_height(2.16, 0.18, 1.0, 0.26);
+let place = mat4_align(upper_floor_frame, s.exit_frame);
+instance place * s.parts;
+assert "exit meets upper floor"
+  length(translation_of(place * s.exit_frame)
+         - translation_of(upper_floor_frame)) < 0.0001;
+```
+
+実例は `examples/stairs_connect.scene`（高さ・ヨーの違う2つの
+床に階段を接続し、床の高さパラメータ変更に段数と配置が追従
+することを assert で検証）。
+
 ### 時間（アニメーション）
 
 `scene(t: f32) { ... }` と書くと t が評価時刻（秒想定）。
@@ -396,6 +440,16 @@ mat4_scale(v: vec3) -> mat4
 mat4_rotation_x(angle) / mat4_rotation_y(angle) / mat4_rotation_z(angle) -> mat4
 mat4_basis(x_axis, y_axis, z_axis, origin) -> mat4
     // 3軸がそのまま列になる。正規化・直交化はしない
+mat4_look_at(eye, target, up) -> mat4
+    // 原点 eye、局所+Z が eye->target 方向（部品の正面は+Zが慣習）、
+    // 局所+Y は up に最も近い向き。右手系の正規直交フレーム
+mat4_facing(dir, up) -> mat4
+    // 原点0、局所+Z が dir 方向。向きだけが要るとき用
+    // 退化ケース（dir が零、up が dir と平行、eye == target）は
+    // 決定的なフォールバックで NaN にならない（下記「接続座標系」）
+mat4_align(target_frame, local_frame) -> mat4
+    // M * local_frame == target_frame となる M。局所の接続口を
+    // 目標の接続口に一致させる変換
 mat4_transpose(m) -> mat4      mat4_inverse(m) -> mat4
 transform_point(m, v) -> vec3  // 平行移動あり
 transform_dir(m, v) -> vec3    // 平行移動なし（方向用）
@@ -497,10 +551,12 @@ compound desk(w: f32, d: f32, h: f32) -> (parts: instances)
 // lib/stairs.scene — 直線階段。原点は初段鼻先下の床、+Z へ上昇、幅はX中心。
 // 最上段上面 y = total_h、総踏み面 run = steps * tread_d。部品数 4*steps+6
 compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
-    -> (parts: instances, top_y: f32, run: f32, angle: f32)
+    -> (parts: instances, top_y: f32, run: f32, angle: f32,
+        entry_frame: mat4, exit_frame: mat4)
 compound stairs_by_height(total_h: f32, target_riser: f32,
                           width: f32, tread_d: f32)
-    -> (parts: instances, steps: f32, top_y: f32)
+    -> (parts: instances, steps: f32, top_y: f32,
+        entry_frame: mat4, exit_frame: mat4)
     // 段数を round(total_h / target_riser) で導出
 
 // lib/spiral_stairs.scene — 螺旋階段。中心柱はY軸上、初段は +X 中心。
@@ -516,13 +572,15 @@ compound spiral_stairs(steps: f32, total_h: f32, radius: f32,
 compound stairs_l(steps1: f32, steps2: f32, total_h: f32, width: f32,
                   tread_d: f32, landing_d: f32)
     -> (parts: instances, top_y: f32, landing_y: f32,
-        arrival: vec3, arrival_dir: vec3)
+        arrival: vec3, arrival_dir: vec3,
+        entry_frame: mat4, exit_frame: mat4)
     // L字：第1フライト +Z 上昇、踊り場、第2フライト +X 上昇
 compound stairs_switchback(steps1: f32, steps2: f32, total_h: f32,
                            width: f32, tread_d: f32, landing_d: f32,
                            gap: f32)
     -> (parts: instances, top_y: f32, landing_y: f32,
-        arrival: vec3, arrival_dir: vec3)
+        arrival: vec3, arrival_dir: vec3,
+        entry_frame: mat4, exit_frame: mat4)
     // 折り返し：第2フライトは隣レーンを -Z 上昇。gap は吹き抜け幅
 
 // lib/splats.scene — 手続き的ガウシアンの部品（決定的分布）

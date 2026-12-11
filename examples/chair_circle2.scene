@@ -1,0 +1,20 @@
+import "../lib/chair.scene";
+
+// 8 chairs on a circle, all facing the center; one has a taller
+// backrest. v0.16: mat4_look_at states the intent directly (chair
+// front is +Z, look at the center) instead of hand-deriving the
+// yaw angle (-a - pi/2) from the rotation convention.
+scene {
+  let c = chair(0.45, 0.45, 0.45, 0.45);
+  let tall = chair(0.45, 0.45, 0.45, 0.9);
+
+  let chairs = collect i in range(8.0) {
+    let a = tau * i / 8.0;
+    let pos = vec3(2.0 * cos(a), 0.0, 2.0 * sin(a));
+    let parts = if i == 0.0 { tall.parts } else { c.parts };
+    mat4_look_at(pos, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)) * parts
+  };
+
+  instance chairs;
+  assert "8 chairs x 13 parts" instances_count(chairs) == 104.0;
+}

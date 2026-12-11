@@ -7,11 +7,19 @@
 // top tread surface at y = total_h, total run is steps * tread_d.
 // Part count = 4*steps + 6.
 //
+// Connection frames (v0.16): entry_frame / exit_frame are mat4 ports
+// marking where the flight mates with a floor: origin at floor level
+// on the centerline, local +Z = direction of travel (ascent), +Y up.
+// entry is at the first nosing (the local origin), exit at the top
+// edge (y = total_h, z = run). Mate them onto floor frames with
+// mat4_align(target_frame, entry_frame) etc.
+//
 // stairs_by_height(total_h, target_riser, width, tread_d): derives the
 // step count from a target riser height (steps = round(total_h /
 // target_riser)) and otherwise behaves like stairs.
 compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
-    -> (parts: instances, top_y: f32, run: f32, angle: f32) {
+    -> (parts: instances, top_y: f32, run: f32, angle: f32,
+        entry_frame: mat4, exit_frame: mat4) {
   let riser = total_h / steps;
   let run = steps * tread_d;
   let angle = atan2(total_h, run);
@@ -68,14 +76,17 @@ compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
     }
   };
 
+  let entry_frame = mat4_identity();
+  let exit_frame = mat4_translation(vec3(0.0, total_h, run));
   return (treads + risers + stringers + rails + balusters,
-          total_h, run, angle);
+          total_h, run, angle, entry_frame, exit_frame);
 }
 
 compound stairs_by_height(total_h: f32, target_riser: f32,
                           width: f32, tread_d: f32)
-    -> (parts: instances, steps: f32, top_y: f32) {
+    -> (parts: instances, steps: f32, top_y: f32,
+        entry_frame: mat4, exit_frame: mat4) {
   let steps = max(1.0, round(total_h / target_riser));
   let s = stairs(steps, total_h, width, tread_d);
-  return (s.parts, steps, s.top_y);
+  return (s.parts, steps, s.top_y, s.entry_frame, s.exit_frame);
 }

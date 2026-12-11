@@ -895,6 +895,65 @@ class Codegen:
                     fb, "fmul", "float", cof[col][row], inv_det)
         return self.build_mat4(fb, out)
 
+    # ---- orientation construction (v0.16) ----
+    def _select(self, fb, cond, ty, a, b):
+        t = fb.fresh("sel")
+        fb.emit(f"{t} = select i1 {cond}, {ty} {a}, {ty} {b}")
+        return t
+
+    def _safe_normalize(self, fb, v, fallback, expr):
+        """normalize(v), or the fallback vec3 when v is (near) zero.
+
+        Deterministic and NaN-free for zero input: the reciprocal
+        length is selected to 0 and the fallback blended in with
+        weight 1, so no 0 * inf ever materializes in the result.
+        """
+        len2 = self.gen_builtin(fb, "dot", [v, v], expr)
+        cond = self.binop(fb, "fcmp ogt", "float", len2,
+                          f32_const(1e-12))
+        ln = fb.fresh("len")
+        fb.emit(f"{ln} = call float @llvm.sqrt.f32(float {len2})")
+        inv = self.binop(fb, "fdiv", "float", "1.0", ln)
+        inv = self._select(fb, cond, "float", inv, "0.0")
+        scaled = self.binop(fb, "fmul", "<3 x float>", v,
+                            self.splat3(fb, inv))
+        w = self._select(fb, cond, "float", "0.0", "1.0")
+        fb_scaled = self.binop(fb, "fmul", "<3 x float>", fallback,
+                               self.splat3(fb, w))
+        return self.binop(fb, "fadd", "<3 x float>", scaled, fb_scaled)
+
+    def _facing(self, fb, direction, up, origin, expr):
+        """Frame with local +Z along direction, +Y near up.
+
+        Front is +Z by the part convention (chair backrest at -Z).
+        x = normalize(cross(up, z)), y = cross(z, x): right-handed.
+        A zero direction falls back to +Z; an up parallel to the
+        direction falls back to a fixed alternate up axis chosen by
+        |z.y| (Y unless z is mostly vertical, then X), so the result
+        is always a proper rotation frame.
+        """
+        z = self._safe_normalize(
+            fb, direction,
+            self.build_vec3(fb, ["0.0", "0.0", "1.0"]), expr)
+        zy = self.extract_n(fb, z, 1, 3)
+        abs_zy = fb.fresh("abszy")
+        fb.emit(f"{abs_zy} = call float @llvm.fabs.f32(float {zy})")
+        mostly_vertical = self.binop(fb, "fcmp ogt", "float", abs_zy,
+                                     f32_const(0.9))
+        alt_up = self.build_vec3(fb, [
+            self._select(fb, mostly_vertical, "float", "1.0", "0.0"),
+            self._select(fb, mostly_vertical, "float", "0.0", "1.0"),
+            "0.0"])
+        x_fallback = self.gen_builtin(
+            fb, "normalize",
+            [self.gen_builtin(fb, "cross", [alt_up, z], expr)], expr)
+        x = self._safe_normalize(
+            fb, self.gen_builtin(fb, "cross", [up, z], expr),
+            x_fallback, expr)
+        y = self.gen_builtin(fb, "cross", [z, x], expr)
+        return self.gen_builtin(fb, "mat4_basis", [x, y, z, origin],
+                                expr)
+
     def gen_builtin(self, fb, name, args, expr):
         if name == "vec3":
             if len(args) == 1:
@@ -969,6 +1028,17 @@ class Codegen:
             elems += [self.extract_n(fb, args[3], i, 3) for i in range(3)]
             elems.append("1.0")
             return self.build_mat4(fb, elems)
+        if name == "mat4_facing":
+            zero = self.build_vec3(fb, ["0.0", "0.0", "0.0"])
+            return self._facing(fb, args[0], args[1], zero, expr)
+        if name == "mat4_look_at":
+            direction = self.binop(fb, "fsub", "<3 x float>",
+                                   args[1], args[0])
+            return self._facing(fb, direction, args[2], args[0], expr)
+        if name == "mat4_align":
+            # M with M * local == target, i.e. target * inverse(local)
+            return self.mat4_mul(fb, args[0],
+                                 self.mat4_inverse(fb, args[1]))
         if name == "transform_point":
             return self.transform(fb, args[0], args[1], point=True)
         if name == "transform_dir":

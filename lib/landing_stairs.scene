@@ -5,7 +5,9 @@
 // width centered on X, top tread surface at y = total_h. The riser
 // height is shared: riser = total_h / (steps1 + steps2), so the
 // landing sits at landing_y = steps1 * riser. Part count is
-// 4*(steps1+steps2) + 17.
+// 4*(steps1+steps2) + 17. Connection frames entry_frame / exit_frame
+// (v0.16) follow the stairs convention: floor level, centerline,
+// +Z = direction of travel, +Y up; mate with mat4_align.
 import "stairs.scene";
 import "segment.scene";
 
@@ -16,7 +18,8 @@ import "segment.scene";
 compound stairs_l(steps1: f32, steps2: f32, total_h: f32, width: f32,
                   tread_d: f32, landing_d: f32)
     -> (parts: instances, top_y: f32, landing_y: f32,
-        arrival: vec3, arrival_dir: vec3) {
+        arrival: vec3, arrival_dir: vec3,
+        entry_frame: mat4, exit_frame: mat4) {
   let riser = total_h / (steps1 + steps2);
   let h1 = steps1 * riser;
   let h2 = steps2 * riser;
@@ -65,8 +68,16 @@ compound stairs_l(steps1: f32, steps2: f32, total_h: f32, width: f32,
   // arrival: center of the top tread of flight 2, facing +X
   let arrival = vec3(width * 0.5 + run2 - tread_d * 0.5,
                      total_h - 0.02, run1 + landing_d * 0.5);
+  // connection frames (v0.16): entry at the first nosing facing +Z,
+  // exit at the top edge at floor level facing +X (travel direction)
+  let entry_frame = mat4_identity();
+  let exit_frame = mat4_look_at(
+    vec3(width * 0.5 + run2, total_h, run1 + landing_d * 0.5),
+    vec3(width * 0.5 + run2 + 1.0, total_h, run1 + landing_d * 0.5),
+    vec3(0.0, 1.0, 0.0));
   return (f1.parts + flight2 + slab + rails + post,
-          total_h, h1, arrival, vec3(1.0, 0.0, 0.0));
+          total_h, h1, arrival, vec3(1.0, 0.0, 0.0),
+          entry_frame, exit_frame);
 }
 
 // Switchback (180 degree) stairs: flight 1 ascends +Z, landing across
@@ -76,7 +87,8 @@ compound stairs_switchback(steps1: f32, steps2: f32, total_h: f32,
                            width: f32, tread_d: f32, landing_d: f32,
                            gap: f32)
     -> (parts: instances, top_y: f32, landing_y: f32,
-        arrival: vec3, arrival_dir: vec3) {
+        arrival: vec3, arrival_dir: vec3,
+        entry_frame: mat4, exit_frame: mat4) {
   let riser = total_h / (steps1 + steps2);
   let h1 = steps1 * riser;
   let h2 = steps2 * riser;
@@ -126,6 +138,14 @@ compound stairs_switchback(steps1: f32, steps2: f32, total_h: f32,
   // arrival: center of the top tread of flight 2, facing -Z
   let arrival = vec3(center2, total_h - 0.02,
                      z0 - run2 + tread_d * 0.5);
+  // connection frames (v0.16): entry at the first nosing facing +Z,
+  // exit at the top edge at floor level facing -Z (travel direction)
+  let entry_frame = mat4_identity();
+  let exit_frame = mat4_look_at(
+    vec3(center2, total_h, z0 - run2),
+    vec3(center2, total_h, z0 - run2 - 1.0),
+    vec3(0.0, 1.0, 0.0));
   return (f1.parts + flight2 + slab + rails + post,
-          total_h, h1, arrival, vec3(0.0, 0.0, 0.0 - 1.0));
+          total_h, h1, arrival, vec3(0.0, 0.0, 0.0 - 1.0),
+          entry_frame, exit_frame);
 }

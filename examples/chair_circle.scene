@@ -1,0 +1,16 @@
+import "../lib/chair.scene";
+
+scene {
+  let c = chair(0.45, 0.45, 0.45, 0.45);
+
+  let chairs = collect i in range(8.0) {
+    let a = tau * i / 8.0;
+
+    mat4_translation(
+      vec3(2.0 * cos(a), 0.0, 2.0 * sin(a))
+    ) * c.parts
+  };
+
+  instance chairs;
+  assert "8 chairs x 13 parts" instances_count(chairs) == 104.0;
+}

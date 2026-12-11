@@ -1,0 +1,63 @@
+import "../lib/stairs.scene";
+
+// Connecting a staircase between two floors (v0.16 connection
+// frames). The upper floor declares a connection frame at its edge:
+// origin at floor level, +Z = direction of travel onto the floor.
+// The stairs compound declares entry_frame / exit_frame in the same
+// convention, so mating them is one mat4_align call -- no hand
+// computed offsets or yaw angles. Change the floor height and the
+// step count and placement follow; the asserts verify the mating
+// from the placed frames themselves.
+compound connected_stairs(upper_frame: mat4, height_diff: f32,
+                          width: f32)
+    -> (parts: instances, entry_world: mat4, exit_world: mat4,
+        steps: f32) {
+  let s = stairs_by_height(height_diff, 0.18, width, 0.26);
+  let place = mat4_align(upper_frame, s.exit_frame);
+  // upper floor slab: extends +Z from its frame, top at frame level
+  let upper_floor = instances_one("floor",
+    upper_frame * mat4_translation(vec3(0.0, -0.1, 1.5))
+      * mat4_scale(vec3(4.0, 0.2, 3.0)));
+  // lower floor slab: extends -Z (backwards) from the placed entry
+  let entry_world = place * s.entry_frame;
+  let lower_floor = instances_one("floor",
+    entry_world * mat4_translation(vec3(0.0, -0.1, -1.5))
+      * mat4_scale(vec3(4.0, 0.2, 3.0)));
+  return (place * s.parts + upper_floor + lower_floor,
+          entry_world, place * s.exit_frame, s.steps);
+}
+
+scene {
+  // variant A: one storey (2.16), upper floor yawed 0.6 rad
+  let upper_a = mat4_translation(vec3(0.0, 2.16, 4.0))
+                  * mat4_rotation_y(0.6);
+  let a = connected_stairs(upper_a, 2.16, 1.0);
+  instance a.parts;
+
+  // variant B: taller (3.06) and yawed the other way; the stairs
+  // follow the parameter (more steps, same mating)
+  let upper_b = mat4_translation(vec3(9.0, 3.06, 4.0))
+                  * mat4_rotation_y(-0.5);
+  let b = connected_stairs(upper_b, 3.06, 1.0);
+  instance b.parts;
+
+  // the placed exit frame coincides with the upper floor frame:
+  // same origin, same travel direction
+  assert "A exit meets upper floor"
+    length(translation_of(a.exit_world)
+           - translation_of(upper_a)) < 0.0001;
+  assert "A exit direction matches"
+    length(transform_dir(a.exit_world, vec3(0.0, 0.0, 1.0))
+           - transform_dir(upper_a, vec3(0.0, 0.0, 1.0))) < 0.0001;
+  assert "B exit meets upper floor"
+    length(translation_of(b.exit_world)
+           - translation_of(upper_b)) < 0.0001;
+  // entry lands at lower floor level (y = 0) in both variants
+  assert "A entry at ground level"
+    abs(translation_of(a.entry_world).y) < 0.0001;
+  assert "B entry at ground level"
+    abs(translation_of(b.entry_world).y) < 0.0001;
+  // step count follows the height parameter
+  assert "A steps" a.steps == 12.0;
+  assert "B steps" b.steps == 17.0;
+}

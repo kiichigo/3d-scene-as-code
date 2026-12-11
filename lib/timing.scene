@@ -1,0 +1,171 @@
+// Library: shared segment timing (v1.17).
+//
+// One boundary time list drives every channel of an animation:
+// the author writes the segment boundaries once (one f32[]
+// value, typically returned by a small timing compound so
+// several compounds can share it) and expresses each channel
+// as a function of a segment index -- progress within the
+// segment, a trapezoid pulse over it, or a keyframe value
+// list over the same times. Moving a boundary is then a
+// one-place edit. Experiment 12's karakuri doll had the
+// boundary list shared for its root channels but every other
+// channel (bow, walk amount, turn amount, head pose) spelled
+// out its own time list repeating the same boundaries, so a
+// timing change meant editing several lists in lockstep.
+//
+// `times` is a non-decreasing f32[] of segment boundaries,
+// the same convention as the keyframe builtins: segment i
+// spans [times[i], times[i + 1]] for i in 0 .. len - 2, a
+// duplicated boundary is a zero-duration segment (a step),
+// and t outside the list clamps to the end segments the way
+// keyframe values clamp to the end keys. At a duplicated
+// boundary the later segment wins, matching the keyframe
+// step rule (the later key wins at that time).
+//
+// These are lib compounds, not builtins: the semantics are
+// plain arithmetic over an array the author owns, there is
+// no runtime state to share with the keyframe evaluator, and
+// the boundary list stays an ordinary value the scene can
+// also hand to keyframe_* directly. What the keyframe
+// builtins already do well (value interpolation over the
+// shared times) is not duplicated here; this library covers
+// the segment-indexed questions they cannot answer: which
+// segment am I in, how far through it, and is this segment's
+// activity on (with ramps).
+
+// Internal validation shared by the compounds below: at
+// least one segment, boundaries non-decreasing. A decreasing
+// list would otherwise answer segment questions silently
+// wrong, so it is a require (caller bug), not a clamp.
+compound timing_check(times: f32[]) -> (ok: bool) {
+  require "at least one segment" array_len(times) >= 2.0;
+  let ordered = fold k in range(array_len(times) - 1.0)
+      from true as ok {
+    ok && times[k + 1.0] >= times[k]
+  };
+  require "times non-decreasing" ordered;
+  return true;
+}
+
+// Which segment t is in, and how far through it.
+//   index:    segment index as f32 (0 .. len - 2), clamped:
+//             before the first boundary it is 0, at/after the
+//             last it is the final segment. At a duplicated
+//             boundary the later segment wins.
+//   u:        normalized progress through the segment,
+//             clamped to [0, 1]; 1 for a zero-duration final
+//             segment at/after its time.
+//   local:    seconds since the segment start, clamped to
+//             [0, duration].
+//   duration: times[index + 1] - times[index].
+compound segment_at(times: f32[], t: f32)
+    -> (index: f32, u: f32, local: f32, duration: f32) {
+  let checked = timing_check(times).ok;
+  // Count of boundaries at or before t; the segment is the
+  // last one that has started. The fold reads every boundary
+  // (lists are short; determinism over cleverness).
+  let started = fold k in range(array_len(times)) from 0.0 as n {
+    if times[k] <= t { n + 1.0 } else { n }
+  };
+  let index = clamp(started - 1.0, 0.0, array_len(times) - 2.0);
+  let duration = times[index + 1.0] - times[index];
+  let local = clamp(t - times[index], 0.0, duration);
+  let u = if duration > 0.0 { local / duration } else { 1.0 };
+  return (index: index, u: u, local: local, duration: duration);
+}
+
+// Duration of segment `index` (0-based). For deriving ramp
+// lengths from the segment itself (e.g. a bow that peaks at
+// the segment midpoint: ramp = duration / 2), so the shape
+// of a channel survives boundary edits.
+compound segment_duration(times: f32[], index: f32)
+    -> (duration: f32) {
+  let checked = timing_check(times).ok;
+  require "index in range"
+    index >= 0.0 && index <= array_len(times) - 2.0;
+  // Evaluation continues past a require failure, so clamp
+  // for the access itself: the FAIL line is the report, the
+  // value stays deterministic instead of crashing.
+  let i = clamp(index, 0.0, array_len(times) - 2.0);
+  return times[i + 1.0] - times[i];
+}
+
+// Normalized progress of t through segment `index`, clamped
+// to [0, 1]: 0 at/before the segment start, 1 at/after its
+// end. The per-segment counterpart of segment_at's u, for
+// channels that belong to one named segment regardless of
+// where t currently is. A zero-duration segment steps from
+// 0 to 1 at its time.
+compound segment_u(times: f32[], index: f32, t: f32)
+    -> (u: f32) {
+  let checked = timing_check(times).ok;
+  require "index in range"
+    index >= 0.0 && index <= array_len(times) - 2.0;
+  let i = clamp(index, 0.0, array_len(times) - 2.0);
+  let start = times[i];
+  let duration = times[i + 1.0] - start;
+  let u = if duration > 0.0 {
+    clamp((t - start) / duration, 0.0, 1.0)
+  } else {
+    if t >= start { 1.0 } else { 0.0 }
+  };
+  return u;
+}
+
+// segment_u eased by smoothstep: zero rate at both segment
+// ends, like the keyframe _smooth variants.
+compound segment_u_smooth(times: f32[], index: f32, t: f32)
+    -> (u: f32) {
+  let u = segment_u(times, index, t).u;
+  return u * u * (3.0 - 2.0 * u);
+}
+
+// Trapezoid activity pulse over segment `index`: 0 before
+// the segment, ramping linearly to 1 over the first
+// `ramp_in` seconds, holding 1, ramping back to 0 over the
+// last `ramp_out` seconds, 0 at/after the segment end. This
+// is the "walk amount / turn amount" channel shape: activity
+// tied to a named segment with soft edges, expressed without
+// spelling the boundary times into a private keyframe list.
+// A zero ramp is a step (up at the start, down at the end).
+// Ramps longer than the segment overlap and the peak stays
+// below 1 (the value is the min of the two ramp factors);
+// that is the honest trapezoid, not an error.
+compound segment_pulse(times: f32[], index: f32, t: f32,
+                       ramp_in: f32, ramp_out: f32)
+    -> (v: f32) {
+  let checked = timing_check(times).ok;
+  require "index in range"
+    index >= 0.0 && index <= array_len(times) - 2.0;
+  require "ramp_in >= 0" ramp_in >= 0.0;
+  require "ramp_out >= 0" ramp_out >= 0.0;
+  let i = clamp(index, 0.0, array_len(times) - 2.0);
+  let start = times[i];
+  let end = times[i + 1.0];
+  let up = if ramp_in > 0.0 {
+    clamp((t - start) / ramp_in, 0.0, 1.0)
+  } else {
+    if t >= start { 1.0 } else { 0.0 }
+  };
+  let down = if ramp_out > 0.0 {
+    clamp((end - t) / ramp_out, 0.0, 1.0)
+  } else {
+    if t < end { 1.0 } else { 0.0 }
+  };
+  return min(up, down);
+}
+
+// segment_pulse with smoothstep ramps (zero rate at the
+// segment ends and at the plateau). Smoothstep is monotone
+// on [0, 1], so easing the min equals the min of the eased
+// ramps. With ramp_in = ramp_out = duration / 2 this is a
+// smooth bump peaking at the segment midpoint -- the bow
+// channel shape, identical to a _smooth keyframe through
+// (start, 0), (midpoint, 1), (end, 0).
+compound segment_pulse_smooth(times: f32[], index: f32,
+                              t: f32, ramp_in: f32,
+                              ramp_out: f32)
+    -> (v: f32) {
+  let v = segment_pulse(times, index, t, ramp_in, ramp_out).v;
+  return v * v * (3.0 - 2.0 * v);
+}

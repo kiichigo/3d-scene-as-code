@@ -1,18 +1,22 @@
-// Library: box segment between two points.
+// Library: segment between two points (box and frame forms).
 //
-// segment(a, b, w, d, extend) -> (m, len): a box from a to b, local
-// +Z along a->b, cross-section w (local X) by d (local Y), length
-// extended by `extend` (for joints). The orientation basis is built
-// explicitly: z along the segment, x horizontal-ish perpendicular,
-// y = z cross x. Used for handrails, stringers, pendulum rods, ...
-compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
-    -> (m: mat4, len: f32) {
-  // Box from a to b: local +Z along a->b, cross-section w (local X)
-  // by d (local Y). The basis is built explicitly: z along the segment,
-  // x horizontal-ish perpendicular, y = z cross x.
-  require "w > 0" w > 0.0;
-  require "d > 0" d > 0.0;
-  require "extend >= 0" extend >= 0.0;
+// segment_frame(a, b) -> (m, len): the placement frame of the
+// segment a->b -- origin at the midpoint, local +Z along a->b,
+// local X horizontal-ish perpendicular, Y = Z cross X. This is
+// the shared basis construction: segment() scales it into a
+// box, lib/parts' cylinder_between() aims a cylinder along it,
+// and callers place shells / sleeves / joints with it instead
+// of re-deriving the basis per scene (experiment 12 wrote this
+// basis by hand as a local compound). The frame is a mat4, not
+// a `frame` value: it is a placement matrix like the other
+// lib connection ports, and frame_of() wraps it when the rigid
+// type is wanted.
+//
+// segment(a, b, w, d, extend) -> (m, len): a box from a to b,
+// cross-section w (local X) by d (local Y), length extended by
+// `extend` (for joints). Used for handrails, stringers,
+// pendulum rods, ...
+compound segment_frame(a: vec3, b: vec3) -> (m: mat4, len: f32) {
   let dir = b - a;
   let len = length(dir);
   require "a != b" len > 0.0;
@@ -22,6 +26,14 @@ compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
   let x = normalize(cross(helper, z));
   let y = cross(z, x);
   let mid = (a + b) * 0.5;
-  return (mat4_basis(x, y, z, mid)
-            * mat4_scale(vec3(w, d, len + extend)), len);
+  return (mat4_basis(x, y, z, mid), len);
+}
+
+compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
+    -> (m: mat4, len: f32) {
+  require "w > 0" w > 0.0;
+  require "d > 0" d > 0.0;
+  require "extend >= 0" extend >= 0.0;
+  let f = segment_frame(a, b);
+  return (f.m * mat4_scale(vec3(w, d, f.len + extend)), f.len);
 }

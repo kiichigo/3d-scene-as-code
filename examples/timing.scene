@@ -1,0 +1,189 @@
+// Shared segment timing (v1.17): a level-crossing gate whose
+// every channel derives from one boundary list.
+//
+//   segment 0 (0-1 s)   gate down, lamp off, waiting
+//   segment 1 (1-3 s)   lamp pulses on, arm rises
+//   segment 2 (3-5 s)   gate up, lamp holds
+//   segment 3 (5-7 s)   arm lowers, lamp pulses off
+//   segment 4 (7-8 s)   gate down again (loop)
+//
+// The boundary list is written once in gate_times(); the arm
+// angle is segment_u_smooth over segments 1 and 3, the lamp
+// is a segment_pulse over segments 1..3 with ramps, and the
+// support strut is a cylinder_between (lib/parts) from the
+// post top to a point on the moving arm, so its length is
+// whatever the two computed points say. Moving a boundary
+// (a slower rise, a longer hold) is a one-place edit in
+// gate_times(); no channel spells out its own time list.
+//
+// Run frames: python3 dcc.py run examples/timing.scene --frames 65 --dt 0.125
+// Animated preview: python3 tools/preview_gif.py examples/timing.scene --frames 65 --dt 0.125
+import "../lib/timing.scene";
+import "../lib/parts.scene";
+
+// The one boundary list every channel shares.
+compound gate_times() -> (times: f32[]) {
+  return [0.0, 1.0, 3.0, 5.0, 7.0, 8.0];
+}
+
+// Arm angle: 0 = down (horizontal), up_angle = raised.
+// Rises over segment 1, holds through segment 2, lowers
+// over segment 3, both eased by segment_u_smooth.
+compound arm_angle(times: f32[], u: f32) -> (angle: f32) {
+  let up_angle = 1.25;
+  let rise = segment_u_smooth(times, 1.0, u).u;
+  let lower = segment_u_smooth(times, 3.0, u).u;
+  return up_angle * (rise - lower);
+}
+
+scene(t: f32) {
+  let times = gate_times().times;
+  let period = times[5];
+  let u = mod(t, period);
+  let seg = segment_at(times, u);
+  let angle = arm_angle(times, u).angle;
+
+  // Lamp activity: pulse over segments 1..3 expressed as the
+  // rise segment's pulse held through the hold segment --
+  // segment_pulse on segment 1 with a long ramp_out would
+  // fade during the hold, so compose: on from segment 1's
+  // ramp-in until segment 3's ramp-out completes.
+  let lamp_level = if u < times[3] {
+    segment_pulse(times, 1.0, u, 0.3, 0.0).v
+      + segment_pulse(times, 2.0, u, 0.0, 0.0).v
+  } else {
+    segment_pulse(times, 3.0, u, 0.0, 0.3).v
+  };
+  let lamp_v = clamp(lamp_level, 0.0, 1.0);
+
+  // Gate geometry. Pivot at (0, 1.0, 0); arm reaches +X when
+  // down and rotates up around Z.
+  let pivot = vec3(0.0, 1.0, 0.0);
+  let arm_dir = vec3(cos(angle), sin(angle), 0.0);
+  let arm_tip = pivot + arm_dir * 3.2;
+  let arm_mid = pivot + arm_dir * 1.6;
+  let post_top = vec3(-0.55, 1.9, 0.0);
+
+  let red = vec3(0.45, 0.05, 0.04);
+  let white = vec3(0.80, 0.78, 0.72);
+  let steel = vec3(0.40, 0.42, 0.46);
+  let dark = vec3(0.08, 0.08, 0.09);
+
+  // Post and base: vertical cylinder_between spans.
+  let post = cylinder_between_painted(
+    vec3(-0.55, 0.0, 0.0), post_top, 0.07, 16.0, steel, 0.5);
+  let base = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(-0.55, 0.06, 0.0))
+        * geometry_rounded_box(vec3(0.55, 0.12, 0.55), 0.03, 2.0),
+      dark, 1.0, 0.8),
+    "gate/base");
+
+  // Arm: alternating red/white cylinder_between spans along
+  // the arm direction, plus a counterweight behind the pivot.
+  let arm = collect i in range(8) {
+    let a = pivot + arm_dir * (f32(i) * 0.4);
+    let b = pivot + arm_dir * ((f32(i) + 1.0) * 0.4);
+    let color = if i % 2 == 0 { red } else { white };
+    geometry_prefix(
+      cylinder_between_painted(a, b, 0.055, 14.0, color, 0.55)
+        .parts,
+      "gate/arm")
+  };
+  let counter = geometry_prefix(
+    cylinder_between_painted(pivot, pivot - arm_dir * 0.7,
+                             0.09, 14.0, dark, 0.6).parts,
+    "gate/counterweight");
+  let hub = geometry_prefix(
+    geometry_material(
+      mat4_translation(pivot) * mat4_rotation_x(pi * 0.5)
+        * geometry_cylinder(0.13, 0.20, 20.0),
+      steel, 1.0, 0.4),
+    "gate/hub");
+
+  // Support strut from the post top to the arm midpoint:
+  // both endpoints move (one is fixed, one rides the arm),
+  // which is exactly the cylinder_between case.
+  let strut = geometry_prefix(
+    cylinder_between_painted(post_top, arm_mid, 0.025, 10.0,
+                             steel, 0.45).parts,
+    "gate/strut");
+
+  // Warning lamp on the post: emissive strength follows the
+  // shared-timing pulse.
+  let lamp_geo = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(-0.55, 2.05, 0.0))
+        * geometry_sphere(0.11, 18.0, 12.0),
+      vec3(0.5, 0.08, 0.05), 1.0, 0.35,
+      vec3(2.2, 0.25, 0.12) * lamp_v),
+    "gate/lamp");
+  let lamp_cap = geometry_prefix(
+    cylinder_between_painted(vec3(-0.55, 1.9, 0.0),
+                             vec3(-0.55, 1.98, 0.0),
+                             0.045, 12.0, dark, 0.6).parts,
+    "gate/lamp");
+
+  // Ground slab and road stripe (instances).
+  let ground = instances_prefix(
+    instances_one_material("ground",
+      mat4_translation(vec3(1.2, -0.03, 0.0))
+        * mat4_scale(vec3(5.6, 0.06, 2.4)),
+      vec3(0.16, 0.17, 0.18), 1.0, 0.95)
+    + instances_one_material("stripe",
+      mat4_translation(vec3(1.2, 0.002, 0.0))
+        * mat4_scale(vec3(5.6, 0.004, 0.14)),
+      vec3(0.65, 0.60, 0.45), 1.0, 0.9),
+    "stage");
+
+  let world = geometry_prefix(post.parts, "gate/post") + base
+    + arm + counter + hub + strut + lamp_geo + lamp_cap;
+  geometry "world" world;
+  instance ground;
+
+  output seg.index;
+  output seg.u;
+  output angle;
+  output lamp_v;
+
+  note "timing" "one boundary list in gate_times(); arm from segment_u_smooth over segments 1 and 3, lamp from segment_pulse, strut is cylinder_between post top to arm midpoint";
+  note "gate" "role" "level-crossing gate, 8 s loop: wait, rise, hold, lower, wait";
+
+  // Timing channels at segment landmarks (evaluated at other
+  // cycle times, the pose_at continuity-assert idiom).
+  assert "arm down while waiting"
+    abs(arm_angle(times, 0.5).angle) < 0.0001
+    && abs(arm_angle(times, 7.5).angle) < 0.0001;
+  assert "arm half raised at rise midpoint"
+    abs(arm_angle(times, 2.0).angle - 0.625) < 0.0001;
+  assert "arm up through hold"
+    abs(arm_angle(times, 4.0).angle - 1.25) < 0.0001;
+  assert "arm half lowered at lower midpoint"
+    abs(arm_angle(times, 6.0).angle - 0.625) < 0.0001;
+  assert "segment_at landmarks"
+    segment_at(times, 0.5).index == 0.0
+    && segment_at(times, 2.0).index == 1.0
+    && segment_at(times, 4.0).index == 2.0
+    && segment_at(times, 6.0).index == 3.0
+    && segment_at(times, 7.5).index == 4.0;
+  assert "lamp pulse shape"
+    segment_pulse(times, 1.0, 0.5, 0.3, 0.0).v == 0.0
+    && segment_pulse(times, 1.0, 2.0, 0.3, 0.0).v == 1.0
+    && abs(segment_pulse(times, 3.0, 6.85, 0.0, 0.3).v - 0.5)
+      < 0.0001;
+
+  // Geometry sanity.
+  assert "world closed parts"
+    geometry_closed(geometry_filter_path(world, "gate/arm"))
+    && geometry_closed(geometry_filter_path(world, "gate/strut"));
+  assert "material coverage"
+    geometry_unmaterialed_face_count(world) == 0.0;
+  assert "path coverage"
+    geometry_unpathed_face_count(world) == 0.0;
+  assert "arm tip height follows angle"
+    abs(arm_tip.y - (1.0 + 3.2 * sin(angle))) < 0.0001;
+  assert "strut spans post to arm"
+    abs(cylinder_between(post_top, arm_mid, 0.025, 10.0).len
+        - length(arm_mid - post_top)) < 0.0001;
+  assert "face budget" geometry_face_count(world) < 6000.0;
+}

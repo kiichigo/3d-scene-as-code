@@ -1,0 +1,150 @@
+// Segment timing + cylinder between points (v1.17): the two
+// animation-authoring frictions left from experiment 12.
+// lib/timing shares one boundary list across channels
+// (segment_at / segment_u / segment_pulse and smooth
+// variants, with the keyframe conventions: duplicated
+// boundary is a step where the later segment wins, t outside
+// the list clamps), and lib/parts' cylinder_between is the
+// geometry counterpart of lib/segment's box segment, sharing
+// segment_frame as the basis construction.
+import "../../lib/timing.scene";
+import "../../lib/parts.scene";
+import "../../lib/segment.scene";
+
+// Walk amount over the two walk segments (1 and 3).
+compound walk_amount(times: f32[], t: f32) -> (v: f32) {
+  return segment_pulse(times, 1.0, t, 0.4, 0.4).v
+    + segment_pulse(times, 3.0, t, 0.4, 0.4).v;
+}
+
+scene {
+  // Karakuri cycle boundaries: bow / walk / turn / walk back
+  // / turn / bow.
+  let times = [0.0, 1.2, 4.8, 6.0, 9.6, 10.8, 12.0];
+
+  // segment_at: index, normalized progress, local seconds,
+  // duration; clamped at both ends of the list.
+  let mid = segment_at(times, 3.0);
+  output mid.index;
+  assert "segment_at walk segment" mid.index == 1.0
+    && abs(mid.u - 0.5) < 0.0001
+    && abs(mid.local - 1.8) < 0.0001
+    && abs(mid.duration - 3.6) < 0.0001;
+  let before = segment_at(times, -2.0);
+  let after = segment_at(times, 99.0);
+  assert "segment_at clamps" before.index == 0.0
+    && before.u == 0.0 && before.local == 0.0
+    && after.index == 5.0 && after.u == 1.0
+    && abs(after.local - 1.2) < 0.0001;
+  let edge = segment_at(times, 4.8);
+  assert "segment_at boundary starts next segment"
+    edge.index == 2.0 && edge.u == 0.0;
+
+  // Duplicated boundary: zero-duration segment, later wins
+  // (the keyframe step rule).
+  let stepped = [0.0, 1.0, 1.0, 2.0];
+  let at_step = segment_at(stepped, 1.0);
+  assert "duplicated boundary later segment wins"
+    at_step.index == 2.0 && at_step.u == 0.0;
+  assert "zero-duration segment_u steps"
+    segment_u(stepped, 1.0, 0.5).u == 0.0
+    && segment_u(stepped, 1.0, 1.0).u == 1.0;
+
+  // segment_u / segment_u_smooth on a named segment.
+  assert "segment_u clamps"
+    segment_u(times, 1.0, 0.0).u == 0.0
+    && abs(segment_u(times, 1.0, 3.0).u - 0.5) < 0.0001
+    && segment_u(times, 1.0, 9.0).u == 1.0;
+  assert "segment_u_smooth endpoints and midpoint"
+    segment_u_smooth(times, 1.0, 1.2).u == 0.0
+    && abs(segment_u_smooth(times, 1.0, 3.0).u - 0.5) < 0.0001
+    && segment_u_smooth(times, 1.0, 4.8).u == 1.0;
+  output segment_duration(times, 2.0).duration;
+
+  // segment_pulse: the walk-amount trapezoid over the two
+  // walk segments, ramps 0.4 s at both edges. Values match
+  // the hand-written keyframe list experiment 12 used.
+  assert "pulse trapezoid"
+    walk_amount(times, 0.6).v == 0.0
+    && abs(walk_amount(times, 1.4).v - 0.5) < 0.0001
+    && walk_amount(times, 3.0).v == 1.0
+    && abs(walk_amount(times, 4.6).v - 0.5) < 0.0001
+    && walk_amount(times, 4.8).v == 0.0
+    && walk_amount(times, 5.4).v == 0.0
+    && walk_amount(times, 8.0).v == 1.0
+    && walk_amount(times, 12.0).v == 0.0;
+  output walk_amount(times, 1.4).v;
+
+  // Zero ramps step at the segment edges; overlapping ramps
+  // peak below 1 (min of the ramp factors).
+  assert "pulse zero ramps step"
+    segment_pulse(times, 2.0, 4.79, 0.0, 0.0).v == 0.0
+    && segment_pulse(times, 2.0, 4.8, 0.0, 0.0).v == 1.0
+    && segment_pulse(times, 2.0, 5.99, 0.0, 0.0).v == 1.0
+    && segment_pulse(times, 2.0, 6.0, 0.0, 0.0).v == 0.0;
+  assert "pulse overlapping ramps peak below one"
+    abs(segment_pulse(times, 2.0, 5.4, 2.4, 2.4).v - 0.25)
+      < 0.0001;
+
+  // Smooth pulse with ramps of half the duration is the bow
+  // bump: identical to a _smooth keyframe through
+  // (start, 0), (midpoint, 1), (end, 0).
+  let bow_ramp = segment_duration(times, 0.0).duration * 0.5;
+  let bow = segment_pulse_smooth(times, 0.0, 0.3,
+                                 bow_ramp, bow_ramp).v;
+  let bow_key = keyframe_f32_smooth([0.0, 0.6, 1.2],
+                                    [0.0, 1.0, 0.0], 0.3);
+  assert "smooth pulse bump matches smooth keyframe"
+    abs(bow - bow_key) < 0.000001
+    && abs(segment_pulse_smooth(times, 0.0, 0.6,
+                                bow_ramp, bow_ramp).v - 1.0)
+      < 0.000001;
+  output bow;
+
+  // cylinder_between: capped cylinder spanning a to b.
+  let a = vec3(0.0, 0.0, 0.0);
+  let b = vec3(0.0, 3.0, 4.0);
+  let rod = cylinder_between(a, b, 0.1, 14.0);
+  output rod.len;
+  assert "cylinder_between closed" geometry_closed(rod.parts);
+  // 14-gon prism: area (n/2) r^2 sin(2pi/n), times length 5.
+  assert "cylinder_between volume"
+    abs(geometry_volume(rod.parts)
+        - 7.0 * 0.01 * sin(tau / 14.0) * 5.0) < 0.0001;
+  // Cap centers land on a and b: the bounds reach both
+  // points (within the radius) and no further along the axis.
+  let lo = geometry_bounds_min(rod.parts);
+  let hi = geometry_bounds_max(rod.parts);
+  assert "cylinder_between spans a to b"
+    lo.y < 0.0 && lo.y > -0.1 && hi.y > 3.0 && hi.y < 3.1
+    && lo.z < 0.0 && lo.z > -0.1 && hi.z > 4.0 && hi.z < 4.1
+    && abs(lo.x + 0.1) < 0.001 && abs(hi.x - 0.1) < 0.001;
+  // The frame port is the shared segment basis: origin at
+  // the midpoint, +Z along a->b.
+  assert "cylinder_between frame"
+    length(rod.frame * vec3(0.0, 0.0, 0.0)
+           - vec3(0.0, 1.5, 2.0)) < 0.0001
+    && length(rod.frame * vec3(0.0, 0.0, 2.5) - b) < 0.0001
+    && length(rod.frame * vec3(0.0, 0.0, -2.5) - a) < 0.0001;
+  // Vertical span (basis helper-axis switch) and painted
+  // variant carrying its material.
+  let post = cylinder_between_painted(
+    vec3(1.0, 0.0, 0.0), vec3(1.0, 2.0, 0.0), 0.05, 12.0,
+    vec3(0.4, 0.2, 0.1), 0.6);
+  assert "vertical cylinder_between closed and painted"
+    geometry_closed(post.parts)
+    && geometry_unmaterialed_face_count(post.parts) == 0.0
+    && abs(post.len - 2.0) < 0.0001;
+  // segment_frame and the box segment agree on the basis:
+  // the box matrix is the frame scaled by (w, d, len+extend).
+  let f = segment_frame(a, b);
+  let box = segment(a, b, 0.2, 0.3, 0.5);
+  assert "segment shares segment_frame basis"
+    length(box.m * vec3(0.0, 0.0, 0.5)
+           - f.m * vec3(0.0, 0.0, (f.len + 0.5) * 0.5))
+      < 0.0001
+    && abs(box.len - f.len) < 0.0001;
+
+  geometry "rod" rod.parts;
+  geometry "post" post.parts;
+}

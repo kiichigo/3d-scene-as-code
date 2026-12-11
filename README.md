@@ -8,11 +8,22 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.16、2026-12-12）
+## 現在地（v1.17、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン116件（v0.1〜v1.16、タグ110件）を積んだ時点。
-直近は quat 配列とキーフレーム
+マイルストーン117件（v0.1〜v1.17、タグ111件）を積んだ時点。
+直近は2点間円柱と区間タイミング共有
+（v1.17：実験12の摩擦の残り2件への手当て。どちらも言語
+機能でなく lib 定型。`lib/parts` の `cylinder_between`
+（箱セグメントの geometry 版、基底は `lib/segment` の
+`segment_frame` を共有）と、新規 `lib/timing` の
+`segment_at` / `segment_u` / `segment_pulse` 系で境界
+時刻列を1つの値として全チャネルで共有する。からくり
+実例を書き換え、私的な時刻リスト3本と手書き基底が
+消えた（49フレームの output と assert 1,764件は完全
+一致、頂点は最終桁差のみ）。実例 examples/timing.scene
+＝踏切ゲート。組み込み218本、言語テスト309ケース）。
+その前は quat 配列とキーフレーム
 （v1.16：実験12の摩擦への手当て。`quat` を配列要素型化し
 `quat[]` キー姿勢列と `keyframe_quat` / `_smooth` /
 `_catmull` を追加。無印は最短弧 slerp、`_smooth` は
@@ -298,7 +309,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   field主体の新規制作＝岩場の洞窟入口と結晶の祠、
   アニメーション主体の新規制作＝からくり茶運び人形）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト307ケース全合格＋ツール検証群18本
+- 規模：言語テスト309ケース全合格＋ツール検証群18本
   （USD 15＋実USD pxr 14 / glTF 11 / OBJ 4 / PLY 6 /
   テクスチャベイク 134 /
   レンダラ 39 / 差分 31 / 干渉CLI 11 / collect 7 /
@@ -306,7 +317,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約6,100行、
   ツール約10,200行（プレイグラウンドのテンプレートと
   Wasmシム含む）、ランタイムC約9,700行、
-  シーンプログラム（lib 29ファイル・examples 69・
+  シーンプログラム（lib 30ファイル・examples 71・
   experiments 14）約17,900行、テスト（ケース含む）約13,400行。
   残候補の優先度は DESIGN.md「v1.00時点の残候補」参照。
 
@@ -624,6 +635,15 @@ python3 dcc.py run examples/cloth.scene --frames 121 --dt 0.025
 python3 tools/render.py examples/cloth.scene --time 3
 python3 tools/render.py examples/cloth_bend.scene --time 3
 python3 tools/render.py examples/cloth_fold.scene --time 3
+
+# 区間タイミング共有と2点間円柱（v1.17）: 境界時刻列を
+# 1つの値として全チャネルで共有する lib/timing
+# （segment_at / segment_u / segment_pulse 系）と、箱
+# セグメントの geometry 版 lib/parts の cylinder_between。
+# 踏切ゲートの腕・ランプ・支柱が1つの境界列から導出される
+python3 dcc.py run examples/timing.scene --frames 65 --dt 0.125
+python3 tools/preview_gif.py examples/timing.scene --frames 33 --dt 0.25
+python3 tools/render.py examples/timing.scene --time 2.0
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。

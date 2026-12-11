@@ -500,6 +500,15 @@ let head_q = keyframe_quat_smooth(
    quat_identity()], t);
 ```
 
+**区間タイミングの共有（v1.17）**：境界時刻列を1つの値として
+持ち、全チャネルを区間番号への関数として書く定型は
+`lib/timing.scene`（下記ライブラリ節）。`segment_at`（どの
+区間か・進行度）、`segment_u` / `segment_u_smooth`（区間内の
+正規化進行）、`segment_pulse` / `segment_pulse_smooth`
+（区間に対する台形／滑らかな活動量）で、境界の変更が
+1箇所の修正になる。値の補間そのものは上記キーフレーム
+組み込みの担当で、同じ境界列をそのまま渡せる。
+
 実例は `examples/keyframes.scene`（椅子の姿勢キー、ボールの
 位置キー、座面高パラメータキー）、
 `experiments/exp_m_karakuri.scene`（頭のお辞儀を
@@ -2726,6 +2735,13 @@ import して使う共通部品。パスは書くファイル基準
 
 ```text
 // lib/segment.scene
+compound segment_frame(a: vec3, b: vec3) -> (m: mat4, len: f32)
+// a->b の配置フレーム（v1.17）。原点は中点、局所+Z が a->b 方向、
+// 局所X は水平寄りの直交軸、Y = Z×X。箱セグメントと
+// cylinder_between（lib/parts）の共通の基底構築で、殻・袖・
+// 関節球を同じ基底に置くときも使う。mat4 であって frame 型
+// ではない（剛体型が要れば frame_of で包む）。
+// require: a != b
 compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
     -> (m: mat4, len: f32)
 // a から b への箱セグメント。局所+Z が a->b 方向、断面 w（局所X）× d（局所Y）、
@@ -3332,7 +3348,16 @@ compound curved_rail(length: f32, rise: f32, tube_r: f32,
     -> (parts: geometry, top_y: f32, top_frame: mat4)
     // XY 平面の弧レール。両端 x=+-length/2・y=0、
     // 頂部 y=rise（椅子の笠木等）
-// 上記7部品には塗装済み変種 *_painted(..., color: vec3,
+compound cylinder_between(a: vec3, b: vec3, radius: f32,
+                          segments: f32)
+    -> (parts: geometry, len: f32, frame: mat4)
+    // 2点間円柱（v1.17）：キャップ中心が a と b に一致する
+    // 円柱で、箱セグメント（lib/segment）の geometry 版。
+    // 四肢・ロッド・計算した関節同士を結ぶ支柱に。frame は
+    // segment_frame（中点原点、+Z が a->b）で、関節球・袖・
+    // 殻を同じ基底に置ける。len は |b-a|。閉じた立体、
+    // 材質なし。require: radius > 0、a != b
+// 上記8部品には塗装済み変種 *_painted(..., color: vec3,
 // roughness: f32) がある（v0.77）。同じポートを返し、
 // 不透明度1の明示材質付き。単品配置の
 // geometry_material(..., 1.0, roughness) の定型を省く。
@@ -3403,6 +3428,48 @@ compound desk_lamp(height: f32, brass: vec3, shade: vec3,
     // （+X へ届く）＋発光シェード＋電球。底面 y=0 で
     // 机上に置く。面グループ由来パス base / arm / shade /
     // bulb 付き
+
+// lib/timing.scene — 区間タイミングの共有（v1.17）。
+// 境界時刻列（非減少の f32[]、キーフレームと同じ約束：
+// 区間 i は [times[i], times[i+1]]、重複境界は長さ0の区間
+// ＝ステップで後の区間が勝ち、範囲外の t は端の区間に
+// クランプ）を1つの値として持ち、全チャネルを区間番号への
+// 関数として書く。境界列は小さなコンパウンドで返して
+// 複数コンパウンドで共有するのが定型（実例
+// examples/timing.scene、experiments/exp_m_karakuri.scene）。
+// 値の補間はキーフレーム組み込みの担当で、同じ境界列を
+// そのまま渡せる。こちらは区間番号で答える問い合わせ側。
+// 減少する境界列と範囲外の区間番号は require 違反
+// （呼び出し側の誤り。黙って近い値で代用しない）
+compound segment_at(times: f32[], t: f32)
+    -> (index: f32, u: f32, local: f32, duration: f32)
+    // t がどの区間か（index、端にクランプ）、区間内の
+    // 正規化進行 u（[0,1] クランプ）、区間開始からの秒数
+    // local（[0, duration] クランプ）、区間の長さ duration
+compound segment_duration(times: f32[], index: f32)
+    -> (duration: f32)
+    // 区間 index の長さ。ランプ長を区間から導出する用
+    // （例：中点で峰になるお辞儀は ramp = duration / 2）
+compound segment_u(times: f32[], index: f32, t: f32) -> (u: f32)
+    // 区間 index 内の正規化進行（[0,1] クランプ）。長さ0の
+    // 区間はその時刻で 0→1 にステップ
+compound segment_u_smooth(times: f32[], index: f32, t: f32)
+    -> (u: f32)
+    // segment_u の smoothstep 版（区間両端で速度0）
+compound segment_pulse(times: f32[], index: f32, t: f32,
+                       ramp_in: f32, ramp_out: f32) -> (v: f32)
+    // 区間 index に対する台形の活動量：区間前 0、最初の
+    // ramp_in 秒で線形に 1 へ、保持、最後の ramp_out 秒で
+    // 0 へ戻り、区間終了時点で 0。歩行量・転回量の形。
+    // ramp 0 はステップ。ランプが区間より長いと重なって
+    // 峰は 1 未満（2つのランプ係数の min）
+compound segment_pulse_smooth(times: f32[], index: f32,
+                              t: f32, ramp_in: f32,
+                              ramp_out: f32) -> (v: f32)
+    // segment_pulse の smoothstep ランプ版。
+    // ramp_in = ramp_out = duration / 2 で区間中点に峰を
+    // 持つ滑らかな山になり、(開始,0)・(中点,1)・(終了,0)
+    // の _smooth キーフレームと一致する
 
 ## 最小の実例
 

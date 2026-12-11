@@ -25,6 +25,14 @@
 // so a room's face budget is one knob instead of dozens of
 // literals. Structural counts (slots, buttons, profile
 // points) are not scaled: they are shape, not tessellation.
+//
+// cylinder_between (v1.17) is the geometry counterpart of
+// lib/segment's box segment: a capped cylinder spanning two
+// points (limbs, rods, struts between computed joints).
+// Experiment 12 had to hand-write the basis + rotation +
+// cylinder composition for every limb; the basis itself is
+// lib/segment's segment_frame, shared with the box form.
+import "segment.scene";
 compound detail_segments(base: f32, detail: f32) -> (n: f32) {
   require "base >= 1" base >= 1.0;
   require "detail > 0" detail > 0.0;
@@ -206,6 +214,29 @@ compound curved_rail(length: f32, rise: f32, tube_r: f32,
           top_frame: mat4_translation(vec3(0.0, rise, 0.0)));
 }
 
+// Cylinder between two points: capped cylinder of `radius`
+// spanning a to b exactly (cap centers at a and b, axis along
+// a->b), the geometry counterpart of lib/segment's box
+// segment. `frame` is the segment placement frame (origin at
+// the midpoint, +Z along a->b, lib/segment's segment_frame)
+// so callers can place joint spheres, sleeves or shells on
+// the same basis without re-deriving it; `len` is |b - a|.
+// Closed solid. No material; the caller paints it. For a
+// limb look, add spheres at a and b (the karakuri doll's
+// limb is this cylinder plus two joint balls); for a tapered
+// or flared span, aim a lathe shell with `frame` instead.
+compound cylinder_between(a: vec3, b: vec3, radius: f32,
+                          segments: f32)
+    -> (parts: geometry, len: f32, frame: mat4) {
+  require "radius > 0" radius > 0.0;
+  let f = segment_frame(a, b);
+  // geometry_cylinder is Y-axis and centered; rotation_x(pi/2)
+  // maps +Y onto the frame's +Z (a->b).
+  let body = f.m * mat4_rotation_x(pi * 0.5)
+    * geometry_cylinder(radius, f.len, segments);
+  return (parts: body, len: f.len, frame: f.m);
+}
+
 // Painted variants (v0.77): the same parts with an explicit
 // material (color + roughness, opacity 1) applied, for the
 // common single-part placement where wrapping the call in
@@ -290,4 +321,14 @@ compound curved_rail_painted(length: f32, rise: f32,
   return (parts: geometry_material(rail.parts, color, 1.0,
                                    roughness),
           top_y: rail.top_y, top_frame: rail.top_frame);
+}
+
+compound cylinder_between_painted(a: vec3, b: vec3,
+                                  radius: f32, segments: f32,
+                                  color: vec3, roughness: f32)
+    -> (parts: geometry, len: f32, frame: mat4) {
+  let c = cylinder_between(a, b, radius, segments);
+  return (parts: geometry_material(c.parts, color, 1.0,
+                                   roughness),
+          len: c.len, frame: c.frame);
 }

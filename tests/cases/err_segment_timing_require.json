@@ -1,0 +1,1 @@
+{"assert_fail_contains":["require FAIL timing_check \"times non-decreasing\"","require FAIL segment_u \"index in range\""],"instances":[],"outputs":[{"kind":"f32","v":0.0},{"kind":"f32","v":0.0}],"stdout_count":{"require FAIL":2}}

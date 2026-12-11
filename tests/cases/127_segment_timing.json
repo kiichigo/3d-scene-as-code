@@ -1,0 +1,1 @@
+{"geometries":[{"faces":56,"name":"rod","vertices":30},{"faces":48,"name":"post","vertices":26}],"instances":[],"outputs":[{"kind":"f32","v":1.0},{"kind":"f32","v":1.2},{"kind":"f32","v":0.5},{"kind":"f32","v":0.5},{"kind":"f32","v":5.0}]}

@@ -1,0 +1,12 @@
+// Segment timing validation (v1.17): a decreasing boundary
+// list and an out-of-range segment index are require
+// violations (caller bugs), reported once per site with
+// evaluation continuing, not silently clamped answers.
+import "../../lib/timing.scene";
+
+scene {
+  let bad = segment_at([0.0, 2.0, 1.0], 0.5);
+  output bad.index;
+  let oob = segment_u([0.0, 1.0, 2.0], 5.0, 0.5);
+  output oob.u;
+}

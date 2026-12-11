@@ -1118,6 +1118,30 @@ geometry "blob" mesh;
 `field_bounds` クエリは無い（場は無限になり得るため）。寸法は
 抽出したメッシュの `geometry_bounds_min/max` で測る。
 
+### 反復展開（フラクタル、v0.61）
+
+コンパウンド呼び出しは DAG 必須で再帰は書けないため、
+フラクタルは **fold による反復展開**で書く。状態は現在の
+フロンティア（枝先フレーム列・セル中心列・場＋保持セル中心列）
+で、各ステップが全フロンティア要素を子に展開し、新しい部品を
+蓄積集合へマージする。深さは通常の i32 パラメータで、部品数は
+分岐数から理論値通り増える（assert で固定できる）。ばらつきが
+要る場合は乱数ではなく世代・添字の決定的ハッシュ
+（`sin(k * 12.9898 + gen * 78.233)` 等）で作り、再現性を保つ。
+子要素の列挙は配列の配列が無いため、`collect k in range(2 * n)`
+のように平坦化して `k / 2` と `k % 2` で親と子番号を取り出す
+のが定型。世代の区別は由来パス `gen/<g>/...` で付ける。
+
+`lib/fractal.scene` に3種ある：`fractal_tree`（枝分かれする木、
+部品数 2^(depth+1)-1）、`sierpinski_tetra`（シェルピンスキー
+四面体、4^depth セル）、`menger_sponge`（field の CSG 反復、
+体積比 (20/27)^depth）。実例は `examples/fractal_tree.scene` と
+`examples/fractal_sierpinski.scene`。評価自体は最終部品数に
+線形で速い（実測は DESIGN v0.61）が、数値出力は部品あたり
+約250バイト、レンダラは数千部品で数十秒かかる。マンデル
+バルブ的な場は書けない：`field` はプリミティブと CSG の式木
+のみで、任意の距離関数（脱出時間反復）を置く場所が無い。
+
 ### パラメータ妥当範囲の検証（v0.43）
 
 コンパウンド本体に `require "ラベル" bool式;` と書くと、その
@@ -1970,6 +1994,28 @@ compound post(name: shape, base: vec3, top: vec3,
     // （水平切りはブーリアンが要るためしない）。
     // require: embed >= 0、w/d > 0、base != top 相当
 
+// lib/fractal.scene — フラクタル図形の反復展開（v0.61）。
+// 再帰は禁止のため fold で世代展開する定型の実体。
+// ばらつきは決定的ハッシュで、乱数は使わない
+compound fractal_tree(depth: i32, trunk_len: f32, trunk_thick: f32,
+                      ratio: f32, angle: f32, twist: f32)
+    -> (parts: instances, branches: f32, leaves: f32)
+    // 枝分かれする木。原点から +Y へ成長。部品数
+    // 2^(depth+1)-1（枝 2^depth-1＋葉 2^depth）。由来パスは
+    // gen/<g>/branch と gen/<depth>/leaf で世代を区別。
+    // require: 1 <= depth <= 20、0 < ratio < 1 等
+compound sierpinski_tetra(depth: i32, size: f32)
+    -> (parts: instances, cells: f32, cell: f32)
+    // シェルピンスキー四面体。size^3 の立方体内に
+    // 4^depth 個の箱（1辺 size / 2^depth）。色は位置の勾配。
+    // require: 0 <= depth <= 12
+compound menger_sponge(depth: i32, size: f32)
+    -> (shape: field, cell: f32)
+    // Menger スポンジを field の CSG 反復で。体積比
+    // (20/27)^depth。抽出は field_to_geometry で。
+    // require: 0 <= depth <= 3（式木が 3*(1+20+400+...) 本の
+    // トンネル箱に育ち、抽出費用が跳ねるため）
+
 ## 最小の実例
 
 ```text
@@ -2331,7 +2377,9 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   field・shape・path・配列の配列は無い）。for-each 構文、配列の等値比較、
   要素の部分更新（ミューテーション）も無い
 - ミューテーション（再代入）、while ループ、再帰
-  （状態遷移は fold で書く。履歴は配列状態の fold で貯める）
+  （状態遷移は fold で書く。履歴は配列状態の fold で貯める。
+  フラクタルも fold の反復展開で書く、v0.61。任意の距離関数を
+  書く手段も無いためマンデルバルブ的な場は表現できない）
 - geometry 型のブーリアン演算（場のCSG field_subtract 等では
   書ける）、頂点属性（頂点色・UV・保持法線。色は面ごとの
   材質スロット geometry_material で付ける、v0.38）、

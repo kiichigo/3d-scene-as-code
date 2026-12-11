@@ -1,0 +1,213 @@
+// Fractals by iterative expansion (v0.61).
+//
+// Compound calls must form a DAG -- self-recursion is a compile
+// error -- so a fractal is written as a `fold` over generations:
+// the state is the current frontier (branch tips, cell centers, or
+// a field plus its kept-cell centers), each step expands every
+// frontier element into its children and merges the new parts into
+// the accumulated set. Depth is an ordinary i32 parameter, part
+// counts follow the branching factor exactly (asserted in the
+// examples), and all variation is a deterministic function of the
+// generation and index (sin-based jitter, no randomness), so the
+// same parameters always produce the same scene.
+//
+// Cost note: part counts grow exponentially in depth (tree
+// 2^(depth+1)-1 parts, Sierpinski 4^depth cells, Menger field
+// 3*(1+20+400+...) tunnel boxes in the expression tree). The fold
+// itself is linear in the final part count; the expensive side is
+// downstream (rendering tens of thousands of boxes, extracting a
+// field whose tree has thousands of nodes). Measured numbers are
+// in DESIGN.md (v0.61).
+
+// --- Branching tree -------------------------------------------------
+//
+// State bundle: parts accumulated so far + tip frames of the
+// current generation. A tip frame's origin is the branch base and
+// its local +Y runs along the branch. Generation g has 2^g
+// branches of length trunk_len * ratio^g; after `depth`
+// generations the final tips carry leaves. Provenance paths are
+// gen/<g>/branch and gen/<depth>/leaf, so each generation can be
+// selected, counted, or repainted as a group.
+
+compound fractal_tree_state0() -> (parts: instances, tips: mat4[]) {
+  return (instances_empty(), [mat4_identity()]);
+}
+
+compound fractal_tree_step(parts: instances, tips: mat4[], gen: i32,
+                           trunk_len: f32, trunk_thick: f32,
+                           ratio: f32, angle: f32, twist: f32)
+    -> (parts: instances, tips: mat4[]) {
+  let len = trunk_len * pow(ratio, f32(gen));
+  let thick = trunk_thick * pow(ratio, f32(gen));
+  let n = i32(array_len(tips));
+  // Branch color lightens slightly toward the twigs.
+  let shade = 0.10 + 0.10 * pow(ratio, f32(gen));
+  let segs = collect i in range(n) {
+    instances_one_material("branch",
+      tips[i] * mat4_translation(vec3(0.0, len * 0.5, 0.0))
+        * mat4_scale(vec3(thick, len, thick)),
+      vec3(shade, shade * 0.62, shade * 0.38), 1.0, 0.9)
+  };
+  // Two children per tip, flattened into one collect over 2*n
+  // (arrays of arrays do not exist). Jitter is a deterministic
+  // hash of (gen, child index): same tree every run.
+  let children = collect k in range(2 * n) {
+    let i = k / 2;
+    let side = if k % 2 == 0 { -1.0 } else { 1.0 };
+    let jitter = sin(f32(k) * 12.9898 + f32(gen) * 78.233) * 0.09;
+    let roll = sin(f32(k) * 26.651 + f32(gen) * 11.135) * 0.35;
+    tips[i] * mat4_translation(vec3(0.0, len, 0.0))
+      * mat4_rotation_y(twist + roll)
+      * mat4_rotation_z(side * (angle + jitter))
+  };
+  return (parts + instances_prefix(segs, "gen", gen), children);
+}
+
+// depth generations of branching (depth >= 1): branches =
+// 2^depth - 1, leaves = 2^depth, total parts = 2^(depth+1) - 1.
+// The tree grows along +Y from the origin; place it with a
+// transform on the returned parts.
+compound fractal_tree(depth: i32, trunk_len: f32, trunk_thick: f32,
+                      ratio: f32, angle: f32, twist: f32)
+    -> (parts: instances, branches: f32, leaves: f32) {
+  require "depth >= 1" depth >= 1;
+  require "depth <= 20" depth <= 20;
+  require "trunk_len > 0" trunk_len > 0.0;
+  require "trunk_thick > 0" trunk_thick > 0.0;
+  require "0 < ratio < 1" ratio > 0.0 && ratio < 1.0;
+  require "angle > 0" angle > 0.0;
+  let s = fold g in range(depth) from fractal_tree_state0() as state {
+    fractal_tree_step(state.parts, state.tips, g,
+                      trunk_len, trunk_thick, ratio, angle, twist)
+  };
+  let leaf_len = trunk_len * pow(ratio, f32(depth)) * 1.7;
+  let leaf_w = leaf_len * 0.55;
+  let leaf_parts = collect i in range(i32(array_len(s.tips))) {
+    let tint = 0.5 + 0.5 * sin(f32(i) * 39.425);
+    instances_one_material("leaf",
+      s.tips[i] * mat4_translation(vec3(0.0, leaf_len * 0.5, 0.0))
+        * mat4_scale(vec3(leaf_w, leaf_len, leaf_w * 0.35)),
+      vec3(0.05 + 0.05 * tint, 0.22 + 0.20 * tint, 0.06), 1.0, 0.85)
+  };
+  return (parts: s.parts + instances_prefix(leaf_parts, "gen", depth),
+          branches: pow(2.0, f32(depth)) - 1.0,
+          leaves: pow(2.0, f32(depth)));
+}
+
+// --- Sierpinski tetrahedron -----------------------------------------
+//
+// State: cell centers + current cell size. Each step replaces
+// every center by the 4 corners of a regular tetrahedron at half
+// scale (offsets (+-1,+-1,+-1) with even parity, scaled by
+// cell/4). After `depth` steps there are 4^depth axis-aligned
+// boxes of side size / 2^depth inside a size^3 bounding cube.
+// The state is a plain vec3[] fold, so it checkpoint-caches and
+// its intermediate memory is reset per step (v0.45).
+
+compound sierpinski_state0(size: f32) -> (centers: vec3[], cell: f32) {
+  return ([vec3(0.0, 0.0, 0.0)], size);
+}
+
+compound sierpinski_step(centers: vec3[], cell: f32)
+    -> (centers: vec3[], cell: f32) {
+  let n = i32(array_len(centers));
+  let q = cell * 0.25;
+  let children = collect k in range(4 * n) {
+    let c = k % 4;
+    // Corner signs: (1,1,1) (1,-1,-1) (-1,1,-1) (-1,-1,1).
+    let sx = if c < 2 { 1.0 } else { -1.0 };
+    let sy = if c % 2 == 0 { 1.0 } else { -1.0 };
+    let sz = if c == 0 || c == 3 { 1.0 } else { -1.0 };
+    centers[k / 4] + vec3(sx * q, sy * q, sz * q)
+  };
+  return (children, cell * 0.5);
+}
+
+compound sierpinski_tetra(depth: i32, size: f32)
+    -> (parts: instances, cells: f32, cell: f32) {
+  require "depth >= 0" depth >= 0;
+  require "depth <= 12" depth <= 12;
+  require "size > 0" size > 0.0;
+  let s = fold g in range(depth) from sierpinski_state0(size) as state {
+    sierpinski_step(state.centers, state.cell)
+  };
+  let parts = collect i in range(i32(array_len(s.centers))) {
+    let p = s.centers[i];
+    // Position-graded color: the self-similar structure stays
+    // readable because color varies smoothly over the whole cube.
+    instances_one_material("cell",
+      mat4_translation(p) * mat4_scale(vec3(s.cell)),
+      vec3(0.15 + 0.55 * (p.x / size + 0.5),
+           0.15 + 0.55 * (p.y / size + 0.5),
+           0.15 + 0.55 * (p.z / size + 0.5)), 1.0, 0.6)
+  };
+  return (parts: instances_prefix(parts, "tetra"),
+          cells: pow(4.0, f32(depth)), cell: s.cell);
+}
+
+// --- Menger sponge as a field ---------------------------------------
+//
+// The field analogue: state is the field so far plus the centers
+// of the kept subcubes. Each step subtracts, from every kept
+// cube, the three axis tunnels through its center (cross-section
+// cell/3), and keeps the 20 subcubes that touch an edge or a
+// corner (offsets in {-1,0,1}^3 with at most one zero). Volume
+// scales by (20/27)^depth. The expression tree grows by
+// 3 * 20^(g-1) tunnel boxes per generation, so extraction cost
+// is grid points x tree size -- depth 2 extracts comfortably,
+// depth 3 is the practical ceiling (measured in DESIGN.md).
+//
+// A Mandelbulb-style field is NOT expressible: `field` is an
+// expression tree of primitives and CSG only, with no way to
+// write a custom distance function (the escape-time iteration
+// has nowhere to live). The Menger sponge is the fractal that
+// fits the field algebra as it stands.
+
+compound menger_state0(size: f32)
+    -> (shape: field, centers: vec3[], cell: f32) {
+  return (field_box(vec3(size)), [vec3(0.0, 0.0, 0.0)], size);
+}
+
+compound menger_step(shape: field, centers: vec3[], cell: f32)
+    -> (shape: field, centers: vec3[], cell: f32) {
+  let n = i32(array_len(centers));
+  let third = cell / 3.0;
+  // All tunnels of this generation as one union, subtracted once.
+  let tunnels = collect i in range(n) {
+    collect axis in range(3) {
+      let dims = if axis == 0 { vec3(cell * 1.02, third, third) }
+                 else { if axis == 1 { vec3(third, cell * 1.02, third) }
+                        else { vec3(third, third, cell * 1.02) } };
+      mat4_translation(centers[i]) * field_box(dims)
+    }
+  };
+  // 20 kept children per center, flattened over 20*n. Index c in
+  // [0,8) is a corner (signs from bits), c in [8,20) an edge
+  // center (one zero coordinate: axis = (c-8)/4, signs from bits).
+  let children = collect k in range(20 * n) {
+    let c = k % 20;
+    let e = c - 8;
+    let s1 = if c % 2 == 0 { -1.0 } else { 1.0 };
+    let s2 = if (c / 2) % 2 == 0 { -1.0 } else { 1.0 };
+    let s3 = if (c / 4) % 2 == 0 { -1.0 } else { 1.0 };
+    let t1 = if e % 2 == 0 { -1.0 } else { 1.0 };
+    let t2 = if (e / 2) % 2 == 0 { -1.0 } else { 1.0 };
+    let off = if c < 8 { vec3(s1, s2, s3) }
+              else { if e < 4 { vec3(0.0, t1, t2) }
+                     else { if e < 8 { vec3(t1, 0.0, t2) }
+                            else { vec3(t1, t2, 0.0) } } };
+    centers[k / 20] + off * third
+  };
+  return (field_subtract(shape, tunnels), children, third);
+}
+
+compound menger_sponge(depth: i32, size: f32)
+    -> (shape: field, cell: f32) {
+  require "depth >= 0" depth >= 0;
+  require "depth <= 3" depth <= 3;
+  require "size > 0" size > 0.0;
+  let s = fold g in range(depth) from menger_state0(size) as state {
+    menger_step(state.shape, state.centers, state.cell)
+  };
+  return (shape: s.shape, cell: s.cell);
+}

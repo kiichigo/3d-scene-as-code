@@ -1,0 +1,60 @@
+// Self-similar placement and a field fractal (v0.61).
+//
+// Sierpinski tetrahedron: a fold over cell centers (vec3[] state),
+// 4 children per cell at half scale, 4^depth boxes at the end.
+// Menger sponge: the same fold shape over a field -- each step
+// subtracts the three axis tunnels from every kept cube. A
+// Mandelbulb is not expressible (field is primitives + CSG only,
+// no custom distance function); the sponge is the fractal that
+// fits the field algebra. See lib/fractal.scene.
+
+import "../lib/fractal.scene";
+
+scene {
+  note "sierpinski" "4^depth cells; depth 6 = 4096 boxes";
+  note "menger" "field CSG fold; volume scales by (20/27)^depth";
+
+  let tet = sierpinski_tetra(6, 2.4);
+  assert "cell count" instances_count(tet.parts) == 4096.0;
+  assert "reported cells" tet.cells == 4096.0;
+  assert "cell size" abs(tet.cell - 2.4 / 64.0) < 0.0001;
+  assert "material coverage" instances_unmaterialed_count(tet.parts) == 0.0;
+  // Bounding cube is the full size on every axis.
+  assert "bounds x"
+    abs(instances_bounds_max(tet.parts).x
+        - instances_bounds_min(tet.parts).x - 2.4) < 0.001;
+  assert "bounds y"
+    abs(instances_bounds_max(tet.parts).y
+        - instances_bounds_min(tet.parts).y - 2.4) < 0.001;
+  // Determinism: same parameters, same bounds bit for bit.
+  let tet2 = sierpinski_tetra(6, 2.4);
+  assert "deterministic rebuild"
+    length(instances_bounds_min(tet2.parts)
+           - instances_bounds_min(tet.parts)) == 0.0;
+
+  let sponge = menger_sponge(2, 1.8);
+  // The center tunnel is empty, a corner is solid, the face
+  // center hole is empty.
+  assert "center hole" field_eval(sponge.shape, vec3(0.0, 0.0, 0.0)) > 0.1;
+  assert "corner solid"
+    field_eval(sponge.shape, vec3(0.75, 0.75, 0.75)) < 0.0;
+  assert "face hole"
+    field_eval(sponge.shape, vec3(0.0, 0.0, 0.85)) > 0.05;
+  let mesh = field_to_geometry(sponge.shape,
+    vec3(-1.0, -1.0, -1.0), vec3(1.0, 1.0, 1.0), 60.0);
+  assert "sponge closed" geometry_closed(mesh);
+  // Volume ratio (20/27)^2 = 0.549 of the 1.8^3 cube, within
+  // extraction tolerance.
+  assert "sponge volume"
+    abs(geometry_volume(mesh) / (1.8 * 1.8 * 1.8) - 0.549) < 0.03;
+  assert "sponge bounds"
+    abs(geometry_bounds_max(mesh).x - 0.9) < 0.03;
+
+  let placed_tet = mat4_translation(vec3(-1.7, 1.2, 0.0)) * tet.parts;
+  let sponge_mat = geometry_material(mesh, vec3(0.62, 0.30, 0.12), 1.0, 0.7);
+  instance placed_tet;
+  geometry "menger"
+    mat4_translation(vec3(1.7, 0.9, 0.0)) * sponge_mat;
+  output instances_count(tet.parts);
+  output geometry_volume(mesh);
+}

@@ -1,0 +1,56 @@
+// Fractal tree (v0.61): branching by iterative expansion.
+//
+// Compound recursion is prohibited (calls form a DAG), so the
+// tree is a fold over generations: the state is the accumulated
+// parts plus the current branch-tip frames, and each step grows
+// two children per tip. Depth is a parameter; part counts follow
+// the branching factor exactly and are asserted against theory.
+// Angle jitter is a deterministic hash of (generation, index) --
+// no randomness, same parameters, same tree.
+
+import "../lib/fractal.scene";
+
+scene {
+  note "growth" "fold over generations; gen/<g> provenance per generation";
+  note "cost" "parts = 2^(depth+1)-1; depth 10 here, see DESIGN v0.61";
+
+  let tree = fractal_tree(10, 1.15, 0.16, 0.78, 0.42, 0.9);
+  let parts = instances_prefix(tree.parts, "tree");
+
+  // Counts against theory: branches 2^10-1, leaves 2^10.
+  assert "branch count" instances_count_shape(parts, "branch") == 1023.0;
+  assert "leaf count" instances_count_shape(parts, "leaf") == 1024.0;
+  assert "total parts" instances_count(parts) == 2047.0;
+  assert "reported branches" tree.branches == 1023.0;
+  assert "reported leaves" tree.leaves == 1024.0;
+  // Provenance separates generations: gen g has 2^g branches,
+  // the leaves live in generation depth.
+  assert "gen 0 is the trunk" instances_count_path(parts, "tree/gen/0") == 1.0;
+  assert "gen 5" instances_count_path(parts, "tree/gen/5") == 32.0;
+  assert "gen 9" instances_count_path(parts, "tree/gen/9") == 512.0;
+  assert "leaves are gen 10" instances_count_path(parts, "tree/gen/10") == 1024.0;
+  // Every part carries an explicit material (no hash colors).
+  assert "material coverage" instances_unmaterialed_count(parts) == 0.0;
+  // The tree stands on the origin and grows well past the trunk.
+  assert "base at origin" abs(instances_bounds_min(parts).y) < 0.01;
+  assert "height" instances_bounds_max(parts).y > 2.5;
+  assert "height bounded" instances_bounds_max(parts).y < 5.0;
+  assert "canopy width"
+    instances_bounds_max(parts).x - instances_bounds_min(parts).x > 2.0;
+
+  // Determinism: rebuilding with the same parameters gives the
+  // same bounds, bit for bit (jitter is a hash, not randomness).
+  let again = fractal_tree(10, 1.15, 0.16, 0.78, 0.42, 0.9);
+  assert "deterministic rebuild"
+    length(instances_bounds_max(again.parts)
+           - instances_bounds_max(tree.parts)) == 0.0;
+
+  // A shallower tree beside it, same compound, depth only.
+  let sapling = fractal_tree(6, 0.8, 0.11, 0.78, 0.42, 0.9);
+  assert "sapling parts" instances_count(sapling.parts) == 127.0;
+  let placed = mat4_translation(vec3(2.3, 0.0, 0.4))
+    * instances_prefix(sapling.parts, "sapling");
+
+  instance parts + placed;
+  output instances_count(parts + placed);
+}

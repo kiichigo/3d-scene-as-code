@@ -20,6 +20,10 @@
 compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
     -> (parts: instances, top_y: f32, run: f32, angle: f32,
         entry_frame: mat4, exit_frame: mat4) {
+  require "steps >= 1" steps >= 1.0;
+  require "total_h > 0" total_h > 0.0;
+  require "width > 0" width > 0.0;
+  require "tread_d > 0" tread_d > 0.0;
   let riser = total_h / steps;
   let run = steps * tread_d;
   let angle = atan2(total_h, run);
@@ -86,6 +90,10 @@ compound stairs_by_height(total_h: f32, target_riser: f32,
                           width: f32, tread_d: f32)
     -> (parts: instances, steps: f32, top_y: f32,
         entry_frame: mat4, exit_frame: mat4) {
+  require "total_h > 0" total_h > 0.0;
+  require "target_riser > 0" target_riser > 0.0;
+  require "width > 0" width > 0.0;
+  require "tread_d > 0" tread_d > 0.0;
   let steps = max(1.0, round(total_h / target_riser));
   let s = stairs(steps, total_h, width, tread_d);
   return (s.parts, steps, s.top_y, s.entry_frame, s.exit_frame);

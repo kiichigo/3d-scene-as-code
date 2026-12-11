@@ -1,0 +1,1 @@
+{"error_contains": "require in compound 'f' expects a bool precondition, got f32"}

@@ -15,6 +15,11 @@ Grammar (v0.6):
                 -- the optional parameter is the evaluation time, an
                    explicit input (static scenes omit it)
   stmt       := 'let' IDENT '=' expr ';'
+              | 'require' STRING? expr ';'
+                -- compound precondition (v0.43): silent when it
+                   holds; on failure prints one require FAIL line
+                   per site (label + operand values for a top-level
+                   comparison) and the run exits nonzero
               | 'return' expr ';'
               | 'return' '(' ret (',' ret)* ')' ';'
   ret        := expr | IDENT ':' expr
@@ -208,6 +213,16 @@ class Parser:
         t = self.peek()
         if t.kind == "ident" and t.text == "let":
             return self.parse_let()
+        if t.kind == "ident" and t.text == "require":
+            # Contextual keyword (like note / fold's from): 'require'
+            # stays usable as a variable or compound name elsewhere.
+            kw = self.next()
+            label = None
+            if self.peek().kind == "string":
+                label = self.next().text
+            expr = self.parse_expr()
+            self.expect_sym(";")
+            return A.Require(kw.line, kw.col, None, expr, label)
         if t.kind == "ident" and t.text == "return":
             return self.parse_return()
         if t.kind == "ident" and t.text == "note":
@@ -218,7 +233,8 @@ class Parser:
                 "in the scene, targeting a provenance path if it "
                 "concerns one part", t)
         self.error(
-            f"expected 'let' or 'return' in compound body, got '{t.text}'", t)
+            f"expected 'let', 'require' or 'return' in compound body, "
+            f"got '{t.text}'", t)
 
     def parse_let(self):
         kw = self.expect_keyword("let")
@@ -396,6 +412,12 @@ class Parser:
                                   None, strs[0], strs[1])
                 return A.Note(kw.line, kw.col, None,
                               strs[0], strs[1], strs[2])
+            if t.text == "require":
+                self.error(
+                    "'require' is a compound statement (a "
+                    "precondition on the compound's inputs), not a "
+                    "scene statement; use 'assert' to verify scene "
+                    "results", t)
             if t.text == "for":
                 kw = self.next()
                 var = self.expect_ident("loop variable")

@@ -37,6 +37,7 @@ scene      := 'scene' ('(' IDENT ':' 'f32' ')')? '{' scene_stmt* '}'
               // 任意のパラメータは評価時刻（明示的な入力）。静的シーンは省略
 stmt       := 'let' IDENT '=' expr ';'
               | 'let' '(' IDENT (',' IDENT)* ')' '=' expr ';'   // 分解束縛
+              | 'require' STRING? expr ';'   // 前提条件（v0.43、下記）
               | 'return' expr ';'
               | 'return' '(' ret (',' ret)* ')' ';'
 ret        := expr | IDENT ':' expr
@@ -106,8 +107,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   import 先がさらに import したファイルのコンパウンドも、同じ
   フラット名前空間で直接呼べる（推移的 import）。
   import 先ファイルに scene があるとエラー。
-- コンパウンド本体は let と return のみ（instance / output / assert /
-  note / for は scene 専用）。return は本体の最後に1つ置くのが通常形
+- コンパウンド本体は let / require / return のみ（instance / output /
+  assert / note / for は scene 専用）。return は本体の最後に1つ置くのが通常形
   （出力ポートが複数なら `return (a, b);`、単一なら `return a;`。
   タプルは出力ポート宣言順の位置対応。名前付きreturn
   （v0.25）ではポート名で束縛でき、順序は自由）。
@@ -125,9 +126,8 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   n<=0 なら空集合。collect の入れ子も書ける（行×列の配置など）。
   蓄積は償却appendで線形時間（v0.33。数万要素の平坦なcollectも可）。
   大量生成は `+` 連鎖ではなく collect で書くこと。
-- コンパウンド引数の妥当性（段数>=1 等）を言語側で検証する手段は無い
-  （assert は scene 専用）。呼び出し側の責任で、必要なら scene 側で
-  assert するか、出力ポートに検証用の値を返して確認する。
+- コンパウンド引数の妥当性は `require` 文で書く（v0.43、下記
+  「パラメータ妥当範囲の検証」）。
 - `for i in range(n) { ... }` は scene 専用文で、本体に scene 文を書く。
 - `fold i in range(n) from 初期値 as state { 次の値 }`：状態遷移の
   畳み込み（v0.11）。本体は現在の状態 `state` とステップ番号 `i`
@@ -867,6 +867,41 @@ geometry "blob" mesh;
 `field_bounds` クエリは無い（場は無限になり得るため）。寸法は
 抽出したメッシュの `geometry_bounds_min/max` で測る。
 
+### パラメータ妥当範囲の検証（v0.43）
+
+コンパウンド本体に `require "ラベル" bool式;` と書くと、その
+コンパウンドの**前提条件**（呼び出し側の義務）になる。
+
+```text
+compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
+    -> (...) {
+  require "steps >= 1" steps >= 1.0;
+  require "total_h > 0" total_h > 0.0;
+  ...
+}
+```
+
+- 成立している間は**無音**。何回呼ばれても（collect のグリッド、
+  フレーム列）正常系の数値出力は変わらない。
+- 破れると `require FAIL stairs "steps >= 1": 0 >= 1 is false`
+  のように、コンパウンド名・ラベル・（最上位が比較式なら）両辺の
+  値付きで1行出て、assert 失敗と同じく終了コードが非ゼロになる。
+  評価は止まらず決定的に続く（壊れた結果も一緒に出る）。
+  同じ require 箇所の失敗は1実行につき1行だけ（最初に破れた
+  値が表示される）。ラベルは省略可（その場合は `line=N`）。
+- 単一ポートの範囲だけでなく、パラメータ間の制約
+  （`require "opening < width" opening < width;`）も書ける。
+  let 束縛の後にも置けるので、導出値に対する条件も書ける。
+- `require` はコンパウンド専用（scene ではエラー。scene の検証は
+  `assert`）。逆に assert は scene 専用のまま。
+- **valid ポートとの使い分け**：require は「破れたら呼び出し側の
+  バグ」という硬い前提条件。対して `valid: bool` 出力ポートは
+  妥当性をデータとして返し、呼び出し側が検査・回復できる柔らかい
+  妥当性（例：lib/wall.scene は開口をクランプして valid=false を
+  返す設計なので、require は付けていない）。どちらでもない
+  コメントだけの範囲記述は避けること（実験4で担当により
+  valid ポート自作／コメントのみ、とばらついたのが動機）。
+
 ### scene 文
 
 - `instance 式;`：mat4 なら単一インスタンス（名前なし）、
@@ -1191,26 +1226,31 @@ compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
     -> (m: mat4, len: f32)
 // a から b への箱セグメント。局所+Z が a->b 方向、断面 w（局所X）× d（局所Y）、
 // 長さは extend だけ延長（継ぎ目用）。手すり・棒などに。
+// require: w > 0、d > 0、extend >= 0、a != b（v0.43）
 
 // lib/chair.scene — 13部品。原点は座面下の床中心、前面 +Z、背もたれ -Z。
 // seat_h は座面中心の高さ（座面板の厚さ0.04、上面は seat_h+0.02）。
 // 脚・背柱は座面端から0.02内側。付加部品の接合はこの値を基準に
 compound chair(seat_w: f32, seat_d: f32, seat_h: f32, back_h: f32)
     -> (parts: instances)
+    // require: seat_w/seat_d/seat_h > 0、back_h >= 0（v0.43）
 
 // lib/desk.scene — 6部品。原点は天板下の床中心
 compound desk(w: f32, d: f32, h: f32) -> (parts: instances)
+    // require: w/d/h > 0（v0.43）
 
 // lib/stairs.scene — 直線階段。原点は初段鼻先下の床、+Z へ上昇、幅はX中心。
 // 最上段上面 y = total_h、総踏み面 run = steps * tread_d。部品数 4*steps+6
 compound stairs(steps: f32, total_h: f32, width: f32, tread_d: f32)
     -> (parts: instances, top_y: f32, run: f32, angle: f32,
         entry_frame: mat4, exit_frame: mat4)
+    // require: steps >= 1、total_h/width/tread_d > 0（v0.43）
 compound stairs_by_height(total_h: f32, target_riser: f32,
                           width: f32, tread_d: f32)
     -> (parts: instances, steps: f32, top_y: f32,
         entry_frame: mat4, exit_frame: mat4)
-    // 段数を round(total_h / target_riser) で導出
+    // 段数を round(total_h / target_riser) で導出。
+    // require: total_h/target_riser/width/tread_d > 0（v0.43）
 
 // lib/spiral_stairs.scene — 螺旋階段。中心柱はY軸上、初段は +X 中心。
 // total_angle は steps 区間で累積する総回転角（正=右手系螺旋、負=左回り）。
@@ -1219,6 +1259,8 @@ compound spiral_stairs(steps: f32, total_h: f32, radius: f32,
                        total_angle: f32, tread_w: f32, tread_d: f32)
     -> (parts: instances, top_y: f32, angle_step: f32,
         top_center: vec3, arrival: vec3)
+    // require: steps >= 1、total_h/radius/tread_w/tread_d > 0、
+    // total_angle != 0（v0.43）
 
 // lib/landing_stairs.scene — 踊り場付き階段。部品数 4*(steps1+steps2)+17。
 // 蹴上げ共有、踊り場高さ landing_y = steps1 * total_h/(steps1+steps2)
@@ -1643,6 +1685,9 @@ output vec3 <x> <y> <z>
 output mat4 <16 floats>
 assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺> is false
 assert ok line=N  /  assert FAIL line=N   // ラベル無しの場合
+require FAIL <compound> "ラベル": <左辺> <演算子> <右辺> is false
+                                // 前提条件違反（v0.43。成立時は無音、
+                                // 同じ箇所は1実行1行）
 note [target] <key> "<text>"    // 意味的注釈（v0.39）。文の位置に出る。
                                 // --summary 末尾に summary note として
                                 // 重複排除して再掲される
@@ -1739,6 +1784,10 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - 注釈：`duplicate note 'window_side': one note per (target, key) ...`、
   `invalid note key 'window side': ...`、コンパウンド内の note は
   `'note' is a scene statement, not a compound statement: ...`
+- 前提条件：scene 内の require は
+  `'require' is a compound statement ... use 'assert' ...`、
+  bool でない式は
+  `require in compound 'f' expects a bool precondition, got f32`
 - シャドウイング：`collect variable 'i' shadows an existing name` 等
 - 循環：コンパウンド呼び出し循環・import循環は経路付きで報告される
 - 名前付き引数：未知ポート

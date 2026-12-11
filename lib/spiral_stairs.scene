@@ -15,6 +15,12 @@ compound spiral_stairs(steps: f32, total_h: f32, radius: f32,
                        total_angle: f32, tread_w: f32, tread_d: f32)
     -> (parts: instances, top_y: f32, angle_step: f32,
         top_center: vec3, arrival: vec3) {
+  require "steps >= 1" steps >= 1.0;
+  require "total_h > 0" total_h > 0.0;
+  require "radius > 0" radius > 0.0;
+  require "total_angle != 0" total_angle != 0.0;
+  require "tread_w > 0" tread_w > 0.0;
+  require "tread_d > 0" tread_d > 0.0;
   let riser = total_h / steps;
   let da = total_angle / steps;
   let tt = 0.04;        // tread thickness

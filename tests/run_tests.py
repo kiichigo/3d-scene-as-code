@@ -19,6 +19,10 @@ Optional keys:
       -- the run must exit nonzero and its stdout must contain each
          substring (labeled assert / failure value display checks);
          instances/outputs expectations still apply
+  "stdout_count": {"substring": n, ...}
+      -- each substring must occur exactly n times in stdout
+         (v0.43: require FAIL lines are silent on success and
+         deduplicated to one per require site on failure)
   "stderr_contains": ["substring", ...]
       -- the run must exit nonzero and its stderr must contain each
          substring (runtime errors, e.g. array index out of range);
@@ -70,6 +74,7 @@ def close(a, b):
 
 def parse_output(text):
     instances, outputs, asserts, frames, summaries = [], [], [], [], []
+    requires = []
     notes = []
     splats = []
     geometries = []
@@ -167,6 +172,8 @@ def parse_output(text):
                             "v": vals[0] if kind in ("f32", "bool") else vals})
         elif parts[0] == "assert":
             asserts.append(line)
+        elif parts[0] == "require":
+            requires.append(line)
         elif parts[0] == "note":
             toks = shlex.split(line)
             assert len(toks) in (3, 4), f"bad note line: {line!r}"
@@ -182,7 +189,7 @@ def parse_output(text):
             f"geometry {g['name']!r}: {g['face_lines']} face " \
             f"lines != header {g['faces']}"
     return instances, outputs, asserts, frames, summaries, splats, \
-        geometries, notes
+        geometries, notes, requires
 
 
 def check_case(name, src, expected, workdir):
@@ -225,7 +232,11 @@ def check_case(name, src, expected, workdir):
     else:
         assert r.returncode == 0, f"exit {r.returncode}: {r.stdout}{r.stderr}"
     instances, outputs, asserts, frames, summaries, splats, \
-        geometries, notes = parse_output(r.stdout)
+        geometries, notes, requires = parse_output(r.stdout)
+    for sub, n in expected.get("stdout_count", {}).items():
+        assert r.stdout.count(sub) == n, \
+            f"stdout contains {sub!r} {r.stdout.count(sub)}x, " \
+            f"expected {n}x:\n{r.stdout}"
     if "assert_fail_contains" not in expected and \
             "stderr_contains" not in expected:
         for a in asserts:

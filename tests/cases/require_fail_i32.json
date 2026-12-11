@@ -1,0 +1,4 @@
+{"outputs": [{"kind": "i32", "v": 6}, {"kind": "i32", "v": 0}],
+ "assert_fail_contains": [
+   "require FAIL steps_part \"steps >= 1\": 0 >= 1 is false"],
+ "stdout_count": {"require FAIL": 1}}

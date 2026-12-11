@@ -10,8 +10,12 @@ compound segment(a: vec3, b: vec3, w: f32, d: f32, extend: f32)
   // Box from a to b: local +Z along a->b, cross-section w (local X)
   // by d (local Y). The basis is built explicitly: z along the segment,
   // x horizontal-ish perpendicular, y = z cross x.
+  require "w > 0" w > 0.0;
+  require "d > 0" d > 0.0;
+  require "extend >= 0" extend >= 0.0;
   let dir = b - a;
   let len = length(dir);
+  require "a != b" len > 0.0;
   let z = dir / len;
   let helper = if abs(z.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
                else { vec3(0.0, 1.0, 0.0) };

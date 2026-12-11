@@ -1,0 +1,7 @@
+compound f(w: f32) -> (v: f32) {
+  require "w" w;
+  return w;
+}
+scene {
+  output f(1.0);
+}

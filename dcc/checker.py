@@ -423,7 +423,10 @@ class Checker:
         graph = {name: set() for name in self.compounds}
         for c in self.program.compounds:
             for stmt in c.body:
-                exprs = [stmt.expr] if isinstance(stmt, A.Let) else stmt.exprs
+                if isinstance(stmt, (A.Let, A.Require)):
+                    exprs = [stmt.expr]
+                else:
+                    exprs = stmt.exprs
                 for e in exprs:
                     for callee in self._calls_in(e):
                         if callee in graph:
@@ -493,6 +496,13 @@ class Checker:
         for stmt in c.body:
             if isinstance(stmt, A.Let):
                 self._check_let(stmt, env)
+            elif isinstance(stmt, A.Require):
+                ty = self._check_expr(stmt.expr, env)
+                if ty != "bool":
+                    raise CompileError(
+                        f"require in compound '{c.name}' expects a "
+                        f"bool precondition, got {type_name(ty)}",
+                        stmt.expr.line, stmt.expr.col)
             else:  # Return
                 stmt.exprs = self._resolve_named_return(stmt, c)
                 for expr, port in zip(stmt.exprs, c.outputs):

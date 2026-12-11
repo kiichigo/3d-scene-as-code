@@ -1,0 +1,9 @@
+// require (v0.43): i32 comparison shows integer operand values.
+compound steps_part(steps: i32) -> (v: i32) {
+  require "steps >= 1" steps >= 1;
+  return steps * 2;
+}
+scene {
+  output steps_part(3).v;
+  output steps_part(0).v;
+}

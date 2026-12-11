@@ -1,0 +1,18 @@
+// require (v0.43): compound preconditions, silent when they hold.
+// Cross-parameter constraints are expressible (opening fits width).
+compound panel(width: f32, opening: f32) -> (parts: instances) {
+  require "width > 0" width > 0.0;
+  require "opening >= 0" opening >= 0.0;
+  require "opening < width" opening < width;
+  return instances_one("panel",
+    mat4_scale(vec3(width, 1.0, 0.1)));
+}
+scene {
+  let a = panel(2.0, 0.5);
+  let b = collect i in range(3.0) {
+    mat4_translation(vec3(i * 3.0, 0.0, 0.0)) * panel(2.0, 1.0).parts
+  };
+  instance a.parts;
+  instance b;
+  output instances_count(b);
+}

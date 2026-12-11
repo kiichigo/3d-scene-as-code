@@ -177,6 +177,20 @@ class Assert(Node):
 
 
 @dataclass
+class Require(Node):
+    # require "label" expr;  (v0.43) -- compound precondition: the
+    # caller's obligation (steps >= 1, width > 0, opening fits).
+    # Silent when it holds (normal output is unchanged no matter
+    # how often the compound is called); on failure it prints one
+    # `require FAIL ...` line per require site and counts toward
+    # the nonzero exit, like a failed assert. Unlike a `valid`
+    # output port (soft validity the caller may inspect and
+    # recover from), a violated require is a caller bug.
+    expr: object = None
+    label: Optional[str] = None
+
+
+@dataclass
 class Note(Node):
     # note "key" "text";  /  note "target/path" "key" "text";  (v0.39)
     # Semantic annotation: unverifiable authorial intent (which wall

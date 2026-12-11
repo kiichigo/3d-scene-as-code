@@ -5,6 +5,10 @@
 // backrest at -Z. All parts are unit boxes scaled by their transform.
 compound chair(seat_w: f32, seat_d: f32, seat_h: f32, back_h: f32)
     -> (parts: instances) {
+  require "seat_w > 0" seat_w > 0.0;
+  require "seat_d > 0" seat_d > 0.0;
+  require "seat_h > 0" seat_h > 0.0;
+  require "back_h >= 0" back_h >= 0.0;
   let t = 0.04;  // member thickness
 
   let seat = instances_one("seat",

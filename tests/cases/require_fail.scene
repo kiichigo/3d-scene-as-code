@@ -1,0 +1,16 @@
+// require (v0.43): violations print one FAIL line per require site
+// (compound + label + operand values), evaluation continues, exit
+// is nonzero. The collect calls the bad compound 5 times; the
+// "w > 0" site still prints only once.
+compound box_part(w: f32, h: f32) -> (parts: instances) {
+  require "w > 0" w > 0.0;
+  require "w >= h" w >= h;
+  return instances_one("box", mat4_scale(vec3(w, h, 1.0)));
+}
+scene {
+  instance box_part(0.0 - 1.0, 2.0).parts;
+  let many = collect i in range(5.0) {
+    box_part(0.0, 1.0).parts
+  };
+  instance many;
+}

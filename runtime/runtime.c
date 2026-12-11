@@ -14,11 +14,15 @@
  *   output mat4 <16 floats>
  *   assert ok ["label" | line=<n>]
  *   assert FAIL ["label" | line=<n>] [: <lhs> <op> <rhs> is false]
+ *   require FAIL <compound> ["label" | line=<n>]
+ *     [: <lhs> <op> <rhs> is false]   (v0.43; compound precondition
+ *     violated -- silent while it holds, one line per require site
+ *     per run no matter how often the compound is called)
  *   note [target/path] <key> "<text>"   (v0.39; semantic annotation,
  *     unverifiable intent in machine-readable form; text is
  *     double-quoted with backslash escapes. --summary repeats the
  *     notes deduplicated as "summary note ..." lines)
- * Exit code is nonzero if any assert failed.
+ * Exit code is nonzero if any assert or require failed.
  *
  * Instances values (v0.2): immutable lists of (shape name, mat4) passed
  * by value through compounds. Merge/transform allocate new lists; nothing
@@ -283,6 +287,83 @@ void rt_assert_cmp_i32(int ok, int line, const char *label,
         assert_failures++;
     }
     printf("\n");
+}
+
+/* Compound preconditions (v0.43): require ["label"] expr; inside a
+ * compound states the caller's obligation (steps >= 1, width > 0).
+ * Silent while it holds, so normal output is unchanged however
+ * often the compound is called (collect grids, frame sequences).
+ * On violation it prints one FAIL line per require site per run
+ * (deduplicated by compound + label + line; the first violating
+ * values are shown) and counts toward the nonzero exit, exactly
+ * like a failed assert. Evaluation continues deterministically --
+ * the compound still returns whatever it computes, so the author
+ * sees the broken result next to the diagnosis. A `valid` output
+ * port remains the soft alternative: validity as data the caller
+ * may inspect and recover from, where require is a caller bug. */
+typedef struct {
+    const char *compound;
+    const char *label;
+    int line;
+    int col;
+} RequireSite;
+static RequireSite require_sites[256];
+static int require_site_count = 0;
+
+/* Returns 1 the first time this site fails (print it), 0 after. */
+static int require_first_failure(const char *compound,
+                                 const char *label, int line, int col) {
+    assert_failures++;
+    for (int i = 0; i < require_site_count; i++) {
+        if (require_sites[i].compound == compound
+                && require_sites[i].label == label
+                && require_sites[i].line == line
+                && require_sites[i].col == col)
+            return 0;
+    }
+    if (require_site_count < 256) {
+        require_sites[require_site_count].compound = compound;
+        require_sites[require_site_count].label = label;
+        require_sites[require_site_count].line = line;
+        require_sites[require_site_count].col = col;
+        require_site_count++;
+    }
+    return 1;
+}
+
+static void print_require_head(const char *compound, int line,
+                               const char *label) {
+    printf("require FAIL %s ", compound);
+    if (label)
+        printf("\"%s\"", label);
+    else
+        printf("line=%d", line);
+}
+
+void rt_require(int ok, int line, int col, const char *label,
+                const char *compound) {
+    if (ok) return;
+    if (!require_first_failure(compound, label, line, col)) return;
+    print_require_head(compound, line, label);
+    printf("\n");
+}
+
+void rt_require_cmp(int ok, int line, int col, const char *label,
+                    const char *compound, const char *op,
+                    float lhs, float rhs) {
+    if (ok) return;
+    if (!require_first_failure(compound, label, line, col)) return;
+    print_require_head(compound, line, label);
+    printf(": %.9g %s %.9g is false\n", (double)lhs, op, (double)rhs);
+}
+
+void rt_require_cmp_i32(int ok, int line, int col, const char *label,
+                        const char *compound, const char *op,
+                        int lhs, int rhs) {
+    if (ok) return;
+    if (!require_first_failure(compound, label, line, col)) return;
+    print_require_head(compound, line, label);
+    printf(": %d %s %d is false\n", lhs, op, rhs);
 }
 
 /* Semantic annotations (v0.39): note "key" "text"; records intent

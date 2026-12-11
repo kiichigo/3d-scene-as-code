@@ -163,6 +163,11 @@ class Codegen:
             "declare void @rt_output_vec3(float, float, float)",
             "declare void @rt_output_mat4(ptr)",
             "declare void @rt_assert(i32, i32, ptr)",
+            "declare void @rt_require(i32, i32, i32, ptr, ptr)",
+            "declare void @rt_require_cmp(i32, i32, i32, ptr, ptr, ptr, "
+            "float, float)",
+            "declare void @rt_require_cmp_i32(i32, i32, i32, ptr, ptr, "
+            "ptr, i32, i32)",
             "declare void @rt_note(ptr, ptr, ptr)",
             "declare void @rt_assert_cmp(i32, i32, ptr, ptr, float, float)",
             "declare ptr @rt_instances_empty()",
@@ -307,6 +312,8 @@ class Codegen:
         for stmt in c.body:
             if isinstance(stmt, A.Let):
                 self.gen_let(fb, stmt, env)
+            elif isinstance(stmt, A.Require):
+                self.gen_assert(fb, stmt, env, compound=c.name)
             else:  # Return
                 vals = [self.gen_expr(fb, e, env) for e in stmt.exprs]
                 agg = "poison"
@@ -377,7 +384,7 @@ class Codegen:
                 elif ty == "i32":
                     fb.emit(f"call void @rt_output_i32(i32 {v})")
                 elif ty == "bool":
-                    t = fb.fresh("b")
+                    t = fb.fresh("ok")
                     fb.emit(f"{t} = zext i1 {v} to i32")
                     fb.emit(f"call void @rt_output_bool(i32 {t})")
                 elif ty == "vec3":
@@ -401,16 +408,22 @@ class Codegen:
             elif isinstance(stmt, A.For):
                 self.gen_for(fb, stmt, env)
 
-    def gen_assert(self, fb, stmt, env):
-        """assert ["label"] expr;
+    def gen_assert(self, fb, stmt, env, compound=None):
+        """assert ["label"] expr;  (scene)
+        require ["label"] expr;  (compound precondition, v0.43)
 
-        A top-level f32 comparison is evaluated operand-wise so the
-        runtime can show both values on failure (the actual error
-        magnitude for abs(x - expected) < eps checks). The label, when
-        present, replaces the line number in the output.
+        A top-level f32/i32 comparison is evaluated operand-wise so
+        the runtime can show both values on failure (the actual
+        error magnitude for abs(x - expected) < eps checks). The
+        label, when present, replaces the line number in the
+        output. A require passes the compound name along: the
+        runtime stays silent while it holds and prints one FAIL
+        line per require site when it does not.
         """
         label_ptr = (self.string_global(stmt.label)
                      if stmt.label is not None else "null")
+        comp_ptr = (self.string_global(compound)
+                    if compound is not None else None)
         expr = stmt.expr
         if (isinstance(expr, A.Binary)
                 and expr.op in ("==", "!=", "<", "<=", ">", ">=")
@@ -420,12 +433,19 @@ class Codegen:
             pred = {"==": "eq", "!=": "ne", "<": "slt",
                     "<=": "sle", ">": "sgt", ">=": "sge"}[expr.op]
             cmpv = self.binop(fb, f"icmp {pred}", "i32", a, b)
-            t = fb.fresh("b")
+            t = fb.fresh("ok")
             fb.emit(f"{t} = zext i1 {cmpv} to i32")
             op_ptr = self.string_global(expr.op)
-            fb.emit(f"call void @rt_assert_cmp_i32(i32 {t}, "
-                    f"i32 {stmt.line}, ptr {label_ptr}, "
-                    f"ptr {op_ptr}, i32 {a}, i32 {b})")
+            if compound is not None:
+                fb.emit(f"call void @rt_require_cmp_i32(i32 {t}, "
+                        f"i32 {stmt.line}, i32 {stmt.col}, "
+                        f"ptr {label_ptr}, "
+                        f"ptr {comp_ptr}, ptr {op_ptr}, "
+                        f"i32 {a}, i32 {b})")
+            else:
+                fb.emit(f"call void @rt_assert_cmp_i32(i32 {t}, "
+                        f"i32 {stmt.line}, ptr {label_ptr}, "
+                        f"ptr {op_ptr}, i32 {a}, i32 {b})")
             return
         if (isinstance(expr, A.Binary)
                 and expr.op in ("==", "!=", "<", "<=", ">", ">=")
@@ -435,18 +455,30 @@ class Codegen:
             pred = {"==": "oeq", "!=": "one", "<": "olt",
                     "<=": "ole", ">": "ogt", ">=": "oge"}[expr.op]
             cmpv = self.binop(fb, f"fcmp {pred}", "float", a, b)
-            t = fb.fresh("b")
+            t = fb.fresh("ok")
             fb.emit(f"{t} = zext i1 {cmpv} to i32")
             op_ptr = self.string_global(expr.op)
-            fb.emit(f"call void @rt_assert_cmp(i32 {t}, i32 {stmt.line}, "
-                    f"ptr {label_ptr}, ptr {op_ptr}, "
-                    f"float {a}, float {b})")
+            if compound is not None:
+                fb.emit(f"call void @rt_require_cmp(i32 {t}, "
+                        f"i32 {stmt.line}, i32 {stmt.col}, "
+                        f"ptr {label_ptr}, "
+                        f"ptr {comp_ptr}, ptr {op_ptr}, "
+                        f"float {a}, float {b})")
+            else:
+                fb.emit(f"call void @rt_assert_cmp(i32 {t}, "
+                        f"i32 {stmt.line}, ptr {label_ptr}, "
+                        f"ptr {op_ptr}, float {a}, float {b})")
             return
         v = self.gen_expr(fb, expr, env)
-        t = fb.fresh("b")
+        t = fb.fresh("ok")
         fb.emit(f"{t} = zext i1 {v} to i32")
-        fb.emit(f"call void @rt_assert(i32 {t}, i32 {stmt.line}, "
-                f"ptr {label_ptr})")
+        if compound is not None:
+            fb.emit(f"call void @rt_require(i32 {t}, "
+                    f"i32 {stmt.line}, i32 {stmt.col}, "
+                    f"ptr {label_ptr}, ptr {comp_ptr})")
+        else:
+            fb.emit(f"call void @rt_assert(i32 {t}, i32 {stmt.line}, "
+                    f"ptr {label_ptr})")
 
     def loop_slot(self, fb, var_ty):
         """Loop-variable slot initialized to 0 (f32 or i32, v0.34)."""
@@ -784,7 +816,7 @@ class Codegen:
             fb.emit(f"store i32 {value}, ptr {slot_ptr(offset)}")
             return offset + 4
         if ty == "bool":
-            t = fb.fresh("b")
+            t = fb.fresh("ok")
             fb.emit(f"{t} = zext i1 {value} to i32")
             fb.emit(f"store i32 {t}, ptr {slot_ptr(offset)}")
             return offset + 4

@@ -177,6 +177,361 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+/* ---- self-contained libm (v0.83) ----
+ * The scene language's transcendental builtins (sin/cos/tan/
+ * asin/acos/atan2/pow) and every runtime-internal use of them go
+ * through the rt_*f functions below, on BOTH the native and the
+ * Wasm target. Until v0.82 native used glibc libm (via LLVM
+ * intrinsics / -lm) while the Wasm shim carried its own
+ * double-compute implementations, and the outputs differed in
+ * the last printed digit on trig scenes: glibc sinf/cosf are
+ * off by 1 ulp on ~1% of inputs (measured against true values
+ * in v0.63), the shim was correctly rounded. One implementation
+ * in the runtime makes native and Wasm byte-identical by
+ * construction; the shim no longer carries a libm at all.
+ *
+ * Method: compute in double, round to float. The double result
+ * is accurate to a few double ulps, so the float result is the
+ * correctly rounded one except for rare double-rounding border
+ * cases. Argument reduction for sin/cos/tan uses pi/2 in three
+ * parts (~159 bits) with a Dekker two-product for k*(pi/2)_hi,
+ * so the reduced argument stays accurate for |x| up to ~1e16
+ * (k an exact integer in double). Beyond that a deterministic
+ * coarse reduction keeps the result bounded and identical on
+ * both targets, but no longer accurate -- angles that large do
+ * not occur from parameters/time in practice, and exact
+ * Payne-Hanek reduction is out of scope (DESIGN v0.83).
+ *
+ * Exact operations (sqrt/fabs/floor/ceil/round/min/max) stay on
+ * hardware instructions / libm names: IEEE defines their results
+ * exactly, so there is no implementation variance to remove.
+ * fmod is exact too but its libm lowering differs per target
+ * (frem -> rt_fmodf call), so rt_fmodf below computes it exactly
+ * with integer arithmetic and both targets use it. */
+
+static const double RT_PI = 3.141592653589793;
+static const double RT_PI_LO = 1.2246467991473532e-16;
+static const double RT_PIO2_HI = 1.5707963267948966;
+static const double RT_PIO2_LO = 6.123233995736766e-17;
+static const double RT_PIO2_LO2 = -1.4973849048591698e-33;
+static const double RT_TWO_OVER_PI = 0.6366197723675814;
+static const double RT_LN2_HI = 0.6931471805599453;
+static const double RT_LN2_LO = 2.3190468138462996e-17;
+static const double RT_INV_LN2 = 1.4426950408889634;
+
+static double rt_dabs(double x) { return x < 0 ? -x : x; }
+static int rt_disnan(double x) { return x != x; }
+static int rt_disinf(double x) {
+    uint64_t b;
+    memcpy(&b, &x, 8);
+    return (b & 0x7fffffffffffffffull) == 0x7ff0000000000000ull;
+}
+static double rt_dtrunc(double x) {
+    if (rt_disnan(x) || rt_disinf(x) || x == 0) return x;
+    double ax = rt_dabs(x);
+    if (ax >= 4503599627370496.0) return x; /* already integral */
+    unsigned long long i = (unsigned long long)ax;
+    double r = (double)i;
+    return x < 0 ? -r : r;
+}
+static long long rt_llround(double x) {
+    double t = rt_dtrunc(x);
+    double frac = rt_dabs(x - t);
+    if (frac >= 0.5) t += x < 0 ? -1.0 : 1.0;
+    return (long long)t;
+}
+/* Dekker two-product: *p + *e == a * b exactly (no FMA needed,
+ * so native and Wasm agree bit for bit). */
+static void rt_two_prod(double a, double b, double *p, double *e) {
+    *p = a * b;
+    const double split = 134217729.0; /* 2^27 + 1 */
+    double ca = split * a;
+    double a_hi = ca - (ca - a);
+    double a_lo = a - a_hi;
+    double cb = split * b;
+    double b_hi = cb - (cb - b);
+    double b_lo = b - b_hi;
+    *e = ((a_hi * b_hi - *p) + a_hi * b_lo + a_lo * b_hi)
+         + a_lo * b_lo;
+}
+
+/* reduce x modulo pi/2: returns quadrant, *r in [-pi/4, pi/4] */
+static int rt_reduce_pio2(double x, double *r) {
+    /* Coarse deterministic pre-reduction for |x| so large that
+     * k = round(x * 2/pi) is no longer an exact integer in
+     * double. Each pass shrinks |x| by roughly 2^53; the result
+     * is bounded and target-identical but not accurate. */
+    for (int i = 0; i < 4 && rt_dabs(x) > 1.0e16; i++) {
+        double q = rt_dtrunc(x * (0.5 * RT_TWO_OVER_PI));
+        double p, e;
+        rt_two_prod(q, 2.0 * RT_PIO2_HI, &p, &e);
+        x = (x - p) - e - q * (2.0 * RT_PIO2_LO);
+    }
+    double kd = x * RT_TWO_OVER_PI;
+    long long k = rt_llround(kd);
+    double dk = (double)k;
+    double p, e;
+    rt_two_prod(dk, RT_PIO2_HI, &p, &e);
+    double rem = x - p; /* exact: p is within 1 of x (Sterbenz) */
+    rem -= e;
+    rem -= dk * RT_PIO2_LO;
+    rem -= dk * RT_PIO2_LO2;
+    *r = rem;
+    return (int)(k & 3);
+}
+
+static double rt_sin_poly(double x) {
+    double x2 = x * x;
+    double s = x;
+    double term = x;
+    for (int i = 1; i <= 10; i++) {
+        term *= -x2 / ((2 * i) * (2 * i + 1));
+        s += term;
+    }
+    return s;
+}
+static double rt_cos_poly(double x) {
+    double x2 = x * x;
+    double s = 1.0;
+    double term = 1.0;
+    for (int i = 1; i <= 10; i++) {
+        term *= -x2 / ((2 * i - 1) * (2 * i));
+        s += term;
+    }
+    return s;
+}
+
+static double rt_dsin(double x) {
+    if (rt_disnan(x) || rt_disinf(x)) return NAN;
+    double r;
+    int q = rt_reduce_pio2(x, &r);
+    switch (q) {
+    case 0: return rt_sin_poly(r);
+    case 1: return rt_cos_poly(r);
+    case 2: return -rt_sin_poly(r);
+    default: return -rt_cos_poly(r);
+    }
+}
+static double rt_dcos(double x) {
+    if (rt_disnan(x) || rt_disinf(x)) return NAN;
+    double r;
+    int q = rt_reduce_pio2(x, &r);
+    switch (q) {
+    case 0: return rt_cos_poly(r);
+    case 1: return -rt_sin_poly(r);
+    case 2: return -rt_cos_poly(r);
+    default: return rt_sin_poly(r);
+    }
+}
+float rt_sinf(float x) { return (float)rt_dsin((double)x); }
+float rt_cosf(float x) { return (float)rt_dcos((double)x); }
+float rt_tanf(float x) {
+    if (isnan(x) || isinf(x)) return NAN;
+    double r;
+    int q = rt_reduce_pio2((double)x, &r);
+    double s = rt_sin_poly(r), c = rt_cos_poly(r);
+    double t = (q & 1) ? -c / s : s / c;
+    return (float)t;
+}
+
+static double rt_atan_poly(double x) {
+    /* |x| <= tan(pi/12) ~ 0.268 after reductions below */
+    double x2 = x * x;
+    double s = x;
+    double term = x;
+    for (int i = 1; i <= 14; i++) {
+        term *= -x2;
+        s += term / (2 * i + 1);
+    }
+    return s;
+}
+static double rt_datan(double x) {
+    if (rt_disnan(x)) return NAN;
+    int neg = x < 0;
+    x = rt_dabs(x);
+    double add = 0.0;
+    int invert = 0;
+    if (x > 1.0) {
+        x = 1.0 / x;
+        invert = 1;
+    }
+    /* atan(x) = pi/6 + atan((x - tan(pi/6)) / (1 + x tan(pi/6))) */
+    const double TAN_PI_6 = 0.5773502691896258;
+    if (x > 0.2679491924311227) { /* tan(pi/12) */
+        x = (x - TAN_PI_6) / (1.0 + x * TAN_PI_6);
+        add = RT_PI / 6.0;
+    }
+    double r = add + rt_atan_poly(x);
+    if (invert) r = (RT_PI / 2.0 + RT_PIO2_LO) - r;
+    return neg ? -r : r;
+}
+static double rt_datan2(double y, double x) {
+    if (rt_disnan(y) || rt_disnan(x)) return NAN;
+    if (x > 0) return rt_datan(y / x);
+    if (x < 0) {
+        double r = rt_datan(y / x);
+        return y >= 0 ? r + RT_PI + RT_PI_LO : r - RT_PI - RT_PI_LO;
+    }
+    if (y > 0) return RT_PI / 2.0;
+    if (y < 0) return -RT_PI / 2.0;
+    /* atan2(+-0, +-0): sign follows y, quadrant follows x sign */
+    if (__builtin_signbit(x)) return y < 0 || __builtin_signbit(y) ? -RT_PI : RT_PI;
+    return y;
+}
+float rt_atan2f(float y, float x) {
+    return (float)rt_datan2((double)y, (double)x);
+}
+float rt_asinf(float x) {
+    if (isnan(x) || x > 1.0f || x < -1.0f) return NAN;
+    double xd = x;
+    return (float)rt_datan2(xd, __builtin_sqrt(1.0 - xd * xd));
+}
+float rt_acosf(float x) {
+    if (isnan(x) || x > 1.0f || x < -1.0f) return NAN;
+    double xd = x;
+    return (float)rt_datan2(__builtin_sqrt(1.0 - xd * xd), xd);
+}
+
+static double rt_dlog(double x) {
+    if (rt_disnan(x) || x < 0) return NAN;
+    if (x == 0) return -INFINITY;
+    if (rt_disinf(x)) return INFINITY;
+    uint64_t bits;
+    memcpy(&bits, &x, 8);
+    int e = (int)((bits >> 52) & 0x7ff) - 1023;
+    if (e == -1023) { /* subnormal double: scale up first */
+        x *= 18446744073709551616.0; /* 2^64 */
+        memcpy(&bits, &x, 8);
+        e = (int)((bits >> 52) & 0x7ff) - 1023 - 64;
+    }
+    /* mantissa in [sqrt(1/2), sqrt(2)) */
+    bits = (bits & ((1ull << 52) - 1)) | (1023ull << 52);
+    double m;
+    memcpy(&m, &bits, 8);
+    if (m > 1.4142135623730951) {
+        m *= 0.5;
+        e++;
+    }
+    /* log(m) = 2 atanh((m-1)/(m+1)) */
+    double t = (m - 1.0) / (m + 1.0);
+    double t2 = t * t;
+    double s = t;
+    double term = t;
+    for (int i = 1; i <= 16; i++) {
+        term *= t2;
+        s += term / (2 * i + 1);
+    }
+    return e * RT_LN2_HI + (2.0 * s + e * RT_LN2_LO);
+}
+static double rt_dexp(double x) {
+    if (rt_disnan(x)) return NAN;
+    if (x > 709.782712893384) return INFINITY;
+    if (x < -745.1332191019411) return 0.0;
+    long long k = rt_llround(x * RT_INV_LN2);
+    double r = x - (double)k * RT_LN2_HI - (double)k * RT_LN2_LO;
+    double s = 1.0;
+    double term = 1.0;
+    for (int i = 1; i <= 16; i++) {
+        term *= r / i;
+        s += term;
+    }
+    /* scale by 2^k (k in [-1075, 1024]; split to keep the
+     * constructed scale a normal double) */
+    if (k > 1023) {
+        uint64_t bits = (uint64_t)(1023 + 1023) << 52;
+        double scale;
+        memcpy(&scale, &bits, 8);
+        return s * scale * 2.0;
+    }
+    if (k < -1022) {
+        uint64_t bits = (uint64_t)(-1022 + 1023) << 52;
+        double scale;
+        memcpy(&scale, &bits, 8);
+        return (s * scale) * (1.0 / (double)(1ull << (int)(-1022 - k)));
+    }
+    uint64_t bits = (uint64_t)(k + 1023) << 52;
+    double scale;
+    memcpy(&scale, &bits, 8);
+    return s * scale;
+}
+static double rt_dpow(double x, double y) {
+    if (y == 0) return 1.0;
+    if (x == 1.0) return 1.0;
+    if (rt_disnan(x) || rt_disnan(y)) return NAN;
+    if (rt_disinf(y)) {
+        double ax = rt_dabs(x);
+        if (ax == 1.0) return 1.0;
+        return (ax > 1.0) == (y > 0) ? INFINITY : 0.0;
+    }
+    if (x == 0) {
+        double r = y > 0 ? 0.0 : INFINITY;
+        if (__builtin_signbit(x) && y == rt_dtrunc(y)
+                && ((long long)rt_dabs(y) & 1))
+            r = -r;
+        return r;
+    }
+    if (rt_disinf(x)) {
+        double r = y > 0 ? INFINITY : 0.0;
+        if (x < 0 && y == rt_dtrunc(y)
+                && ((long long)rt_dabs(y) & 1))
+            r = -r;
+        return r;
+    }
+    if (x < 0) {
+        /* integer exponent? */
+        double iy = y < 0 ? -y : y;
+        if (iy == rt_dtrunc(iy) && iy < 9.0e15) {
+            double r = rt_dexp(y * rt_dlog(-x));
+            return ((long long)iy & 1) ? -r : r;
+        }
+        return NAN;
+    }
+    return rt_dexp(y * rt_dlog(x));
+}
+float rt_powf(float x, float y) {
+    return (float)rt_dpow((double)x, (double)y);
+}
+
+/* Exact rt_fmodf: the result is always exactly representable, so
+ * compute it with integer mantissa arithmetic. |x| = mx*2^ex,
+ * |y| = my*2^ey with mx, my < 2^24 integers; the remainder is
+ * ((mx mod my) shifted by ex-ey) mod my, scaled by 2^ey. */
+float rt_fmodf(float x, float y) {
+    if (isnan(x) || isnan(y) || isinf(x) || y == 0) return NAN;
+    float ax = fabsf(x), ay = fabsf(y);
+    if (ax < ay) return x;
+    uint32_t bx, by;
+    memcpy(&bx, &ax, 4);
+    memcpy(&by, &ay, 4);
+    int ex = (int)((bx >> 23) & 0xff);
+    int ey = (int)((by >> 23) & 0xff);
+    uint32_t mx = bx & 0x7fffff;
+    uint32_t my = by & 0x7fffff;
+    if (ex == 0) { /* subnormal: value = mx * 2^-149 */
+        ex = -149;
+    } else {
+        mx |= 0x800000;
+        ex -= 150; /* value = mx * 2^ex */
+    }
+    if (ey == 0) {
+        ey = -149;
+    } else {
+        my |= 0x800000;
+        ey -= 150;
+    }
+    uint32_t r = mx % my;
+    for (int i = 0; i < ex - ey; i++)
+        r = (r * 2) % my;
+    /* result = r * 2^ey, exact in double, and exact in float
+     * because the true fmod result is representable */
+    double v = (double)r;
+    int e = ey;
+    while (e > 0) { v *= 2.0; e--; }
+    while (e < 0) { v *= 0.5; e++; }
+    float out = (float)v;
+    return x < 0 ? -out : out;
+}
+
 void scene_eval(float t);
 
 static int assert_failures = 0;
@@ -2340,10 +2695,10 @@ static void quat_slerp(const float *a, const float *b, float u,
             out[i] /= len;
         return;
     }
-    float theta = acosf(dot > 1.0f ? 1.0f : dot);
-    float sin_theta = sinf(theta);
-    float wa = sinf((1.0f - u) * theta) / sin_theta;
-    float wb = sinf(u * theta) / sin_theta;
+    float theta = rt_acosf(dot > 1.0f ? 1.0f : dot);
+    float sin_theta = rt_sinf(theta);
+    float wa = rt_sinf((1.0f - u) * theta) / sin_theta;
+    float wb = rt_sinf(u * theta) / sin_theta;
     for (int i = 0; i < 4; i++)
         out[i] = wa * a[i] + wb * bb[i];
 }
@@ -2404,7 +2759,7 @@ static void quat_log_rel(const float *from, const float *to,
         out[2] = 2.0f * rel[2];
         return;
     }
-    float scale = 2.0f * atan2f(s, rel[3]) / s;
+    float scale = 2.0f * rt_atan2f(s, rel[3]) / s;
     out[0] = rel[0] * scale;
     out[1] = rel[1] * scale;
     out[2] = rel[2] * scale;
@@ -2419,11 +2774,11 @@ static void quat_exp(const float *v, float *out) {
         out[2] = 0.5f * v[2];
         out[3] = 1.0f;
     } else {
-        float s = sinf(0.5f * angle) / angle;
+        float s = rt_sinf(0.5f * angle) / angle;
         out[0] = v[0] * s;
         out[1] = v[1] * s;
         out[2] = v[2] * s;
-        out[3] = cosf(0.5f * angle);
+        out[3] = rt_cosf(0.5f * angle);
     }
     float len = sqrtf(out[0] * out[0] + out[1] * out[1]
                       + out[2] * out[2] + out[3] * out[3]);
@@ -3333,7 +3688,7 @@ RtGeometry *rt_geometry_uv_cylindrical(RtGeometry *a,
     for (int i = 0; i < a->vcount; i++) {
         float x = a->verts[3 * i];
         float z = a->verts[3 * i + 2];
-        float u = atan2f(z, x) / 6.283185307179586f;
+        float u = rt_atan2f(z, x) / 6.283185307179586f;
         if (u < 0.0f) u += 1.0f;
         g->uvs[2 * i] = u;
         g->uvs[2 * i + 1] = -a->verts[3 * i + 1] * v_scale;
@@ -3771,7 +4126,7 @@ static int gb_ring(GeomBuilder *b, float r, float y, int seg) {
     int first = b->vcount;
     for (int i = 0; i < seg; i++) {
         float a = 6.283185307179586f * (float)i / (float)seg;
-        gb_vertex(b, r * cosf(a), y, r * sinf(a));
+        gb_vertex(b, r * rt_cosf(a), y, r * rt_sinf(a));
     }
     return first;
 }
@@ -3860,12 +4215,12 @@ RtGeometry *rt_geometry_rounded_box(float sx, float sy, float sz,
         int n = 0;
         for (int k = 0; k <= seg; k++) {
             float a = 1.5707963267948966f * (float)k / (float)seg;
-            grid[axis][n++] = -inner[axis] - r * cosf(a);
+            grid[axis][n++] = -inner[axis] - r * rt_cosf(a);
         }
         grid[axis][n++] = inner[axis];
         for (int k = 1; k <= seg; k++) {
             float a = 1.5707963267948966f * (float)k / (float)seg;
-            grid[axis][n++] = inner[axis] + r * sinf(a);
+            grid[axis][n++] = inner[axis] + r * rt_sinf(a);
         }
         int m = 0;
         for (int k = 0; k < n; k++) {
@@ -4016,7 +4371,7 @@ RtGeometry *rt_geometry_sphere(float radius, float segments, float rings) {
     for (int j = 1; j < rng; j++) {
         float phi = -1.5707963267948966f +
                     3.141592653589793f * (float)j / (float)rng;
-        int ring = gb_ring(&b, radius * cosf(phi), radius * sinf(phi), seg);
+        int ring = gb_ring(&b, radius * rt_cosf(phi), radius * rt_sinf(phi), seg);
         if (first_ring < 0) first_ring = ring;
         if (prev_ring >= 0) gb_band(&b, prev_ring, ring, seg);
         prev_ring = ring;
@@ -4081,9 +4436,9 @@ RtGeometry *rt_geometry_torus(float path_radius, float tube_radius,
         float u = 6.283185307179586f * (float)i / (float)seg;
         for (int j = 0; j < tube; j++) {
             float v = 6.283185307179586f * (float)j / (float)tube;
-            float rr = path_radius + tube_radius * cosf(v);
-            gb_vertex(&b, rr * cosf(u), tube_radius * sinf(v),
-                      rr * sinf(u));
+            float rr = path_radius + tube_radius * rt_cosf(v);
+            gb_vertex(&b, rr * rt_cosf(u), tube_radius * rt_sinf(v),
+                      rr * rt_sinf(u));
         }
     }
     for (int i = 0; i < seg; i++) {
@@ -4113,7 +4468,7 @@ RtGeometry *rt_geometry_helix_tube(float path_radius, float tube_radius,
     for (int i = 0; i <= seg; i++) {
         float t = total * (float)i / (float)seg;
         float y = height * (float)i / (float)seg;
-        float ct = cosf(t), st = sinf(t);
+        float ct = rt_cosf(t), st = rt_sinf(t);
         float center[3] = {path_radius * ct, y, path_radius * st};
         /* derivative wrt t: (-Rp sin t, height/(turns*tau), Rp cos t);
          * when turns == 0 the path is a vertical line segment. */
@@ -4134,7 +4489,7 @@ RtGeometry *rt_geometry_helix_tube(float path_radius, float tube_radius,
         int ring = b.vcount;
         for (int j = 0; j < sd; j++) {
             float phi = 6.283185307179586f * (float)j / (float)sd;
-            float cp = cosf(phi), sp = sinf(phi);
+            float cp = rt_cosf(phi), sp = rt_sinf(phi);
             gb_vertex(&b,
                       center[0] + tube_radius * (cp * nrm[0] + sp * bin[0]),
                       center[1] + tube_radius * (cp * nrm[1] + sp * bin[1]),
@@ -4175,14 +4530,14 @@ static RtGeometry *extrude_profile(const float *radii, int n,
     int bottom = b.vcount;
     for (int i = 0; i < n; i++) {
         float a = 6.283185307179586f * (float)i / (float)n;
-        gb_vertex(&b, radii[i] * cosf(a), -height * 0.5f,
-                  radii[i] * sinf(a));
+        gb_vertex(&b, radii[i] * rt_cosf(a), -height * 0.5f,
+                  radii[i] * rt_sinf(a));
     }
     int top = b.vcount;
     for (int i = 0; i < n; i++) {
         float a = 6.283185307179586f * (float)i / (float)n;
-        gb_vertex(&b, radii[i] * cosf(a), height * 0.5f,
-                  radii[i] * sinf(a));
+        gb_vertex(&b, radii[i] * rt_cosf(a), height * 0.5f,
+                  radii[i] * rt_sinf(a));
     }
     gb_band(&b, bottom, top, n);
     int bc = gb_vertex(&b, 0.0f, -height * 0.5f, 0.0f);
@@ -4422,7 +4777,7 @@ RtGeometry *rt_geometry_sweep_tube(RtArray *path, float radius,
         int ring = b.vcount;
         for (int j = 0; j < sd; j++) {
             float phi = 6.283185307179586f * (float)j / (float)sd;
-            float cp = cosf(phi), sp = sinf(phi);
+            float cp = rt_cosf(phi), sp = rt_sinf(phi);
             gb_vertex(&b,
                       p[0] + radius * (cp * nrm[0] + sp * bin[0]),
                       p[1] + radius * (cp * nrm[1] + sp * bin[1]),
@@ -4808,7 +5163,7 @@ static float field_eval_exact(const RtField *f, float x, float y,
         for (int axis = 0; axis < 3; axis++) {
             float c = f->p[axis];
             if (c > 0.0f) {
-                float m = fmodf(q[axis] + 0.5f * c, c);
+                float m = rt_fmodf(q[axis] + 0.5f * c, c);
                 if (m < 0.0f) m += c;
                 q[axis] = m - 0.5f * c;
             }
@@ -5743,7 +6098,7 @@ static FieldClip field_eval_clip(const RtField *f, float x, float y,
                 return field_clip_exact(
                     field_eval_exact(f, x, y, z), lo, hi);
             if (c > 0.0f) {
-                float m = fmodf(q[axis] + 0.5f * c, c);
+                float m = rt_fmodf(q[axis] + 0.5f * c, c);
                 if (m < 0.0f) m += c;
                 q[axis] = m - 0.5f * c;
             }

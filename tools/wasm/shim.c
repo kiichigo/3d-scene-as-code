@@ -9,10 +9,10 @@
  *   - printf family with exact %.9g (bignum decimal conversion,
  *     round-half-even, glibc-compatible formatting)
  *   - string/memory functions, qsort, strtod/strtol
- *   - libm: sin/cos/tan/asin/acos/atan2/pow/exp/log computed in
- *     double and rounded to float (glibc libm is ~correctly
- *     rounded for these, so results match bit for bit in the
- *     overwhelmingly common case; see DESIGN v0.63)
+ *   - exact math ops only (sqrt/fabs/floor/round/...): the
+ *     transcendental libm is rt_*f in runtime/runtime.c since
+ *     v0.83, shared with the native build for byte-identical
+ *     output (see DESIGN v0.63/v0.83)
  *   - filesystem stubs: fopen fails, mkdir fails, getenv is
  *     empty. The checkpoint disk cache already degrades to
  *     "no disk cache" on fopen failure; the in-memory cache
@@ -878,23 +878,15 @@ int fputs(const char *s, FILE *f) {
     return 0;
 }
 
-/* ---------------- libm ----------------
- * Computed in double, rounded to float. Argument reduction for
- * sin/cos uses a 3-part pi/2 (about 159 bits), so reduction is
- * exact enough for any float argument a scene plausibly feeds
- * (angles from parameters and time). Polynomials are plain
- * Taylor series on the reduced range, carried far enough that
- * truncation is below double epsilon. */
-
-static const double PI = 3.141592653589793;
-static const double PI_LO = 1.2246467991473532e-16;
-static const double PIO2_HI = 1.5707963267948966;
-static const double PIO2_LO = 6.123233995736766e-17;
-static const double PIO2_LO2 = -1.4973849048591698e-33;
-static const double TWO_OVER_PI = 0.6366197723675814;
-static const double LN2_HI = 0.6931471805599453;
-static const double LN2_LO = 2.3190468138462996e-17;
-static const double INV_LN2 = 1.4426950408889634;
+/* ---------------- exact math ops ----------------
+ * The transcendental libm (sin/cos/tan/asin/acos/atan2/pow and
+ * exact fmod) lives in runtime/runtime.c as rt_*f since v0.83,
+ * shared by the native and Wasm builds so their outputs are
+ * byte-identical. What remains here is only the IEEE-exact
+ * operations runtime.c still calls by their libm names
+ * (sqrt/fabs/floor/ceil/round/trunc/fmax/fmin and the rounding
+ * conversions): hardware instructions or exact integer
+ * arithmetic, identical on both targets by definition. */
 
 static double dabs(double x) { return x < 0 ? -x : x; }
 static int disnan(double x) { return x != x; }
@@ -904,209 +896,12 @@ static int disinf(double x) {
     return (b & 0x7fffffffffffffffull) == 0x7ff0000000000000ull;
 }
 
-/* reduce x modulo pi/2: returns quadrant, *r in [-pi/4, pi/4] */
-static int reduce_pio2(double x, double *r) {
-    double kd = x * TWO_OVER_PI;
-    long long k = llround(kd);
-    double dk = (double)k;
-    double rem = x - dk * PIO2_HI;
-    rem -= dk * PIO2_LO;
-    rem -= dk * PIO2_LO2;
-    *r = rem;
-    return (int)(k & 3);
-}
-
-static double sin_poly(double x) {
-    double x2 = x * x;
-    double s = x;
-    double term = x;
-    for (int i = 1; i <= 10; i++) {
-        term *= -x2 / ((2 * i) * (2 * i + 1));
-        s += term;
-    }
-    return s;
-}
-static double cos_poly(double x) {
-    double x2 = x * x;
-    double s = 1.0;
-    double term = 1.0;
-    for (int i = 1; i <= 10; i++) {
-        term *= -x2 / ((2 * i - 1) * (2 * i));
-        s += term;
-    }
-    return s;
-}
-
-double sin(double x) {
-    if (disnan(x) || disinf(x)) return NAN;
-    double r;
-    int q = reduce_pio2(x, &r);
-    switch (q) {
-    case 0: return sin_poly(r);
-    case 1: return cos_poly(r);
-    case 2: return -sin_poly(r);
-    default: return -cos_poly(r);
-    }
-}
-double cos(double x) {
-    if (disnan(x) || disinf(x)) return NAN;
-    double r;
-    int q = reduce_pio2(x, &r);
-    switch (q) {
-    case 0: return cos_poly(r);
-    case 1: return -sin_poly(r);
-    case 2: return -cos_poly(r);
-    default: return sin_poly(r);
-    }
-}
-float sinf(float x) { return (float)sin((double)x); }
-float cosf(float x) { return (float)cos((double)x); }
-float tanf(float x) {
-    if (isnan(x) || isinf(x)) return NAN;
-    double r;
-    int q = reduce_pio2((double)x, &r);
-    double s = sin_poly(r), c = cos_poly(r);
-    double t = (q & 1) ? -c / s : s / c;
-    return (float)t;
-}
-
-static double atan_poly(double x) {
-    /* |x| <= tan(pi/12) ~ 0.268 after reductions below */
-    double x2 = x * x;
-    double s = x;
-    double term = x;
-    for (int i = 1; i <= 14; i++) {
-        term *= -x2;
-        s += term / (2 * i + 1);
-    }
-    return s;
-}
-static double datan(double x) {
-    if (disnan(x)) return NAN;
-    int neg = x < 0;
-    x = dabs(x);
-    double add = 0.0;
-    int invert = 0;
-    if (x > 1.0) {
-        x = 1.0 / x;
-        invert = 1;
-    }
-    /* atan(x) = pi/6 + atan((x - tan(pi/6)) / (1 + x tan(pi/6))) */
-    const double TAN_PI_6 = 0.5773502691896258;
-    if (x > 0.2679491924311227) { /* tan(pi/12) */
-        x = (x - TAN_PI_6) / (1.0 + x * TAN_PI_6);
-        add = PI / 6.0;
-    }
-    double r = add + atan_poly(x);
-    if (invert) r = (PI / 2.0 + PIO2_LO) - r;
-    return neg ? -r : r;
-}
-double atan2(double y, double x) {
-    if (disnan(y) || disnan(x)) return NAN;
-    if (x > 0) return datan(y / x);
-    if (x < 0) {
-        double r = datan(y / x);
-        return y >= 0 ? r + PI + PI_LO : r - PI - PI_LO;
-    }
-    if (y > 0) return PI / 2.0;
-    if (y < 0) return -PI / 2.0;
-    return y; /* atan2(+-0, +0) = +-0; x<0 handled above for -0 */
-}
-float atan2f(float y, float x) {
-    return (float)atan2((double)y, (double)x);
-}
-float asinf(float x) {
-    if (isnan(x) || x > 1.0f || x < -1.0f) return NAN;
-    double xd = x;
-    return (float)atan2(xd, __builtin_sqrt(1.0 - xd * xd));
-}
-float acosf(float x) {
-    if (isnan(x) || x > 1.0f || x < -1.0f) return NAN;
-    double xd = x;
-    return (float)atan2(__builtin_sqrt(1.0 - xd * xd), xd);
-}
-
-double log(double x) {
-    if (disnan(x) || x < 0) return NAN;
-    if (x == 0) return -INFINITY;
-    if (disinf(x)) return INFINITY;
-    uint64_t bits;
-    memcpy(&bits, &x, 8);
-    int e = (int)((bits >> 52) & 0x7ff) - 1023;
-    /* mantissa in [sqrt(1/2), sqrt(2)) */
-    bits = (bits & ((1ull << 52) - 1)) | (1023ull << 52);
-    double m;
-    memcpy(&m, &bits, 8);
-    if (m > 1.4142135623730951) {
-        m *= 0.5;
-        e++;
-    }
-    /* log(m) = 2 atanh((m-1)/(m+1)) */
-    double t = (m - 1.0) / (m + 1.0);
-    double t2 = t * t;
-    double s = t;
-    double term = t;
-    for (int i = 1; i <= 16; i++) {
-        term *= t2;
-        s += term / (2 * i + 1);
-    }
-    return e * LN2_HI + (2.0 * s + e * LN2_LO);
-}
-double exp(double x) {
-    if (disnan(x)) return NAN;
-    if (x > 709.782712893384) return INFINITY;
-    if (x < -745.1332191019411) return 0.0;
-    long long k = llround(x * INV_LN2);
-    double r = x - (double)k * LN2_HI - (double)k * LN2_LO;
-    double s = 1.0;
-    double term = 1.0;
-    for (int i = 1; i <= 16; i++) {
-        term *= r / i;
-        s += term;
-    }
-    /* scale by 2^k */
-    uint64_t bits = (uint64_t)(k + 1023) << 52;
-    double scale;
-    memcpy(&scale, &bits, 8);
-    return s * scale;
-}
-double pow(double x, double y) {
-    if (y == 0) return 1.0;
-    if (x == 1.0) return 1.0;
-    if (disnan(x) || disnan(y)) return NAN;
-    if (x == 0) return y > 0 ? 0.0 : INFINITY;
-    if (x < 0) {
-        /* integer exponent? */
-        double iy = y < 0 ? -y : y;
-        if (iy == (double)(long long)iy && iy < 9.0e15) {
-            double r = exp(y * log(-x));
-            return ((long long)iy & 1) ? -r : r;
-        }
-        return NAN;
-    }
-    return exp(y * log(x));
-}
-float powf(float x, float y) {
-    return (float)pow((double)x, (double)y);
-}
-float expf(float x) { return (float)exp((double)x); }
-float logf(float x) { return (float)log((double)x); }
-
 float sqrtf(float x) { return __builtin_sqrtf(x); }
 double sqrt(double x) { return __builtin_sqrt(x); }
 float fabsf(float x) { return __builtin_fabsf(x); }
 double fabs(double x) { return __builtin_fabs(x); }
 float floorf(float x) { return __builtin_floorf(x); }
 float ceilf(float x) { return __builtin_ceilf(x); }
-float roundf(float x) {
-    /* no wasm round-half-away instruction; __builtin_roundf would
-     * lower to a libcall to roundf itself under -fno-builtin */
-    if (isnan(x) || isinf(x) || x == 0) return x;
-    double t = trunc((double)x);
-    double frac = dabs((double)x - t);
-    if (frac >= 0.5) t += x < 0 ? -1.0 : 1.0;
-    return (float)t;
-}
 float truncf(float x) { return __builtin_truncf(x); }
 float fmaxf(float x, float y) {
     if (isnan(x)) return y;
@@ -1117,18 +912,6 @@ float fminf(float x, float y) {
     if (isnan(x)) return y;
     if (isnan(y)) return x;
     return x < y ? x : y;
-}
-float fmodf(float x, float y) {
-    if (isnan(x) || isnan(y) || isinf(x) || y == 0) return NAN;
-    double q = (double)x / (double)y;
-    double t = __builtin_trunc(q);
-    return (float)((double)x - t * (double)y);
-}
-long lroundf(float x) {
-    return (long)roundf(x);
-}
-long long llround(double x) {
-    return (long long)round(x);
 }
 
 /* double rounding helpers implemented manually: with -fno-builtin
@@ -1157,4 +940,19 @@ double ceil(double x) {
     double t = trunc(x);
     if (t < x) t += 1.0;
     return t;
+}
+float roundf(float x) {
+    /* no wasm round-half-away instruction; __builtin_roundf would
+     * lower to a libcall to roundf itself under -fno-builtin */
+    if (isnan(x) || isinf(x) || x == 0) return x;
+    double t = trunc((double)x);
+    double frac = dabs((double)x - t);
+    if (frac >= 0.5) t += x < 0 ? -1.0 : 1.0;
+    return (float)t;
+}
+long lroundf(float x) {
+    return (long)roundf(x);
+}
+long long llround(double x) {
+    return (long long)round(x);
 }

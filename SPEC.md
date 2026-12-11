@@ -1755,7 +1755,12 @@ translation_of(m) -> vec3      // 平行移動成分
 
 sin cos tan asin acos sqrt abs floor ceil round : (f32) -> f32
 atan2(y, x) pow(a, b) mod(a, b) min(a, b) max(a, b) : (f32, f32) -> f32
-    // mod は剰余（frem）：符号は被除数に従う。mod(-1.0, 2.0) = -1.0。
+    // 超越関数（sin/cos/tan/asin/acos/atan2/pow）と mod は
+    // ランタイム自前の実装（v0.83、double計算→float丸めで
+    // 正しく丸める）で、ネイティブ／Wasmで同一の値を返す。
+    // sqrt/abs/floor/ceil/round はIEEEで結果が一意な正確な演算
+    // mod は剰余：符号は被除数に従う。mod(-1.0, 2.0) = -1.0。
+    // 結果は正確な剰余（丸め誤差なし）
     // 非負の剰余が要る場合は入力を非負に保つこと
 clamp(x, lo, hi) lerp(a, b, t) : (f32, f32, f32) -> f32
 hash01(p: vec3, seed: f32) -> f32

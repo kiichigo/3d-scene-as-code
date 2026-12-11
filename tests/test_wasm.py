@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for the Wasm feasibility experiment (v0.63).
+"""Tests for the Wasm build (v0.63 experiment, v0.83 libm).
 
 Builds scenes to freestanding wasm32 modules (tools/wasm/) and
 runs them under Node, comparing numeric output with the native
-build. Scenes whose evaluation avoids libm trig (or where the
-trig arguments happen to round the same) must match byte for
-byte; the pendulum (sin/cos per frame) may differ in the last
-printed digit on a few lines, because the shim's libm is
-correctly rounded while glibc sinf/cosf are off by 1 ulp on
-~1% of inputs (measured; see DESIGN v0.63). That difference is
-asserted to stay at last-digit scale, not ignored.
+build. Every scene must match byte for byte, including trig
+scenes: since v0.83 both targets use the runtime's own rt_*f
+libm (glibc sinf/cosf are off by 1 ulp on ~1% of inputs, which
+is what made the pendulum differ in the last printed digit
+before; see DESIGN v0.63/v0.83).
 
 Skips cleanly when node is not available.
 Run: python3 tests/test_wasm.py
@@ -59,11 +57,16 @@ def main():
         print("skip: node not available")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
-        # exact-match scenes
+        # byte-identical scenes, trig included (v0.83)
         for scene, args in [
                 ("examples/chair.scene", []),
                 ("examples/materials.scene", ["--summary"]),
-                ("examples/procedural_materials.scene", [])]:
+                ("examples/procedural_materials.scene", []),
+                ("examples/pendulum.scene",
+                 ["--frames", "24", "--dt", "0.0416667"]),
+                ("examples/geometry.scene", []),
+                ("examples/fractal_tree.scene", []),
+                ("examples/cloth.scene", ["--time", "1.0"])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",
@@ -74,33 +77,6 @@ def main():
                   and wasm.returncode == native.returncode)
             check(f"{scene} module size sane", 0 < size < 512 * 1024,
                   f"{size} bytes")
-
-        # trig scene: last-digit differences only
-        native, wasm, wasm_err, _ = run_both(
-            os.path.join(ROOT, "examples/pendulum.scene"),
-            ["--frames", "24", "--dt", "0.0416667"], tmp)
-        a = native.stdout.splitlines()
-        b = wasm.stdout.splitlines()
-        check("pendulum line count identical", len(a) == len(b),
-              f"{len(a)} vs {len(b)}")
-        differing = [(x, y) for x, y in zip(a, b) if x != y]
-        check("pendulum differing lines are few",
-              len(differing) <= max(1, len(a) // 20),
-              f"{len(differing)}/{len(a)}")
-        max_rel = 0.0
-        for x, y in differing:
-            for u, v in zip(x.split(), y.split()):
-                try:
-                    fu, fv = float(u), float(v)
-                except ValueError:
-                    if u != v:
-                        check("pendulum non-numeric tokens identical",
-                              False, f"{u} vs {v}")
-                    continue
-                if fu != 0:
-                    max_rel = max(max_rel, abs(fu - fv) / abs(fu))
-        check("pendulum max relative diff at last-digit scale",
-              max_rel < 1e-5, f"{max_rel:g}")
 
         # scene parameters (v0.64): the dcc_param_* / dcc_set_param /
         # dcc_eval export surface a playground host uses. Metadata

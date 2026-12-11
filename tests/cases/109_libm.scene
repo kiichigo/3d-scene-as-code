@@ -1,0 +1,25 @@
+// Self-contained libm (v0.83): transcendental builtins go
+// through the runtime's rt_*f implementations on both native
+// and Wasm, correctly rounded (double compute, float round).
+// Values verified against true values (mpmath) at introduction;
+// glibc sinf/cosf differ by 1 ulp on some of these inputs.
+scene {
+  output sin(1.0);
+  output cos(1.0);
+  output sin(3.1415927);
+  output cos(1.5707964);
+  output sin(100000000.0);
+  output cos(123456.0);
+  output tan(0.5);
+  output asin(0.5);
+  output acos(0.5);
+  output atan2(1.0, 2.0);
+  output atan2(0.0 - 1.0, 0.0 - 1.0);
+  output pow(2.0, 10.0);
+  output pow(0.5, 0.5);
+  output pow(0.0 - 2.0, 3.0);
+  output mod(7.5, 2.0);
+  output mod(0.0 - 7.5, 2.0);
+  output mod(1.0, 0.000000000000000000000000000001);
+  output sin(0.000000000000000000000000000001);
+}

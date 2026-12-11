@@ -1,0 +1,84 @@
+// Shaped furniture library (v0.70): every lib/furniture.scene
+// piece is a closed, fully materialed mesh standing on y = 0
+// with its documented top height, at a room-scale face budget.
+import "../../lib/furniture.scene";
+
+scene {
+  let wood = vec3(0.17, 0.09, 0.045);
+  let oak = vec3(0.34, 0.20, 0.09);
+  let brass = vec3(0.55, 0.36, 0.10);
+
+  let a = armchair(wood, vec3(0.22, 0.32, 0.24), brass);
+  assert "armchair closed" geometry_closed(a.parts);
+  assert "armchair materialed"
+    geometry_unmaterialed_face_count(a.parts) == 0.0;
+  assert "armchair stands" abs(geometry_bounds_min(a.parts).y)
+    < 0.001;
+  assert "armchair top is finial"
+    abs(geometry_bounds_max(a.parts).y - a.top_y) < 0.01;
+  assert "armchair footprint"
+    geometry_bounds_max(a.parts).x < 0.36
+      && geometry_bounds_max(a.parts).z < 0.32;
+
+  let l = loveseat(wood, vec3(0.38, 0.16, 0.09), brass);
+  assert "loveseat closed" geometry_closed(l.parts);
+  assert "loveseat materialed"
+    geometry_unmaterialed_face_count(l.parts) == 0.0;
+  assert "loveseat stands" abs(geometry_bounds_min(l.parts).y)
+    < 0.001;
+  assert "loveseat width"
+    abs(geometry_bounds_max(l.parts).x - 0.795) < 0.01;
+
+  let t = round_table(0.55, 0.62, oak, brass);
+  assert "table closed" geometry_closed(t.parts);
+  assert "table top height"
+    abs(geometry_bounds_max(t.parts).y - 0.62) < 0.001;
+  assert "table radius"
+    abs(geometry_bounds_max(t.parts).x - 0.55) < 0.01;
+  assert "table stands" abs(geometry_bounds_min(t.parts).y)
+    < 0.001;
+
+  let c = cabinet(1.5, 0.45, 0.95, wood, brass);
+  assert "cabinet closed" geometry_closed(c.parts);
+  assert "cabinet materialed"
+    geometry_unmaterialed_face_count(c.parts) == 0.0;
+  assert "cabinet height"
+    abs(geometry_bounds_max(c.parts).y - 0.95) < 0.01;
+  assert "cabinet stands on bun feet"
+    abs(geometry_bounds_min(c.parts).y) < 0.001;
+  assert "handles proud of the front"
+    geometry_bounds_max(c.parts).z > 0.225;
+
+  let b = bookshelf_mesh(1.5, 0.34, 2.0, 4, oak, 11.0);
+  assert "bookshelf closed" geometry_closed(b.parts);
+  assert "bookshelf materialed"
+    geometry_unmaterialed_face_count(b.parts) == 0.0;
+  assert "bookshelf height"
+    abs(geometry_bounds_max(b.parts).y - 2.0) < 0.01;
+  assert "bookshelf stands"
+    abs(geometry_bounds_min(b.parts).y) < 0.001;
+  // a different seed recolors / resizes the books but the
+  // frame and face budget stay
+  let b2 = bookshelf_mesh(1.5, 0.34, 2.0, 4, oak, 23.0);
+  assert "bookshelf seed keeps face count"
+    geometry_face_count(b2.parts)
+      == geometry_face_count(b.parts);
+
+  let f = floor_lamp(1.62, brass, vec3(0.85, 0.72, 0.52),
+                     vec3(1.25, 0.78, 0.38));
+  assert "lamp closed" geometry_closed(f.parts);
+  assert "lamp materialed"
+    geometry_unmaterialed_face_count(f.parts) == 0.0;
+  assert "lamp stands" abs(geometry_bounds_min(f.parts).y)
+    < 0.001;
+  assert "lamp shade below finial"
+    geometry_bounds_max(f.parts).y > 1.62
+      && geometry_bounds_max(f.parts).y < 1.70;
+
+  output geometry_face_count(a.parts);
+  output geometry_face_count(l.parts);
+  output geometry_face_count(t.parts);
+  output geometry_face_count(c.parts);
+  output geometry_face_count(b.parts);
+  output geometry_face_count(f.parts);
+}

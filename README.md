@@ -8,13 +8,14 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.69、2026-12-11）
+## 現在地（v0.70、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン69件（v0.1〜v0.69、タグ62件）を積んだ時点。
-直近は丸み付き形状とgeometry部品ライブラリ（v0.69：
-geometry_rounded_box＋旋盤脚・クッション等の家具部品で、
-箱集合っぽさからの脱却）。その前は機械式時計（v0.68）。
+マイルストーン70件（v0.1〜v0.70、タグ63件）を積んだ時点。
+直近はリアルな造形の部屋（v0.70：lib/furniture.scene の
+家具一式＋布カーテン＋プロシージャル床で部屋1室を制作し、
+箱版の部屋と対比）。その前は丸み付き形状とgeometry部品
+ライブラリ（v0.69）。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
@@ -61,7 +62,7 @@ geometry_rounded_box＋旋盤脚・クッション等の家具部品で、
   複数エージェントの並行制作と統合、新機能を使った既存
   シーンの改修、未踏ドメインの新規制作＝日本庭園）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト253ケース全合格＋ツール検証群16本
+- 規模：言語テスト256ケース全合格＋ツール検証群16本
   （USD 12＋実USD pxr 9 / glTF 7 / OBJ 3 / PLY 6 /
   レンダラ 12 / 差分 23 / 干渉CLI 7 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド20 /
@@ -170,6 +171,15 @@ python3 tools/render.py examples/watch.scene --time 0.3 \
 # レール）。箱椅子とアームチェアの対比でシルエットの差を見る
 python3 tools/render.py examples/rounded_chair.scene \
   --azimuth 32 --elevation 20
+
+# リアルな造形の部屋（v0.70）: lib/furniture.scene の家具一式
+# （アームチェア・ラブシート・丸天板テーブル・キャビネット・
+# 本棚・フロアランプ）＋布カーテン＋木目床＋モールディング
+# 造作で部屋1室。箱版 examples/room.scene と同じ構図で対比。
+# 混在検証はベイク前assert＋AABBプロキシ干渉＋全体ベイク
+python3 dcc.py run examples/realistic_room.scene --summary
+python3 tools/render.py examples/realistic_room.scene \
+  --azimuth 33 --elevation 26 --distance 8.2
 
 # 干渉チェック（v0.17）: 部屋の家具配置を言語側assert＋CLI走査で診断
 python3 dcc.py run examples/room.scene --check-overlap \

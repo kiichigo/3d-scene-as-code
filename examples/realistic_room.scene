@@ -1,0 +1,560 @@
+// Realistic room (v0.70): one room furnished mainly from
+// shaped geometry parts instead of box instances.
+//
+// The user observation behind v0.69/v0.70: samples read as box
+// collections. This scene is the counterpoint to
+// examples/room.scene (the same dollhouse framing -- back wall
+// -Z, left wall -X, camera from +X+Z -- furnished with box
+// instances). Here the furniture is lib/furniture.scene mesh
+// pieces (armchair, loveseat, pedestal table, cabinet,
+// bookshelf, floor lamp), the floor is procedural wood planks,
+// the left wall is a gradient panel wall, the back wall has a
+// window with glass, muntins, cloth curtains and a radiator,
+// and the trim is molding profiles throughout.
+//
+// Mixed verification, as the two value types require:
+//   - instances side (floor / walls / panels / glass): material
+//     coverage and pairwise penetration asserts before baking;
+//   - geometry side (furniture / decor): closedness, coverage,
+//     bounds inside the room, standing on floor / rug;
+//   - furniture footprints as AABB proxy instances derived from
+//     the mesh bounds, asserted pairwise and against the walls
+//     (the interference query only exists for instances);
+//   - everything baked with instances_to_geometry and merged
+//     into one geometry for a single coverage / face-count /
+//     bounds check (curtains excluded from the closedness
+//     check: cloth is an open surface).
+
+import "../lib/furniture.scene";
+import "../lib/wall.scene";
+import "../lib/procedural.scene";
+import "../lib/cloth.scene";
+
+// AABB proxy instance derived from a mesh's bounds, for
+// interference asserts against other proxies and the walls.
+compound proxy(g: geometry) -> (parts: instances) {
+  let lo = geometry_bounds_min(g);
+  let hi = geometry_bounds_max(g);
+  return instances_one_material("proxy",
+    mat4_translation((lo + hi) * 0.5)
+      * mat4_scale(hi - lo),
+    vec3(0.5, 0.5, 0.5), 1.0, 0.9);
+}
+
+// Layered rug: border, inner field, center medallion disc.
+// Top surface at y = 0.028; furniture placed on it starts there.
+compound rug() -> (parts: geometry, top_y: f32) {
+  let border = mat4_translation(vec3(0.0, 0.0, 0.0))
+    * cushion(vec3(3.3, 0.020, 2.3), 0.010, 3.0).parts;
+  let field = mat4_translation(vec3(0.0, 0.012, 0.0))
+    * cushion(vec3(3.02, 0.016, 2.02), 0.008, 3.0).parts;
+  let medallion = mat4_translation(vec3(0.0, 0.026, 0.0))
+    * mat4_scale(vec3(1.0, 1.0, 0.68))
+    * geometry_cylinder(0.52, 0.006, 36.0);
+  let ring = mat4_translation(vec3(0.0, 0.027, 0.0))
+    * mat4_scale(vec3(1.0, 1.0, 0.68))
+    * geometry_torus(0.40, 0.012, 36.0, 8.0);
+  return (parts: geometry_material(border,
+                                   vec3(0.30, 0.09, 0.07),
+                                   1.0, 0.96)
+            + geometry_material(field, vec3(0.42, 0.17, 0.10),
+                                1.0, 0.96)
+            + geometry_material(medallion,
+                                vec3(0.55, 0.38, 0.20),
+                                1.0, 0.96)
+            + geometry_material(ring, vec3(0.24, 0.28, 0.30),
+                                1.0, 0.96),
+          top_y: 0.028);
+}
+
+// Potted plant: lathed terracotta pot, tilted stems, flattened
+// sphere leaves.
+compound plant() -> (parts: geometry, top_y: f32) {
+  let pot_profile = [
+    vec3(0.0, 0.0, 0.0),
+    vec3(0.15, 0.0, 0.0),
+    vec3(0.19, 0.06, 0.0),
+    vec3(0.22, 0.30, 0.0),
+    vec3(0.25, 0.34, 0.0),
+    vec3(0.25, 0.40, 0.0),
+    vec3(0.21, 0.40, 0.0),
+    vec3(0.0, 0.40, 0.0),
+  ];
+  let pot = geometry_lathe_profile(pot_profile, 26.0);
+  let soil = mat4_translation(vec3(0.0, 0.395, 0.0))
+    * geometry_cylinder(0.20, 0.02, 26.0);
+  let stems = collect i in range(7) {
+    let a = tau * f32(i) / 7.0;
+    let tilt = 0.35 + 0.10 * mod(f32(i), 3.0);
+    mat4_translation(vec3(0.05 * cos(a), 0.40, 0.05 * sin(a)))
+      * mat4_rotation_y(-a) * mat4_rotation_z(tilt)
+      * mat4_translation(vec3(0.0, 0.30, 0.0))
+      * geometry_cylinder(0.011, 0.60, 8.0)
+  };
+  let leaf_meshes = collect i in range(14) {
+    let a = tau * f32(i) / 14.0 + 0.3 * mod(f32(i), 3.0);
+    let tilt = 0.55 + 0.16 * mod(f32(i), 4.0);
+    let lift = 0.78 + 0.13 * mod(f32(i * 3), 4.0);
+    let green = color_lerp(vec3(0.05, 0.20, 0.07),
+                           vec3(0.16, 0.38, 0.13),
+                           hash01(vec3(f32(i), 1.0, 0.0),
+                                  7.0)).color;
+    geometry_material(
+      mat4_translation(vec3(0.20 * cos(a), lift,
+                            0.20 * sin(a)))
+        * mat4_rotation_y(-a) * mat4_rotation_z(tilt)
+        * mat4_scale(vec3(1.0, 0.12, 0.44))
+        * geometry_sphere(0.30, 14.0, 10.0),
+      green, 1.0, 0.75)
+  };
+  return (parts: geometry_material(pot, vec3(0.42, 0.20, 0.12),
+                                   1.0, 0.85)
+            + geometry_material(soil, vec3(0.10, 0.07, 0.05),
+                                1.0, 1.0)
+            + geometry_material(stems, vec3(0.10, 0.22, 0.09),
+                                1.0, 0.9)
+            + leaf_meshes,
+          top_y: 1.25);
+}
+
+// Radiator under the window: vertical fin tubes between two
+// horizontal pipes, on small feet.
+compound radiator(width: f32) -> (parts: geometry) {
+  require "width > 0" width > 0.0;
+  let fins = collect i in range(11) {
+    let x = -width * 0.5 + width * f32(i) / 10.0;
+    mat4_translation(vec3(x, 0.34, 0.0))
+      * mat4_scale(vec3(0.75, 1.0, 1.35))
+      * geometry_cylinder(0.045, 0.52, 14.0)
+  };
+  let pipes = collect i in range(2) {
+    let y = if i == 0 { 0.13 } else { 0.55 };
+    mat4_translation(vec3(0.0, y, 0.0))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(0.028, width + 0.08, 14.0)
+  };
+  let feet = collect i in range(2) {
+    let sx = if i == 0 { 1.0 } else { -1.0 };
+    mat4_translation(vec3(sx * width * 0.42, 0.0, 0.0))
+      * bun_foot(0.04, 0.09, 14.0).parts
+  };
+  let valve = mat4_translation(vec3(width * 0.5 + 0.07, 0.13,
+                                    0.0))
+    * mat4_rotation_z(-pi * 0.5)
+    * knob(0.028, 0.06, 14.0).parts;
+  return geometry_material(fins + pipes + feet,
+                           vec3(0.78, 0.76, 0.72), 1.0, 0.45)
+    + geometry_material(valve, vec3(0.55, 0.36, 0.10),
+                        1.0, 0.3);
+}
+
+// Gathered curtain panel: cloth whose initial grid is already
+// folded (x gathered to `span`, z a triangular fold), pinned along
+// the top row and settled for 1.2 s. Rest width is wider than
+// the gathered span, so the folds are the strain-free shape
+// rather than something the solver irons out.
+compound curtain_panel(cx: f32, phase: f32, color: vec3)
+    -> (mesh: geometry, max_strain: f32, min_y: f32,
+        kinetic: f32) {
+  let cols = i32(21.0);
+  let rows = i32(16.0);
+  let span = 0.52;
+  let top_y = 2.38;
+  let drop = 2.25;
+  let initial = collect i in range(cols * rows) {
+    let c = i % cols;
+    let r = i / cols;
+    let u = f32(c) / f32(cols - 1);
+    let v = f32(r) / f32(rows - 1);
+    let ph = u * 2.5 + phase;
+    let tri = 1.0 - 4.0 * abs(ph - floor(ph) - 0.5);
+    vec3(cx + (u - 0.5) * span * (0.92 + 0.16 * v),
+         top_y - v * drop,
+         -1.96 + 0.075 * tri)
+  };
+  let cloth = cloth_at(1.2, cols, rows, 0.92, drop, initial, 1,
+                       vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                       0.0, 0.15, 0.02, color);
+  return (mesh: cloth.mesh, max_strain: cloth.max_strain,
+          min_y: cloth.min_y, kinetic: cloth.kinetic);
+}
+
+scene {
+  note "comparison" "same dollhouse framing as examples/room.scene, furnished with shaped geometry instead of box instances";
+  note "window_side" "the -Z back wall has the window; curtains and radiator under it";
+  note "reading_corner" "armchair, floor lamp and side table form the reading corner; loveseat faces the table";
+
+  let wood = vec3(0.17, 0.09, 0.045);
+  let oak = vec3(0.34, 0.20, 0.09);
+  let brass = vec3(0.55, 0.36, 0.10);
+  let sage = vec3(0.22, 0.32, 0.24);
+  let rust = vec3(0.38, 0.16, 0.09);
+  let cream = vec3(0.72, 0.66, 0.55);
+
+  // ---- shell: procedural plank floor, walls, window ----
+  let floor_c = plank_floor(20, 2, 6, 5.2, 4.2, 0.04,
+                            vec3(0.20, 0.11, 0.05),
+                            vec3(0.42, 0.27, 0.14), 0.55, 3.0);
+  let floor_g = instances_prefix(floor_c.parts, "floor");
+
+  let back = wall(width: 5.2, height: 2.7, thickness: 0.12,
+                  openings: [0.75, 1.7, 0.85, 1.45]);
+  let back_place = mat4_translation(vec3(0.0, 0.0, -2.16));
+  let back_g = instances_prefix(
+    back_place
+      * (instances_material(instances_without(back.parts,
+                                              "wall_frame"),
+                            cream, 1.0, 0.92)
+         + instances_material(instances_filter(back.parts,
+                                               "wall_frame"),
+                              wood, 1.0, 0.5)),
+    "walls/back");
+  let left = wall(width: 4.2, height: 2.7, thickness: 0.12,
+                  openings: array_empty_f32());
+  let left_g = instances_prefix(
+    mat4_translation(vec3(-2.66, 0.0, 0.0))
+      * mat4_rotation_y(pi * 0.5)
+      * instances_material(left.parts, cream, 1.0, 0.92),
+    "walls/left");
+  // gradient panel skin on the left wall, touching its face
+  let panels_c = panel_wall(9, 6, 4.2, 2.7, 0.03,
+                            vec3(0.25, 0.34, 0.28),
+                            vec3(0.78, 0.74, 0.64),
+                            0.95, 5.0, 0.25);
+  let panels_g = instances_prefix(
+    mat4_translation(vec3(-2.57, 0.0, 0.0))
+      * mat4_rotation_y(pi * 0.5) * panels_c.parts,
+    "walls/left/panels");
+
+  let win = back.opening_sizes[0];
+  let glass = instances_prefix(
+    back_place * back.opening_frames[0]
+      * instances_one_material("glass",
+          mat4_translation(vec3(0.0, win.y * 0.5, 0.0))
+            * mat4_scale(vec3(win.x - 0.14, win.y - 0.14, 0.02)),
+          vec3(0.55, 0.75, 0.85), 0.30, 0.05),
+    "walls/back/window");
+
+  let shell = floor_g + back_g + left_g + panels_g + glass;
+  assert "back wall input valid" back.valid;
+  assert "left wall input valid" left.valid;
+  assert "shell fully materialed"
+    instances_unmaterialed_count(shell) == 0.0;
+  assert "floor touches walls, no penetration"
+    instances_penetration(floor_g, back_g + left_g) <= 0.0;
+  assert "glass inside opening, no penetration"
+    instances_penetration(glass, back_g) <= 0.001;
+  assert "panels touch left wall, no penetration"
+    instances_penetration(panels_g, left_g) <= 0.001;
+
+  // ---- trim: baseboards, chair rails, cornices, wainscot ----
+  let trim_wood = vec3(0.30, 0.19, 0.10);
+  let back_trim = geometry_material(
+    mat4_translation(vec3(0.0, 0.07, -2.10))
+      * molding_bar(5.2, 0.14, 0.03).parts
+    + mat4_translation(vec3(0.0, 0.88, -2.10))
+      * molding_bar(5.2, 0.07, 0.035).parts
+    + mat4_translation(vec3(0.0, 2.58, -2.10))
+      * molding_bar(5.2, 0.12, 0.05).parts
+    + collect i in range(4) {
+        let x = -2.25 + f32(i) * 0.85;
+        mat4_translation(vec3(x, 0.47, -2.10))
+          * mat4_rotation_z(pi * 0.5)
+          * molding_bar(0.74, 0.06, 0.025).parts
+      },
+    trim_wood, 1.0, 0.5);
+  let left_trim = geometry_material(
+    mat4_translation(vec3(-2.57, 0.07, 0.0))
+      * mat4_rotation_y(pi * 0.5)
+      * molding_bar(4.2, 0.14, 0.03).parts
+    + mat4_translation(vec3(-2.57, 0.88, 0.0))
+      * mat4_rotation_y(pi * 0.5)
+      * molding_bar(4.2, 0.07, 0.035).parts
+    + mat4_translation(vec3(-2.57, 2.58, 0.0))
+      * mat4_rotation_y(pi * 0.5)
+      * molding_bar(4.2, 0.12, 0.05).parts,
+    trim_wood, 1.0, 0.5);
+  // window muntins and sill
+  let muntins = geometry_material(
+    mat4_translation(vec3(0.75, 1.575, -2.16))
+      * geometry_rounded_box(vec3(0.045, 1.31, 0.04),
+                             0.015, 2.0)
+    + mat4_translation(vec3(0.75, 1.575, -2.16))
+      * geometry_rounded_box(vec3(1.56, 0.045, 0.04),
+                             0.015, 2.0)
+    + mat4_translation(vec3(0.75, 0.82, -2.08))
+      * molding_bar(1.95, 0.06, 0.09).parts,
+    wood, 1.0, 0.5);
+  let trim = back_trim + left_trim + muntins;
+
+  // ---- furniture (geometry) ----
+  let rug_c = rug();
+  let rug_g = mat4_translation(vec3(0.05, 0.0, 0.35))
+    * rug_c.parts;
+  let rug_top = rug_c.top_y;
+
+  let armchair_g = mat4_translation(vec3(-0.80, rug_top, 0.50))
+    * mat4_rotation_y(0.55)
+    * armchair(wood, sage, brass).parts;
+  let loveseat_g = mat4_translation(vec3(1.72, rug_top, 0.72))
+    * mat4_rotation_y(-1.15)
+    * loveseat(wood, rust, brass).parts;
+  let table_c = round_table(0.55, 0.62, oak, brass);
+  let table_g = mat4_translation(vec3(0.50, rug_top, 0.25))
+    * table_c.parts;
+  let cabinet_g = mat4_translation(vec3(-1.35, 0.0, -1.84))
+    * cabinet(1.5, 0.45, 0.95, wood, brass).parts;
+  let shelf_g = mat4_translation(vec3(-2.38, 0.0, -1.05))
+    * mat4_rotation_y(pi * 0.5)
+    * bookshelf_mesh(1.5, 0.34, 2.0, 4, oak, 11.0).parts;
+  let lamp_g = mat4_translation(vec3(-1.80, 0.0, -0.25))
+    * floor_lamp(1.62, brass, vec3(0.85, 0.72, 0.52),
+                 vec3(1.25, 0.78, 0.38)).parts;
+  let plant_g = mat4_translation(vec3(2.05, 0.0, -1.45))
+    * plant().parts;
+  let radiator_g = mat4_translation(vec3(0.75, 0.0, -1.92))
+    * radiator(1.3).parts;
+  // small side table by the armchair
+  let side_table = geometry_material(
+    mat4_translation(vec3(-1.55, 0.0, 0.95))
+      * (turned_leg(0.52, 0.05, 18.0).parts
+         + mat4_translation(vec3(0.0, 0.52, 0.0))
+           * geometry_cylinder(0.27, 0.035, 32.0)
+         + mat4_translation(vec3(0.0, 0.50, 0.0))
+           * geometry_torus(0.24, 0.012, 32.0, 8.0)),
+    oak, 1.0, 0.4);
+
+  // ---- decor: table books + vase, mirror, picture, clock ----
+  let table_decor = geometry_material(
+    mat4_translation(vec3(0.32, rug_top + 0.62, 0.42))
+      * mat4_rotation_y(0.4)
+      * mat4_translation(vec3(0.0, 0.02, 0.0))
+      * geometry_rounded_box(vec3(0.30, 0.04, 0.22),
+                             0.012, 2.0),
+    vec3(0.14, 0.24, 0.32), 1.0, 0.8)
+    + geometry_material(
+        mat4_translation(vec3(0.34, rug_top + 0.66, 0.40))
+          * mat4_rotation_y(0.15)
+          * mat4_translation(vec3(0.0, 0.018, 0.0))
+          * geometry_rounded_box(vec3(0.26, 0.036, 0.19),
+                                 0.010, 2.0),
+        vec3(0.48, 0.20, 0.12), 1.0, 0.8);
+  let vase_profile = [
+    vec3(0.0, 0.0, 0.0), vec3(0.055, 0.0, 0.0),
+    vec3(0.085, 0.06, 0.0), vec3(0.09, 0.13, 0.0),
+    vec3(0.05, 0.21, 0.0), vec3(0.04, 0.26, 0.0),
+    vec3(0.055, 0.30, 0.0), vec3(0.0, 0.30, 0.0),
+  ];
+  let flowers = collect i in range(7) {
+    let a = tau * f32(i) / 7.0;
+    let tilt = 0.30 + 0.12 * mod(f32(i), 3.0);
+    let stem = mat4_translation(vec3(0.62, rug_top + 0.88,
+                                     0.12))
+      * mat4_rotation_y(-a) * mat4_rotation_z(tilt)
+      * mat4_translation(vec3(0.0, 0.16, 0.0))
+      * geometry_cylinder(0.006, 0.32, 8.0);
+    let head = mat4_translation(
+        vec3(0.62 + 0.13 * cos(a), rug_top + 1.16
+               + 0.04 * mod(f32(i), 3.0),
+             0.12 + 0.13 * sin(a)))
+      * geometry_sphere(0.045, 14.0, 10.0);
+    geometry_material(stem, vec3(0.10, 0.24, 0.09), 1.0, 0.9)
+      + geometry_material(
+          head,
+          color_lerp(vec3(0.55, 0.16, 0.14),
+                     vec3(0.72, 0.45, 0.16),
+                     hash01(vec3(f32(i), 2.0, 0.0),
+                            9.0)).color,
+          1.0, 0.7)
+  };
+  let vase_g = geometry_material(
+      mat4_translation(vec3(0.62, rug_top + 0.62, 0.12))
+        * geometry_lathe_profile(vase_profile, 26.0),
+      vec3(0.20, 0.34, 0.36), 1.0, 0.15)
+    + flowers;
+  // round mirror over the cabinet
+  let mirror = geometry_material(
+      mat4_translation(vec3(-1.35, 1.78, -2.07))
+        * mat4_rotation_x(pi * 0.5)
+        * geometry_torus(0.42, 0.028, 40.0, 10.0),
+      brass, 1.0, 0.25)
+    + geometry_material(
+        mat4_translation(vec3(-1.35, 1.78, -2.085))
+          * mat4_rotation_x(pi * 0.5)
+          * geometry_cylinder(0.41, 0.015, 40.0),
+        vec3(0.62, 0.70, 0.74), 1.0, 0.05,
+        vec3(0.06, 0.08, 0.09));
+  // framed picture on the left wall
+  let picture = mat4_translation(vec3(-2.55, 1.72, 0.95))
+    * mat4_rotation_y(pi * 0.5)
+    * (geometry_material(
+         mat4_translation(vec3(0.0, 0.42, 0.0))
+           * molding_bar(0.98, 0.06, 0.04).parts
+         + mat4_translation(vec3(0.0, -0.42, 0.0))
+           * molding_bar(0.98, 0.06, 0.04).parts
+         + collect i in range(2) {
+             let sx = if i == 0 { 1.0 } else { -1.0 };
+             mat4_translation(vec3(sx * 0.46, 0.0, 0.0))
+               * mat4_rotation_z(pi * 0.5)
+               * molding_bar(0.84, 0.06, 0.04).parts
+           },
+         wood, 1.0, 0.45)
+       + geometry_material(
+           geometry_rounded_box(vec3(0.88, 0.78, 0.025),
+                                0.010, 2.0),
+           vec3(0.80, 0.74, 0.62), 1.0, 0.9)
+       + geometry_material(
+           mat4_translation(vec3(-0.18, 0.10, 0.02))
+             * mat4_scale(vec3(1.0, 1.0, 0.18))
+             * geometry_sphere(0.20, 20.0, 14.0),
+           vec3(0.55, 0.24, 0.12), 1.0, 0.85)
+       + geometry_material(
+           mat4_translation(vec3(0.20, -0.14, 0.02))
+             * mat4_scale(vec3(1.0, 1.0, 0.18))
+             * geometry_sphere(0.15, 20.0, 14.0),
+           vec3(0.24, 0.36, 0.30), 1.0, 0.85));
+  // mantel clock on the cabinet
+  let clock = geometry_material(
+      mat4_translation(vec3(-1.85, 1.10, -1.84))
+        * mat4_rotation_x(pi * 0.5)
+        * geometry_cylinder(0.15, 0.05, 32.0),
+      wood, 1.0, 0.4)
+    + geometry_material(
+        mat4_translation(vec3(-1.85, 1.10, -1.81))
+          * mat4_rotation_x(pi * 0.5)
+          * geometry_cylinder(0.13, 0.012, 32.0),
+        vec3(0.85, 0.80, 0.68), 1.0, 0.6)
+    + geometry_material(
+        mat4_translation(vec3(-1.85, 1.10, -1.80))
+          * mat4_rotation_x(pi * 0.5)
+          * geometry_torus(0.13, 0.010, 32.0, 8.0),
+        brass, 1.0, 0.3);
+  // trees outside the window
+  let trees = collect i in range(2) {
+    let cx = if i == 0 { 0.05 } else { 1.55 };
+    let cz = if i == 0 { -2.85 } else { -3.05 };
+    let trunk = mat4_translation(vec3(cx, 0.55, cz))
+      * geometry_cylinder(0.07, 1.1, 12.0);
+    let canopy = collect j in range(4) {
+      let a = tau * f32(j) / 4.0 + f32(i);
+      mat4_translation(vec3(cx + 0.28 * cos(a),
+                            1.55 + 0.22 * mod(f32(j), 2.0),
+                            cz + 0.28 * sin(a)))
+        * geometry_sphere(0.42, 16.0, 12.0)
+    };
+    geometry_material(trunk, vec3(0.16, 0.10, 0.06), 1.0, 0.95)
+      + geometry_material(canopy, vec3(0.10, 0.28, 0.12),
+                          1.0, 0.95)
+  };
+
+  // ---- curtains + rod ----
+  let curtain_l = curtain_panel(-0.32, 0.0, vec3(0.08, 0.25,
+                                                  0.27));
+  let curtain_r = curtain_panel(1.82, 0.375, vec3(0.08, 0.25,
+                                                  0.27));
+  let rod = geometry_material(
+    mat4_translation(vec3(0.75, 2.42, -1.96))
+      * mat4_rotation_z(pi * 0.5)
+      * geometry_cylinder(0.016, 3.0, 14.0)
+    + collect i in range(2) {
+        let sx = if i == 0 { 1.0 } else { -1.0 };
+        mat4_translation(vec3(0.75 + sx * 1.52, 2.42, -1.96))
+          * mat4_rotation_z(sx * -pi * 0.5)
+          * knob(0.035, 0.09, 16.0).parts
+      },
+    brass, 1.0, 0.3);
+  assert "curtains settled, low strain"
+    curtain_l.max_strain < 0.10 && curtain_r.max_strain < 0.10;
+  assert "curtains hang above floor"
+    curtain_l.min_y > 0.05 && curtain_r.min_y > 0.05;
+  assert "curtains nearly at rest"
+    curtain_l.kinetic < 0.01 && curtain_r.kinetic < 0.01;
+
+  // ---- geometry verification ----
+  let furniture = armchair_g + loveseat_g + table_g + cabinet_g
+    + shelf_g + lamp_g + plant_g + radiator_g + side_table;
+  let decor = trim + rug_g + table_decor + vase_g + mirror
+    + picture + clock + rod + trees;
+  assert "furniture closed" geometry_closed(furniture);
+  assert "furniture fully materialed"
+    geometry_unmaterialed_face_count(furniture) == 0.0;
+  assert "decor fully materialed"
+    geometry_unmaterialed_face_count(decor) == 0.0;
+  assert "armchair on rug"
+    abs(geometry_bounds_min(armchair_g).y - rug_top) < 0.005;
+  assert "cabinet on floor"
+    abs(geometry_bounds_min(cabinet_g).y) < 0.005;
+  assert "bookshelf on floor"
+    abs(geometry_bounds_min(shelf_g).y) < 0.005;
+  assert "table top at rug + height"
+    abs(geometry_bounds_max(table_g).y - (rug_top + 0.62))
+      < 0.01;
+  assert "furniture inside room x"
+    geometry_bounds_min(furniture).x > -2.60
+      && geometry_bounds_max(furniture).x < 2.60;
+  assert "furniture inside room z"
+    geometry_bounds_min(furniture).z > -2.10
+      && geometry_bounds_max(furniture).z < 2.10;
+  assert "furniture face budget"
+    geometry_face_count(furniture) > 20000.0;
+
+  // footprint proxies: interference between pieces and walls
+  let p_armchair = proxy(armchair_g).parts;
+  let p_loveseat = proxy(loveseat_g).parts;
+  let p_table = proxy(table_g).parts;
+  let p_cabinet = proxy(cabinet_g).parts;
+  let p_shelf = proxy(shelf_g).parts;
+  let p_lamp = proxy(lamp_g).parts;
+  let p_plant = proxy(plant_g).parts;
+  assert "armchair clear of table"
+    instances_penetration(p_armchair, p_table) <= 0.001;
+  assert "loveseat clear of table"
+    instances_penetration(p_loveseat, p_table) <= 0.001;
+  assert "armchair clear of loveseat"
+    instances_penetration(p_armchair, p_loveseat) <= 0.001;
+  assert "cabinet clear of bookshelf"
+    instances_penetration(p_cabinet, p_shelf) <= 0.001;
+  assert "lamp clear of bookshelf and armchair"
+    instances_penetration(p_lamp, p_shelf + p_armchair)
+      <= 0.001;
+  assert "plant clear of loveseat"
+    instances_penetration(p_plant, p_loveseat) <= 0.001;
+  assert "furniture proxies clear of walls"
+    instances_penetration(
+      p_armchair + p_loveseat + p_table + p_cabinet + p_shelf
+        + p_lamp + p_plant,
+      back_g + left_g) <= 0.001;
+
+  // ---- one-system bake: shell instances + all geometry ----
+  let baked = instances_to_geometry(shell) + furniture + decor;
+  let whole = baked + curtain_l.mesh + curtain_r.mesh;
+  assert "baked room closed (curtains excluded)"
+    geometry_closed(baked);
+  assert "whole room fully materialed"
+    geometry_unmaterialed_face_count(whole) == 0.0;
+  assert "whole room face count"
+    geometry_face_count(whole) > 30000.0;
+  assert "room height is wall height"
+    abs(geometry_bounds_max(baked).y - 2.7) < 0.05;
+
+  instance shell;
+  geometry "trim" trim;
+  geometry "rug" rug_g;
+  geometry "armchair" armchair_g;
+  geometry "loveseat" loveseat_g;
+  geometry "table" table_g;
+  geometry "cabinet" cabinet_g;
+  geometry "bookshelf" shelf_g;
+  geometry "lamp" lamp_g;
+  geometry "plant" plant_g;
+  geometry "radiator" radiator_g;
+  geometry "side_table" side_table;
+  geometry "decor" table_decor + vase_g + mirror + picture
+    + clock + rod + trees;
+  geometry "curtain_left" curtain_l.mesh;
+  geometry "curtain_right" curtain_r.mesh;
+
+  output instances_count(shell);
+  output geometry_face_count(furniture);
+  output geometry_face_count(whole);
+}

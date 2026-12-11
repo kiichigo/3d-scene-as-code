@@ -2278,6 +2278,35 @@ compound curved_rail(length: f32, rise: f32, tube_r: f32,
     // XY 平面の弧レール。両端 x=+-length/2・y=0、
     // 頂部 y=rise（椅子の笠木等）
 
+// lib/furniture.scene — 造形家具一式（v0.70）。parts の
+// 部品で組んだ家具で、材質は色パラメータ（木／布／真鍮）、
+// 粗さは役割ごとに固定、分割数は部品内に固定（1点数千面）。
+// 原点は床中心、前面 +Z、top_y / top_frame 公開
+compound armchair(wood: vec3, fabric: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 旋盤脚＋クッション＋曲線笠木＋真鍮フィニアル。高さ1.05
+compound loveseat(wood: vec3, fabric: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // ロールアーム＋座面/背クッション2枚＋饅頭脚。幅約1.59
+compound round_table(radius: f32, height: f32,
+                     wood: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 丸天板（回転体）＋旋盤ペデスタル＋円盤台＋饅頭脚
+compound cabinet(width: f32, depth: f32, height: f32,
+                 wood: vec3, brass: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 饅頭脚＋引き出し2杯（取っ手）＋框扉2枚（ノブ）＋
+    // コーニス/台輪モールディング
+compound bookshelf_mesh(width: f32, depth: f32, height: f32,
+                        rows: i32, wood: vec3, seed: f32)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 丸み棚板＋本の列（決定的パレット、傾いた本、花瓶）。
+    // seed で本の寸法・色が変わる（面数は不変）
+compound floor_lamp(height: f32, brass: vec3, shade: vec3,
+                    glow: vec3)
+    -> (parts: geometry, top_y: f32, top_frame: mat4)
+    // 回転体ベース＋真鍮ステム＋発光シェード（閉じた回転体）
+
 ## 最小の実例
 
 ```text

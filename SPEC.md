@@ -3859,7 +3859,8 @@ python3 tools/search.py examples/search_room.json
 #     "objective": {"terms": [{"output": "dist_desired",
 #                              "weight": 1.0}, ...]},
 #     "refine": {"rounds": 2, "factor": 0.25},  // 任意
-#     "max_evaluations": 20000           // 任意、安全上限
+#     "max_evaluations": 20000,          // 任意、安全上限
+#     "strategy": {"method": "grid"}     // 任意、既定 grid
 #   }
 # params は探索対象のシーンパラメータ（min/max/step 必須、
 # step > 0）。constraints は名前付き output への不等式で
@@ -3880,6 +3881,32 @@ python3 tools/search.py examples/search_room.json
 # elapsed_s / eval_ms_median / stop_reason・top（上位5候補）。
 # 終了コードは 0=feasible、1=infeasible_in_grid、2=宣言/
 # 道具エラー。--help で同じ要約が出る。
+#
+# 高次元ではグリッドが指数的になるため strategy random
+# （v1.28）がある：
+#     "strategy": {"method": "random", "seed": 1,
+#                  "samples": 1200, "starts": 6,
+#                  "refine_evaluations": 288}
+# 初期候補は範囲中心＋ラテン超方格標本（各次元の範囲を
+# 等分した層に1標本ずつ）で、自前の splitmix64 PRNG が
+# シードから決定的に生成する（同じ宣言は同じ候補列を
+# 再現する）。samples は必須（標本数は著者の費用判断）、
+# seed 既定1、starts 既定4。最良のうち互いに離れた
+# starts 個から座標パターン探索（1掃引で次元あたり2近傍。
+# グリッド精密化の 3^d 近傍ではない）で精密化し、開始点
+# ごとに refine_evaluations 回（既定は次元あたり48回）の
+# 新規評価上限が付く。総評価回数は
+# samples + starts*refine_evaluations 以下で、宣言から
+# 事前に読める（上限が max_evaluations を超える宣言は
+# エラー）。params の step は精密化の初期刻み、refine の
+# rounds（既定3）は初期刻みの後の縮小回数。解が無ければ
+# status は infeasible_in_samples（標本集合内に解が無い、
+# という主張で不存在の証明ではない、終了コード1）。
+# 結果JSONには strategy（planned_max_evaluations 含む）・
+# sample_evaluations / refine_evaluations / starts_used が
+# 出る。実例は椅子2脚を同時に置く6次元の
+# examples/search_two_chairs.scene + .json（同じ刻みの
+# グリッドなら約1,412万候補）。
 
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結

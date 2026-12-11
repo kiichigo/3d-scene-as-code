@@ -1,0 +1,108 @@
+// Numeric search, high-dimensional form (v1.28): place TWO
+// reading chairs in the lib room at once. The poses are six
+// scene parameters (x / z / yaw per chair), so the Cartesian
+// grid that worked for one chair (examples/search_room.scene,
+// 3,757 candidates) would need 3,757^2 = 14.1M candidates
+// here. examples/search_two_chairs.json therefore declares
+// strategy random: center + Latin-hypercube samples from a
+// seeded PRNG, then coordinate pattern refinement from the
+// best distant starts, each start capped at a declared
+// evaluation budget -- total evaluations bounded by the
+// declaration, known before running:
+//
+//   python3 tools/search.py examples/search_two_chairs.json
+//
+// The defaults below are the baked search result (see the
+// "search" note). Both desired spots crowd the entry probe
+// and each other, so the optimum is a constraint-boundary
+// trade-off. The asserts pin the baked poses; during the
+// search, candidate poses that violate them still print
+// their named outputs, which is what the search ranks by.
+import "../lib/room.scene";
+import "../lib/chair.scene";
+
+scene(chair_a_x: f32 = 1.895622 in [-2.0, 2.0],
+      chair_a_z: f32 = 0.88058 in [-1.5, 1.5],
+      chair_a_yaw: f32 = -2.355379 in [-3.14159, 3.14159],
+      chair_b_x: f32 = 0.901234 in [-2.0, 2.0],
+      chair_b_z: f32 = 1.451351 in [-1.5, 1.5],
+      chair_b_yaw: f32 = -2.900422 in [-3.14159, 3.14159]) {
+  let r = room(0.0);
+  let c = chair(0.45, 0.45, 0.45, 0.45);
+
+  let frame_a = mat4_translation(vec3(chair_a_x, 0.0, chair_a_z))
+    * mat4_rotation_y(chair_a_yaw);
+  let chair_a = instances_color(
+    instances_prefix(frame_a * c.parts, "search/chair_a"),
+    vec3(0.05, 0.45, 0.5));
+  let frame_b = mat4_translation(vec3(chair_b_x, 0.0, chair_b_z))
+    * mat4_rotation_y(chair_b_yaw);
+  let chair_b = instances_color(
+    instances_prefix(frame_b * c.parts, "search/chair_b"),
+    vec3(0.75, 0.4, 0.12));
+
+  let furniture = r.desk_parts + r.chair_parts + r.shelf_parts;
+  let entry = instances_one("entry_probe",
+    mat4_translation(vec3(2.05, 0.5, 1.6))
+      * mat4_scale(vec3(0.8, 1.0, 0.8)));
+
+  let pen_furniture = max(
+    instances_penetration(chair_a, furniture),
+    instances_penetration(chair_b, furniture));
+  let pen_walls = max(
+    instances_penetration(chair_a, r.walls),
+    instances_penetration(chair_b, r.walls));
+  let pen_entry = max(
+    instances_penetration(chair_a, entry),
+    instances_penetration(chair_b, entry));
+  let pen_between = instances_penetration(chair_a, chair_b);
+  let clearance = min(min(-instances_penetration(chair_a, furniture),
+                          -instances_penetration(chair_b, furniture)),
+                      -pen_between);
+  let amin = instances_bounds_min(chair_a);
+  let amax = instances_bounds_max(chair_a);
+  let bmin = instances_bounds_min(chair_b);
+  let bmax = instances_bounds_max(chair_b);
+  let floor_margin = min(
+    min(min(amin.x + 2.5, 2.5 - amax.x),
+        min(amin.z + 2.0, 2.0 - amax.z)),
+    min(min(bmin.x + 2.5, 2.5 - bmax.x),
+        min(bmin.z + 2.0, 2.0 - bmax.z)));
+  let dax = chair_a_x - 1.9;
+  let daz = chair_a_z - 1.35;
+  let dist_a = sqrt(dax * dax + daz * daz);
+  let dbx = chair_b_x - 0.9;
+  let dbz = chair_b_z - 1.45;
+  let dist_b = sqrt(dbx * dbx + dbz * dbz);
+  let yaw_err_a = abs(chair_a_yaw + 2.35);
+  let yaw_err_b = abs(chair_b_yaw + 2.9);
+
+  instance r.parts;
+  instance chair_a;
+  instance chair_b;
+
+  output "pen_furniture" pen_furniture;
+  output "pen_walls" pen_walls;
+  output "pen_entry" pen_entry;
+  output "pen_between" pen_between;
+  output "clearance" clearance;
+  output "floor_margin" floor_margin;
+  output "dist_a" dist_a;
+  output "dist_b" dist_b;
+  output "yaw_err_a" yaw_err_a;
+  output "yaw_err_b" yaw_err_b;
+
+  assert "searched chairs: no furniture interference"
+    pen_furniture <= 0.0001;
+  assert "searched chairs: no wall interference"
+    pen_walls <= 0.0001;
+  assert "searched chairs: entry probe clear"
+    pen_entry <= 0.0001;
+  assert "searched chairs: no mutual interference"
+    pen_between <= 0.0001;
+  assert "searched chairs: aisle clearance" clearance >= 0.25;
+  assert "searched chairs: inside floor" floor_margin >= 0.02;
+
+  note "search" "poses searched by tools/search.py against examples/search_two_chairs.json: strategy random (seed 1, 1200 samples, 6 starts, refine budget 288/start), constraints pen<=0.0001, clearance>=0.25, floor_margin>=0.02, objective dist_a + dist_b + 0.3*(yaw_err_a + yaw_err_b); defaults are the baked result";
+  note "view.camera" "azimuth=35 elevation=32 distance=7.5 target=0,0.4,0";
+}

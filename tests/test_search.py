@@ -155,4 +155,92 @@ help_run = subprocess.run(
 check(help_run.returncode == 0 and "usage:" in help_run.stdout,
       "search.py --help prints usage")
 
+# --- unit: random strategy sampling (v1.28) ---
+names = list(trial["params"])
+pts = search.lhs_samples(trial, names, 101, 1)
+check(len(pts) == 101, "lhs sample count includes center")
+check(pts[0] == (0.0, 0.0, 0.0), "lhs first point is center")
+check(pts == search.lhs_samples(trial, names, 101, 1),
+      "lhs is reproducible from the seed")
+check(pts != search.lhs_samples(trial, names, 101, 2),
+      "lhs depends on the seed")
+lo = trial["params"]["chair_x"]["min"]
+hi = trial["params"]["chair_x"]["max"]
+strata = sorted(int((p[0] - lo) / (hi - lo) * 100)
+                for p in pts[1:])
+check(strata == list(range(100)),
+      "lhs covers every stratum exactly once per dimension")
+check(all(trial["params"][n]["min"] <= p[i]
+          <= trial["params"][n]["max"]
+          for p in pts for i, n in enumerate(names)),
+      "lhs points stay in range")
+six = json.load(open(os.path.join(
+    ROOT, "examples", "search_two_chairs.json")))
+check(search.planned_random_evaluations(six, 6) == 2928,
+      "planned bound = samples + starts * refine budget")
+check(spec_error(lambda b: b.update(
+        strategy={"method": "random"})),
+      "random without samples rejected")
+check(spec_error(lambda b: b.update(
+        strategy={"method": "random", "samples": 10,
+                  "starts": 11})),
+      "starts exceeding samples rejected")
+check(spec_error(lambda b: b.update(
+        strategy={"method": "grid", "samples": 10})),
+      "random-only keys rejected under grid")
+check(spec_error(lambda b: b.update(
+        strategy={"method": "anneal", "samples": 10})),
+      "unknown strategy method rejected")
+check(not spec_error(lambda b: b.update(
+        strategy={"method": "random", "samples": 10})),
+      "minimal random strategy is valid")
+
+# --- e2e: six-dimensional random search (v1.28) ---
+# Two chairs at once: the same steps on a Cartesian grid would
+# be 3,757^2 = 14.1M candidates. Reduced declaration for the
+# test; the full one is examples/search_two_chairs.json.
+reduced = json.loads(json.dumps(six))
+reduced["strategy"] = {"method": "random", "seed": 1,
+                       "samples": 300, "starts": 3,
+                       "refine_evaluations": 144}
+result = search.run_search(
+    reduced, os.path.join(ROOT, "examples",
+                          "search_two_chairs.scene"))
+check(result["status"] == "feasible",
+      f"six-dim random search {result['status']}")
+check(result["best"]["objective"] < 0.7,
+      f"six-dim objective {result['best']['objective']}")
+check(result["evaluations"]
+      <= result["strategy"]["planned_max_evaluations"],
+      "evaluations within the declared bound")
+check(result["evaluations"] ==
+      result["sample_evaluations"]
+      + result["refine_evaluations"],
+      "random evaluation accounting")
+check(result["starts_used"] == 3, "all starts refined")
+again = search.run_search(
+    reduced, os.path.join(ROOT, "examples",
+                          "search_two_chairs.scene"))
+check(again["best"]["params"] == result["best"]["params"]
+      and again["evaluations"] == result["evaluations"],
+      "random search reproducible from the seed")
+
+# --- e2e: infeasible_in_samples, distinct from grid status ---
+hard_random = json.loads(json.dumps(trial))
+hard_random["strategy"] = {"method": "random", "seed": 1,
+                           "samples": 200, "starts": 2,
+                           "refine_evaluations": 96}
+for c in hard_random["constraints"]:
+    if c["output"] == "clearance":
+        c["value"] = 2.0
+result = search.run_search(
+    hard_random, os.path.join(ROOT, "examples",
+                              "search_room.scene"))
+check(result["status"] == "infeasible_in_samples",
+      f"random infeasible status {result['status']}")
+check(result["best"]["total_violation"] > 0.0,
+      "least-violation sample still returned")
+check("not a proof" in result["note"],
+      "infeasible_in_samples is not nonexistence")
+
 print(f"search tests: {passed} passed")

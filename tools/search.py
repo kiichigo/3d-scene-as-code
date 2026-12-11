@@ -28,8 +28,36 @@ Spec (JSON):
       {"output": "yaw_err", "weight": 0.3}
     ]},
     "refine": {"rounds": 2, "factor": 0.25},   // optional
-    "max_evaluations": 20000         // optional safety bound
+    "max_evaluations": 20000,        // optional safety bound
+    "strategy": {"method": "grid"}   // optional, default grid;
+                                     // see below for "random"
   }
+
+Strategies (v1.28): the default "grid" walks the full
+Cartesian grid (exponential in dimension) plus pattern
+refinement with a 3^d neighborhood -- fine at 3-4 dimensions,
+unusable beyond. "random" is the high-dimensional form:
+
+    "strategy": {"method": "random", "seed": 1,
+                 "samples": 1200, "starts": 6,
+                 "refine_evaluations": 288}
+
+Initial candidates are the range center plus a Latin-hypercube
+sample (each dimension's range split into equal strata, one
+sample per stratum) driven by a self-contained splitmix64
+PRNG, so a seed reproduces the exact candidate sequence on
+any Python. The best `starts` mutually distant candidates
+then get coordinate pattern refinement (2d neighbors per
+sweep, not 3^d), each capped at `refine_evaluations` new
+evaluations (default 48 per dimension). Total evaluations are
+therefore bounded by samples + starts * refine_evaluations,
+known from the declaration before running; a declaration
+whose bound exceeds max_evaluations is an error, not a
+silent truncation. `step` per parameter is the refinement's
+initial step under this strategy. Status on failure is
+"infeasible_in_samples" (the sampled set held no feasible
+candidate; not a proof of nonexistence, same distinction as
+the grid form).
 
 The scene publishes constraint/objective magnitudes as named
 outputs (`output "pen_furniture" ...;`, v1.25); the search
@@ -56,13 +84,16 @@ point satisfied the constraints; it is NOT a proof that no
 solution exists -- refine the grid or widen the range.
 
 Result (JSON on stdout):
-  status: "feasible" | "infeasible_in_grid" | "error"
+  status: "feasible" | "infeasible_in_grid" |
+          "infeasible_in_samples" | "error"
   best: {params, objective, constraints: [{output, op, value,
          actual, violation, satisfied}], assert_failures}
   evaluations, grid_evaluations, refine_evaluations,
   feasible_count, elapsed_s, eval_ms_median, stop_reason,
   top: up to 5 best candidates (feasible first)
-Exit code: 0 feasible, 1 infeasible_in_grid, 2 spec/tool error.
+  (random strategy instead reports strategy {...,
+   planned_max_evaluations}, sample_evaluations, starts_used)
+Exit code: 0 feasible, 1 infeasible_*, 2 spec/tool error.
 """
 import itertools
 import json
@@ -105,6 +136,120 @@ def grid_values(lo, hi, step):
     vals = [lo + i * step for i in range(n + 1)]
     vals[-1] = hi  # exact endpoint, no float drift past the range
     return vals
+
+
+class SplitMix64:
+    """Deterministic PRNG (splitmix64), self-contained so a
+    seed reproduces the same candidate sequence regardless of
+    Python version -- random.Random's shuffle is not a stable
+    cross-version contract, and a baked search result should
+    be reproducible from its declaration alone."""
+
+    def __init__(self, seed):
+        self.state = seed & 0xFFFFFFFFFFFFFFFF
+
+    def next_u64(self):
+        self.state = (self.state + 0x9E3779B97F4A7C15) \
+            & 0xFFFFFFFFFFFFFFFF
+        z = self.state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) \
+            & 0xFFFFFFFFFFFFFFFF
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) \
+            & 0xFFFFFFFFFFFFFFFF
+        return z ^ (z >> 31)
+
+    def uniform(self):
+        return (self.next_u64() >> 11) / float(1 << 53)
+
+    def permutation(self, n):
+        perm = list(range(n))
+        for i in range(n - 1, 0, -1):
+            j = int(self.uniform() * (i + 1))
+            perm[i], perm[j] = perm[j], perm[i]
+        return perm
+
+
+def lhs_samples(spec, names, samples, seed):
+    """Range center + Latin-hypercube samples: `samples` points
+    total. Each dimension's range is split into samples-1 equal
+    strata with exactly one sample per stratum, so coverage per
+    dimension is even at any dimension count -- the property
+    the Cartesian grid buys exponentially, bought here at
+    samples evaluations. Deterministic given the seed."""
+    center = tuple((spec["params"][n]["min"]
+                    + spec["params"][n]["max"]) / 2.0
+                   for n in names)
+    points = [center]
+    m = samples - 1
+    if m <= 0:
+        return points
+    rng = SplitMix64(seed)
+    columns = []
+    for n in names:
+        lo = spec["params"][n]["min"]
+        hi = spec["params"][n]["max"]
+        perm = rng.permutation(m)
+        columns.append([
+            lo + (perm[i] + rng.uniform()) / m * (hi - lo)
+            for i in range(m)])
+    for i in range(m):
+        points.append(tuple(col[i] for col in columns))
+    return points
+
+
+def pick_starts(candidates, spec, names, starts):
+    """Best `starts` candidates, greedily preferring ones at
+    least 0.18 RMS-normalized distance from those already
+    picked (multi-start only helps if the starts explore
+    different basins); fills by rank when the sample set is
+    too clustered to spread that far."""
+    ranked = sorted(candidates, key=rank_key)
+    spans = [spec["params"][n]["max"] - spec["params"][n]["min"]
+             or 1.0 for n in names]
+
+    def distant(a, b):
+        sq = sum(((a["params"][n] - b["params"][n]) / spans[i])
+                 ** 2 for i, n in enumerate(names))
+        return math.sqrt(sq / len(names)) >= 0.18
+
+    picked = []
+    for cand in ranked:
+        if len(picked) >= starts:
+            break
+        if all(distant(cand, p) for p in picked):
+            picked.append(cand)
+    for cand in ranked:
+        if len(picked) >= starts:
+            break
+        if cand not in picked:
+            picked.append(cand)
+    return picked
+
+
+def random_strategy_params(spec, dim):
+    """Resolved random-strategy numbers with defaults applied:
+    seed 1, starts 4, refine budget 48 evaluations per
+    dimension per start. samples has no default -- the sample
+    count is the author's cost decision, stated explicitly."""
+    strategy = spec.get("strategy", {})
+    return {
+        "seed": strategy.get("seed", 1),
+        "samples": strategy["samples"],
+        "starts": strategy.get("starts", 4),
+        "refine_evaluations": strategy.get(
+            "refine_evaluations", 48 * dim),
+    }
+
+
+def planned_random_evaluations(spec, dim):
+    """Upper bound on evaluations, from the declaration alone:
+    samples + starts * per-start refine budget. The actual
+    count is at most this (cache hits and early step
+    exhaustion only lower it), so cost is readable before
+    running -- the property the grid + 3^d refinement lacked
+    at high dimension."""
+    p = random_strategy_params(spec, dim)
+    return p["samples"] + p["starts"] * p["refine_evaluations"]
 
 
 def parse_named_outputs(text):
@@ -197,20 +342,137 @@ def rank_key(cand):
             tuple(cand["params"].values()))
 
 
+def run_random(spec, names, evaluator, candidates, consider):
+    """Random strategy (v1.28): center + Latin-hypercube
+    samples, then coordinate pattern refinement from the best
+    mutually distant starts, each start capped at a declared
+    evaluation budget. Coordinate moves (2d neighbors per
+    sweep) replace the grid refinement's 3^d neighborhood, so
+    refinement cost is linear in dimension and the total is
+    bounded by the declaration (planned_random_evaluations)."""
+    dim = len(names)
+    p = random_strategy_params(spec, dim)
+    refine = spec.get("refine", {})
+    rounds = refine.get("rounds", 3)
+    factor = refine.get("factor", 0.25)
+    start = time.perf_counter()
+    for values in lhs_samples(spec, names, p["samples"],
+                              p["seed"]):
+        consider(values)
+    sample_evals = len(evaluator.cache)
+    starts = pick_starts(candidates, spec, names,
+                         p["starts"]) if candidates else []
+    budget_hit = 0
+    for incumbent in starts:
+        steps = [spec["params"][n]["step"] for n in names]
+        spent = 0  # new evaluations charged to this start
+        for _level in range(rounds + 1):
+            improved = True
+            while improved and spent < p["refine_evaluations"]:
+                improved = False
+                center = [incumbent["params"][n] for n in names]
+                best = incumbent
+                for i, n in enumerate(names):
+                    lo = spec["params"][n]["min"]
+                    hi = spec["params"][n]["max"]
+                    for d in (-1.0, 1.0):
+                        if spent >= p["refine_evaluations"]:
+                            break
+                        values = list(center)
+                        values[i] = min(hi, max(
+                            lo, center[i] + d * steps[i]))
+                        before = len(evaluator.cache)
+                        cand = consider(tuple(values))
+                        spent += len(evaluator.cache) - before
+                        if cand is not None and \
+                                rank_key(cand) < rank_key(best):
+                            best = cand
+                if rank_key(best) < rank_key(incumbent):
+                    incumbent = best
+                    improved = True
+            steps = [s * factor for s in steps]
+        if spent >= p["refine_evaluations"]:
+            budget_hit += 1
+    elapsed = time.perf_counter() - start
+    errors = len(evaluator.cache) - len(candidates)
+    if not candidates:
+        return {"status": "error",
+                "error": "no candidate produced the named outputs "
+                         "the spec reads (check output names)",
+                "evaluations": len(evaluator.cache),
+                "evaluation_errors": errors}
+    candidates.sort(key=rank_key)
+    best = candidates[0]
+    feasible = best["total_violation"] == 0.0
+    stop_reason = (
+        f"random samples + {len(starts)}-start coordinate "
+        f"refinement exhausted"
+        + (f" ({budget_hit} start(s) hit the refine budget)"
+           if budget_hit else ""))
+    return {
+        "status": "feasible" if feasible
+                  else "infeasible_in_samples",
+        "scene": spec["scene"],
+        "strategy": {"method": "random", "seed": p["seed"],
+                     "samples": p["samples"],
+                     "starts": p["starts"],
+                     "refine_evaluations_per_start":
+                         p["refine_evaluations"],
+                     "planned_max_evaluations":
+                         planned_random_evaluations(spec, dim)},
+        "best": best,
+        "top": candidates[:5],
+        "evaluations": len(evaluator.cache),
+        "sample_evaluations": sample_evals,
+        "refine_evaluations": len(evaluator.cache)
+                              - sample_evals,
+        "starts_used": len(starts),
+        "feasible_count": sum(
+            1 for c in candidates if c["total_violation"] == 0.0),
+        "evaluation_errors": errors,
+        "elapsed_s": elapsed,
+        "eval_ms_median": (statistics.median(evaluator.times)
+                           * 1000.0 if evaluator.times else None),
+        "stop_reason": stop_reason,
+        "note": ("infeasible_in_samples is not a proof that no "
+                 "solution exists; it is a statement about this "
+                 "sample set -- raise samples/starts or change "
+                 "the seed" if not feasible else
+                 "bake best.params into the scene and keep the "
+                 "search conditions as note/assert"),
+    }
+
+
 def run_search(spec, scene_path, build=True):
     names = list(spec["params"].keys())
-    axes = [grid_values(spec["params"][n]["min"],
-                        spec["params"][n]["max"],
-                        spec["params"][n]["step"]) for n in names]
-    grid_size = 1
-    for axis in axes:
-        grid_size *= len(axis)
+    strategy = spec.get("strategy", {"method": "grid"})
+    method = strategy.get("method", "grid")
     max_evals = spec.get("max_evaluations", 20000)
-    if grid_size > max_evals:
-        return {"status": "error",
-                "error": f"grid of {grid_size} exceeds "
-                         f"max_evaluations {max_evals}; coarsen "
-                         "the step or raise the bound"}
+    axes = []
+    if method == "grid":
+        axes = [grid_values(spec["params"][n]["min"],
+                            spec["params"][n]["max"],
+                            spec["params"][n]["step"])
+                for n in names]
+        grid_size = 1
+        for axis in axes:
+            grid_size *= len(axis)
+        if grid_size > max_evals:
+            return {"status": "error",
+                    "error": f"grid of {grid_size} exceeds "
+                             f"max_evaluations {max_evals}; "
+                             "coarsen the step or raise the "
+                             "bound, or use strategy random"}
+    else:  # random: the evaluation bound is known up front
+        planned = planned_random_evaluations(spec, len(names))
+        if planned > max_evals:
+            return {"status": "error",
+                    "error": f"random strategy plans up to "
+                             f"{planned} evaluations, exceeding "
+                             f"max_evaluations {max_evals}; "
+                             "lower samples/starts/"
+                             "refine_evaluations or raise the "
+                             "bound"}
 
     stem = os.path.splitext(os.path.basename(scene_path))[0]
     exe = os.path.join(ROOT, "build", stem + "_search")
@@ -227,13 +489,16 @@ def run_search(spec, scene_path, build=True):
                           spec.get("time"))
     candidates = []
     seen = set()
+    cand_by_key = {}
     errors = 0
 
     def consider(values):
         nonlocal errors
         key = tuple(values)
         if key in seen:
-            return None  # already a candidate; do not recount
+            # already evaluated; hand back the candidate (or
+            # None for an errored point) without recounting
+            return cand_by_key.get(key)
         seen.add(key)
         params = tuple(zip(names, values))
         result = evaluator.evaluate(params)
@@ -249,8 +514,12 @@ def run_search(spec, scene_path, build=True):
                 "total_violation": total, "constraints": rows,
                 "assert_failures": result["assert_failures"]}
         candidates.append(cand)
+        cand_by_key[key] = cand
         return cand
 
+    if method == "random":
+        return run_random(spec, names, evaluator, candidates,
+                          consider)
     start = time.perf_counter()
     for values in itertools.product(*axes):
         consider(values)
@@ -350,7 +619,7 @@ def _check_keys(obj, allowed, where):
 def validate_spec(spec):
     _check_keys(spec, ("scene", "params", "fixed_params", "time",
                        "constraints", "objective", "refine",
-                       "max_evaluations"), "spec")
+                       "max_evaluations", "strategy"), "spec")
     for key in ("scene", "params", "constraints", "objective"):
         if key not in spec:
             raise ValueError(f"spec is missing {key!r}")
@@ -414,6 +683,39 @@ def validate_spec(spec):
     if not isinstance(max_evals, int) \
             or isinstance(max_evals, bool) or max_evals <= 0:
         raise ValueError("max_evaluations must be a positive int")
+    strategy = spec.get("strategy", {"method": "grid"})
+    _check_keys(strategy, ("method", "seed", "samples", "starts",
+                           "refine_evaluations"), "strategy")
+    method = strategy.get("method", "grid")
+    if method not in ("grid", "random"):
+        raise ValueError(
+            f"strategy.method must be 'grid' or 'random': "
+            f"{method!r}")
+    if method == "grid":
+        extra = sorted(set(strategy) - {"method"})
+        if extra:
+            raise ValueError(
+                f"strategy keys {extra} only apply to method "
+                "'random'")
+    else:
+        if "samples" not in strategy:
+            raise ValueError(
+                "strategy random requires samples (the sample "
+                "count is the author's cost decision)")
+        for key in ("samples", "starts", "refine_evaluations"):
+            if key in strategy:
+                v = strategy[key]
+                if not isinstance(v, int) \
+                        or isinstance(v, bool) or v <= 0:
+                    raise ValueError(
+                        f"strategy.{key} must be a positive int")
+        if "seed" in strategy:
+            v = strategy["seed"]
+            if not isinstance(v, int) or isinstance(v, bool):
+                raise ValueError("strategy.seed must be an int")
+        if strategy.get("starts", 4) > strategy["samples"]:
+            raise ValueError(
+                "strategy.starts must not exceed samples")
 
 USAGE = """usage: search.py <spec.json>
 
@@ -430,9 +732,25 @@ Numeric search over scene parameters. The spec JSON declares:
                  (optional; factor default 0.25, step shrinks
                  by factor each round, walking while improving)
   max_evaluations  safety bound (optional, default 20000)
+  strategy       {method: "grid"} (default; full Cartesian
+                 grid, exponential in dimension) or
+                 {method: "random", seed, samples, starts,
+                 refine_evaluations} for high dimension:
+                 center + Latin-hypercube samples from a
+                 seeded PRNG, then coordinate pattern
+                 refinement from the best `starts` distant
+                 candidates, each capped at
+                 refine_evaluations new evaluations (default
+                 48/dimension). Total evaluations are bounded
+                 by samples + starts*refine_evaluations, known
+                 before running. seed default 1, starts
+                 default 4; samples is required. Under random,
+                 refine.rounds (default 3) counts step shrinks
+                 after the declared step.
 
-Result JSON on stdout. Exit: 0 feasible, 1 infeasible_in_grid,
-2 spec/tool error. See SPEC.md numeric search section."""
+Result JSON on stdout. Exit: 0 feasible, 1 infeasible_in_grid
+/ infeasible_in_samples, 2 spec/tool error. See SPEC.md
+numeric search section."""
 
 
 def main(argv):
@@ -454,8 +772,8 @@ def main(argv):
         scene_path = os.path.join(ROOT, scene_path)
     result = run_search(spec, scene_path)
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    return {"feasible": 0, "infeasible_in_grid": 1}.get(
-        result["status"], 2)
+    return {"feasible": 0, "infeasible_in_grid": 1,
+            "infeasible_in_samples": 1}.get(result["status"], 2)
 
 
 if __name__ == "__main__":

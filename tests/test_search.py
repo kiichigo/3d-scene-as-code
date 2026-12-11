@@ -276,4 +276,37 @@ check(result["evaluations"]
 check(result["best"]["assert_failures"] == 0,
       "camera best pose passes scene asserts")
 
+# --- e2e: cloth parameter search (v1.30) ---
+# Full declaration is examples/search_cloth.json (569
+# evaluations, ~98 s: each candidate integrates the fold
+# simulation from t = 0, ~170 ms median, and the checkpoint
+# cache cannot help across candidates because the tuned
+# parameters are part of its key). Reduced here; the baked
+# defaults in the scene are the full search result and its
+# assert pins the target shape at t = 2.0.
+with open(os.path.join(ROOT, "examples",
+                       "search_cloth.json")) as f:
+    cloth_spec = json.load(f)
+cloth_spec["strategy"] = {"method": "random", "seed": 1,
+                          "samples": 40, "starts": 2,
+                          "refine_evaluations": 40}
+cloth_spec["max_evaluations"] = 200
+result = search.run_search(
+    cloth_spec,
+    os.path.join(ROOT, "examples", "search_cloth.scene"))
+check(result["status"] == "feasible",
+      f"cloth search {result['status']}")
+check(result["best"]["objective"] < 0.06,
+      f"cloth objective {result['best']['objective']}")
+check(all(c["satisfied"]
+          for c in result["best"]["constraints"]),
+      "cloth constraints satisfied at best")
+check(result["evaluations"]
+      <= result["strategy"]["planned_max_evaluations"],
+      "cloth evaluations within the declared bound")
+# (no assert_failures check: the scene assert pins the
+# full-search baked target, which a reduced search need
+# not reach -- candidate assert failures are counted, not
+# part of feasibility, per the v1.27 schema note)
+
 print(f"search tests: {passed} passed")

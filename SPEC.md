@@ -3068,6 +3068,27 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
     // min_self_dist は thickness までしか探さない上限付き
     // （== thickness は「それより近い対なし」、thickness=0
     // では 1e9）
+compound cloth_at_tuned(t: f32, cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_freq: f32,
+                  self_friction: f32,
+                  stiffness: f32, damping: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32)
+    // cloth_at のソルバつまみ公開版（v1.30）。stiffness は
+    // 射影反復のスケール (0,1]（小さいほど柔らかく伸びる）、
+    // damping はステップごとの速度除去率 [0,1)。cloth_at は
+    // 1.0 / 0.01 固定。通常シーンは cloth_at、目標形状への
+    // パラメータ探索（examples/search_cloth.scene）用にこちら。
+    // 値は制作上のつまみで実測物性ではない（stiffness は
+    // 固定20反復との相互作用込みの値）
 compound cloth_at_periodic(t: f32, period: f32,
                   warmup_periods: i32,
                   cols: i32, rows: i32,
@@ -3946,6 +3967,13 @@ python3 tools/search.py examples/search_room.json
 # 出る。実例は椅子2脚を同時に置く6次元の
 # examples/search_two_chairs.scene + .json（同じ刻みの
 # グリッドなら約1,412万候補）。
+# シミュレーションを含む探索の実例は布パラメータの
+# examples/search_cloth.scene + .json（v1.30：bend／
+# wind_drag／gust／stiffness／damping の5次元、t=2.0 の
+# 裾形状目標。候補評価は fold を t=0 から積分するため
+# 中央値170ms/評価で、チェックポイントキャッシュは
+# 調整パラメータがキーに入るため候補間では効かない。
+# 費用は計画上限×1評価費用で事前に見積もる）
 
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結

@@ -1,0 +1,115 @@
+// Numeric search over cloth parameters (v1.30): tune a curtain
+// in a steady +Z wind with a transverse gust so that at t = 2.0
+// its hem billows to a target depth, lifts to a target height,
+// and still sways gently -- the ChatGPT-proposal trial of
+// searching simulation parameters (bend / wind_drag / gust /
+// stiffness / damping) against a target shape instead of
+// hand-iterating them. The parameters are scene parameters,
+// the target errors are named outputs, and tools/search.py
+// searches them against examples/search_cloth.json:
+//
+//   python3 tools/search.py examples/search_cloth.json
+//
+// The defaults below are the baked search result (see the
+// "search" note). Each candidate evaluation integrates the
+// fold simulation from t = 0 (480 steps of 11x8 particles,
+// 20 projection iterations), so this is the first search
+// whose evaluation cost is simulation-bound rather than
+// process-bound; the checkpoint cache cannot help across
+// candidates because the tuned parameters are part of its
+// key (a different cloth never resumes from another cloth's
+// state), only exact revisits are free -- and those the
+// search tool already deduplicates. Measured costs and the
+// cache check are in DESIGN.md v1.30.
+import "../lib/cloth.scene";
+import "../lib/segment.scene";
+
+scene(t: f32,
+      bend: f32 = 0.734858 in [0.0, 0.8],
+      wind_drag: f32 = 0.834207 in [0.05, 1.2],
+      gust: f32 = 3.0 in [0.0, 3.0],
+      stiffness: f32 = 0.850667 in [0.2, 1.0],
+      damping: f32 = 0.08 in [0.0, 0.08]) {
+  note "search"
+    "random strategy seed=1 samples=200 starts=4 refine<=96/start, 569 evaluations, objective err_billow+err_lift+0.5*err_level+2*err_sway at t=2.0, constraints max_strain<=0.02 kinetic<=0.08 min_y>=0.5; baked defaults bend=0.734858 wind_drag=0.834207 gust=3.0 stiffness=0.850667 damping=0.08, objective 0.0187 vs 0.114 at the pre-search guess";
+  note "search_cloth"
+    "curtain in +Z wind with gust; bend/wind_drag/gust/stiffness/damping tuned by numeric search against hem billow/lift/sway targets at t=2.0";
+  note "view.camera"
+    "azimuth=28 elevation=14 distance=4.2 target=0,1.05,0.1";
+  note "view.sun"
+    "azimuth=-40 elevation=38 color=1.15,1.05,0.9 ambient=0.35,0.38,0.45 ground=0.3,0.28,0.25";
+  note "view.sky" "top=0.35,0.5,0.72 bottom=0.75,0.76,0.78";
+
+  let cols = i32(11.0);
+  let rows = i32(8.0);
+  let width = 1.2;
+  let height = 0.9;
+
+  // curtain rod at y = 2.0 with end posts, floor below
+  let rod = segment(vec3(-0.75, 2.0, 0.0),
+                    vec3(0.75, 2.0, 0.0), 0.025, 0.025, 0.0);
+  let posts = collect k in range(2) {
+    let px = if k == 0 { 0.0 - 0.75 } else { 0.75 };
+    let seg = segment(vec3(px, 0.0, 0.0), vec3(px, 2.0, 0.0),
+                      0.025, 0.025, 0.0);
+    instances_one_material("rod", seg.m,
+      vec3(0.45, 0.46, 0.48), 1.0, 0.4)
+  };
+  instance instances_one_material("rod", rod.m,
+    vec3(0.45, 0.46, 0.48), 1.0, 0.4) + posts;
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.025, 0.0))
+      * mat4_scale(vec3(3.4, 0.05, 2.6)),
+    vec3(0.45, 0.44, 0.42), 1.0, 0.9);
+
+  let init = cloth_initial_xy(cols, rows, width, height,
+                              vec3(0.0, 2.0, 0.0), 0.0);
+  let c = cloth_at_tuned(t, cols, rows, width, height,
+                    init.pos, 1, vec3(0.0, 0.0, 0.0), 0.0, 0.0,
+                    0.0, bend, 0.0,
+                    vec3(0.4, 0.0, 2.6), wind_drag, gust, 1.1,
+                    0.0, stiffness, damping,
+                    vec3(0.62, 0.2, 0.14));
+  geometry "curtain" c.mesh;
+
+  // hem particles: bottom row is row 7, indices 77..87;
+  // center 82, corners 77 and 87
+  let hem_c = c.pos[82];
+  let hem_l = c.pos[77];
+  let hem_r = c.pos[87];
+
+  // target shape at t = 2.0: hem center billowed 0.34 m
+  // toward +Z, lifted so its height is 1.18 m (rest hem
+  // height 1.1 m), corners roughly level with each other,
+  // and mean kinetic energy near 0.008 (alive but gentle).
+  // A first, more demanding target (0.38 m / 1.22 m / 0.015)
+  // drove four of the five knobs to their range corners --
+  // the search reporting, in effect, that the target sat at
+  // the edge of the reachable set (DESIGN.md v1.30)
+  let err_billow = abs(hem_c.z - 0.34);
+  let err_lift = abs(hem_c.y - 1.18);
+  let err_level = abs(hem_l.y - hem_r.y)
+                + abs(hem_l.z - hem_r.z);
+  let err_sway = abs(c.kinetic - 0.008);
+
+  output "err_billow" err_billow;
+  output "err_lift" err_lift;
+  output "err_level" err_level;
+  output "err_sway" err_sway;
+  output "max_strain" c.max_strain;
+  output "kinetic" c.kinetic;
+  output "min_y" c.min_y;
+  output "hem_z" hem_c.z;
+  output "hem_y" hem_c.y;
+
+  assert "pins fixed"
+    c.pos[0].x == init.pos[0].x && c.pos[10].y == init.pos[10].y;
+  assert "strain bounded" c.max_strain < 0.03;
+  assert "above floor" c.min_y > 0.0;
+  // baked search result meets the target shape at t = 2.0
+  // (hem billow within 1 mm, lift within 2 cm, gentle sway)
+  assert "target shape at t=2"
+    t < 1.99 || t > 2.01
+      || (err_billow < 0.001 && err_lift < 0.02
+          && err_level < 0.001 && err_sway < 0.004);
+}

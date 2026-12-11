@@ -682,6 +682,7 @@ compound cloth_at_impl(t: f32, cols: i32, rows: i32,
                   wind: vec3, wind_drag: f32,
                   gust: f32, gust_freq: f32, gust_harmonic: f32,
                   self_friction: f32,
+                  stiffness: f32, damping: f32,
                   color: vec3)
     -> (mesh: geometry, pos: vec3[], prev: vec3[],
         max_strain: f32, kinetic: f32,
@@ -718,7 +719,7 @@ compound cloth_at_impl(t: f32, cols: i32, rows: i32,
                            + 1.3))
     } else { wind };
     cloth_step(state.pos, state.prev, cols, rows, rest_x, rest_y,
-               dt, 9.81, 0.01, 20, 1.0, pin_mode,
+               dt, 9.81, damping, 20, stiffness, pin_mode,
                sphere_c, sphere_r, floor_y, friction, bend,
                thickness, wind_i, wind_drag, self_friction)
   };
@@ -779,7 +780,64 @@ compound cloth_at(t: f32, cols: i32, rows: i32,
                        pin_mode, sphere_c, sphere_r, floor_y,
                        friction, bend, thickness,
                        wind, wind_drag, gust, gust_freq, 2.7,
-                       self_friction, color);
+                       self_friction, 1.0, 0.01, color);
+  return (mesh: r.mesh, pos: r.pos, prev: r.prev,
+          max_strain: r.max_strain, kinetic: r.kinetic,
+          min_sphere_gap: r.min_sphere_gap, min_y: r.min_y,
+          min_self_dist: r.min_self_dist, steps: r.steps);
+}
+
+// cloth_at with the solver knobs exposed (v1.30): stiffness
+// scales each Jacobi projection pass (1 = full average, lower
+// is softer / stretchier) and damping is the fraction of
+// velocity removed per step. cloth_at fixes them at 1.0 /
+// 0.01 so ordinary scenes state only scene properties; this
+// variant exists for authoring-time parameter search
+// (examples/search_cloth.scene), where the solver knobs are
+// part of what is being tuned against a target shape. The
+// tuned values are still authoring knobs, not measured
+// material constants -- stiffness interacts with the fixed
+// 20 iterations, so the same cloth at another iteration count
+// would want a different value.
+compound cloth_at_tuned(t: f32, cols: i32, rows: i32,
+                  width: f32, height: f32, initial: vec3[],
+                  pin_mode: i32,
+                  sphere_c: vec3, sphere_r: f32, floor_y: f32,
+                  friction: f32, bend: f32, thickness: f32,
+                  wind: vec3, wind_drag: f32,
+                  gust: f32, gust_freq: f32,
+                  self_friction: f32,
+                  stiffness: f32, damping: f32,
+                  color: vec3)
+    -> (mesh: geometry, pos: vec3[], prev: vec3[],
+        max_strain: f32, kinetic: f32,
+        min_sphere_gap: f32, min_y: f32, min_self_dist: f32,
+        steps: i32) {
+  require "cloth grid at least 2x2" cols >= 2 && rows >= 2;
+  require "cloth size positive" width > 0.0 && height > 0.0;
+  require "cloth initial length matches grid"
+    i32(array_len(initial)) == cols * rows;
+  require "cloth pin_mode is 0, 1, 2 or 3"
+    pin_mode >= 0 && pin_mode <= 3;
+  require "cloth friction non-negative" friction >= 0.0;
+  require "cloth bend in [0, 1]" bend >= 0.0 && bend <= 1.0;
+  require "cloth thickness non-negative" thickness >= 0.0;
+  require "cloth wind_drag non-negative" wind_drag >= 0.0;
+  require "cloth gust non-negative" gust >= 0.0;
+  require "cloth gust_freq non-negative" gust_freq >= 0.0;
+  require "cloth self_friction in [0, 1]"
+    self_friction >= 0.0 && self_friction <= 1.0;
+  require "cloth self_friction needs thickness"
+    self_friction == 0.0 || thickness > 0.0;
+  require "cloth stiffness in (0, 1]"
+    stiffness > 0.0 && stiffness <= 1.0;
+  require "cloth damping in [0, 1)"
+    damping >= 0.0 && damping < 1.0;
+  let r = cloth_at_impl(t, cols, rows, width, height, initial,
+                       pin_mode, sphere_c, sphere_r, floor_y,
+                       friction, bend, thickness,
+                       wind, wind_drag, gust, gust_freq, 2.7,
+                       self_friction, stiffness, damping, color);
   return (mesh: r.mesh, pos: r.pos, prev: r.prev,
           max_strain: r.max_strain, kinetic: r.kinetic,
           min_sphere_gap: r.min_sphere_gap, min_y: r.min_y,
@@ -845,17 +903,17 @@ compound cloth_at_periodic(t: f32, period: f32,
                   height, initial, pin_mode, sphere_c,
                   sphere_r, floor_y, friction, bend, thickness,
                   wind, wind_drag, gust, gust_freq, 3.0,
-                  self_friction, color);
+                  self_friction, 1.0, 0.01, color);
   let start = cloth_at_impl(warm, cols, rows, width, height,
                   initial, pin_mode, sphere_c, sphere_r,
                   floor_y, friction, bend, thickness,
                   wind, wind_drag, gust, gust_freq, 3.0,
-                  self_friction, color);
+                  self_friction, 1.0, 0.01, color);
   let end = cloth_at_impl(warm + period, cols, rows, width,
                   height, initial, pin_mode, sphere_c,
                   sphere_r, floor_y, friction, bend, thickness,
                   wind, wind_drag, gust, gust_freq, 3.0,
-                  self_friction, color);
+                  self_friction, 1.0, 0.01, color);
   let seam = fold i in range(cols * rows) from 0.0 as acc {
     max(acc, max(length(end.pos[i] - start.pos[i]),
                  length(end.prev[i] - start.prev[i])))

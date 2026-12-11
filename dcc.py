@@ -52,14 +52,43 @@ def _run(cmd):
     return r
 
 
+def _runtime_bitcode(workdir, runtime_bytes):
+    """runtime.c as LLVM bitcode, cached by content hash.
+
+    Compiling runtime.c at -O2 takes ~0.9s; that is a
+    once-per-runtime.c cost, not per scene, so it lives in the
+    build cache next to the per-scene entries."""
+    key = hashlib.sha256(runtime_bytes).hexdigest()[:16]
+    bc = os.path.join(workdir, "cache", f"runtime-{key}.bc")
+    if not os.path.exists(bc):
+        os.makedirs(os.path.dirname(bc), exist_ok=True)
+        tmp = bc + ".tmp"
+        _run([os.path.join(LLVM_BIN, "clang"), "-O2", "-emit-llvm",
+              "-c", RUNTIME_C, "-o", tmp])
+        os.replace(tmp, bc)
+    return bc
+
+
 def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
-          base_dir=None, filename="<scene>"):
+          base_dir=None, filename="<scene>", lto=True):
     """Compile scene source to an executable. Returns dict of artifacts.
 
     Build cache: keyed by hash of (root source, every imported file's
-    source, runtime.c, compiler sources, opt level). If the cached
-    executable exists, compilation is skipped entirely -- the
+    source, runtime.c, compiler sources, opt level, pipeline). If the
+    cached executable exists, compilation is skipped entirely -- the
     incremental-evaluation seed at whole-program granularity.
+
+    Pipeline (v0.66): with lto=True (default) the runtime is linked
+    as LLVM bitcode and the whole program -- scene IR + runtime C --
+    is optimized together (internalize + opt), so the runtime
+    boundary dissolves the same way compound boundaries do: small
+    rt_* functions inline into scene code and unused runtime code is
+    dead-stripped. Measured in tools/lto_experiment.py: cloth
+    evaluation ~3.5x faster, executable ~1/3 the size, stdout
+    byte-identical, backend compile ~0.2s longer per scene (build
+    cache hits unaffected). lto=False restores the pre-v0.66
+    pipeline (scene IR optimized alone, runtime.c compiled
+    separately by clang) for comparison/debugging.
     """
     os.makedirs(workdir, exist_ok=True)
     # Resolve imports first so their contents enter the cache key;
@@ -77,6 +106,7 @@ def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
         h.update(path.encode())
         h.update(sources[path].encode())
     h.update(runtime_bytes + compiler_bytes + opt_level.encode())
+    h.update(b"lto-internalize" if lto else b"separate-runtime")
     key = h.hexdigest()[:16]
     cache_dir = os.path.join(workdir, "cache", key)
     cached_exe = os.path.join(cache_dir, "scene")
@@ -91,15 +121,36 @@ def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
     asm_path = os.path.join(cache_dir, "scene.s")
     with open(ir_path, "w") as f:
         f.write(ir)
-    _run([os.path.join(LLVM_BIN, "opt"), opt_level, ir_path, "-o", bc_path])
-    _run([os.path.join(LLVM_BIN, "opt"), opt_level, "-S", ir_path,
-          "-o", opt_ir_path])
-    _run([os.path.join(LLVM_BIN, "llc"), "-relocation-model=pic",
-          bc_path, "-o", asm_path])
-    _run([os.path.join(LLVM_BIN, "clang"), asm_path, RUNTIME_C,
-          "-o", cached_exe, "-lm"])
+    if lto:
+        # Whole-program optimization: link scene IR with the runtime
+        # bitcode, internalize everything except main (the native
+        # executable's only entry; the Wasm pipeline keeps its own
+        # dcc_* exports), then the usual opt pipeline. opt_ir is
+        # the whole-program IR the boundary-erasure test reads.
+        linked_path = os.path.join(cache_dir, "linked.bc")
+        _run([os.path.join(LLVM_BIN, "llvm-link"), ir_path,
+              _runtime_bitcode(workdir, runtime_bytes),
+              "-o", linked_path])
+        _run([os.path.join(LLVM_BIN, "opt"),
+              "-passes=internalize,default<O2>",
+              "-internalize-public-api-list=main",
+              "-S", linked_path, "-o", opt_ir_path])
+        _run([os.path.join(LLVM_BIN, "llc"), "-relocation-model=pic",
+              opt_ir_path, "-o", asm_path])
+        _run([os.path.join(LLVM_BIN, "clang"), asm_path,
+              "-o", cached_exe, "-lm"])
+    else:
+        _run([os.path.join(LLVM_BIN, "opt"), opt_level, ir_path,
+              "-o", bc_path])
+        _run([os.path.join(LLVM_BIN, "opt"), opt_level, "-S", ir_path,
+              "-o", opt_ir_path])
+        _run([os.path.join(LLVM_BIN, "llc"), "-relocation-model=pic",
+              bc_path, "-o", asm_path])
+        _run([os.path.join(LLVM_BIN, "clang"), asm_path, RUNTIME_C,
+              "-o", cached_exe, "-lm"])
     _run(["cp", cached_exe, out_exe])
-    return {"cached": False, "key": key, "ir": ir_path, "opt_ir": opt_ir_path}
+    return {"cached": False, "key": key, "ir": ir_path,
+            "opt_ir": opt_ir_path}
 
 
 def _part_aabb(m):
@@ -234,6 +285,7 @@ def main(argv):
         print("usage: dcc.py (build|run|emit-ir) <scene-file> [-o <exe>] "
               "[--time <t>] [--frames <n> --dt <dt>] "
               "[--param name=value]... [--list-params] [--summary] "
+              "[--no-lto] "
               "[--check-overlap] [--overlap-ignore <name,...>] "
               "[--overlap-eps <eps>] [--overlap-by-path <depth>] "
               "[--sim-stats] [--no-sim-cache] [--arena-stats]",
@@ -297,7 +349,7 @@ def main(argv):
             base = os.path.splitext(os.path.basename(scene_file))[0]
             out_exe = os.path.join(workdir, base)
         info = build(src, out_exe, workdir, base_dir=base_dir,
-                     filename=scene_file)
+                     filename=scene_file, lto="--no-lto" not in rest)
         print(f"built {out_exe} ({'cache hit' if info['cached'] else 'compiled'})",
               file=sys.stderr)
         if cmd == "run":

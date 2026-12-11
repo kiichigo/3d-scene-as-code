@@ -8,10 +8,10 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.65、2026-12-11）
+## 現在地（v0.66、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン65件（v0.1〜v0.65）を積んだ時点の整理。
+マイルストーン66件（v0.1〜v0.66）を積んだ時点の整理。
 
 - 型：`f32` / `i32` / `bool` / `vec3` / `mat4` /
   `frame`（剛体接続フレーム、v0.60）/ `instances` /
@@ -48,6 +48,11 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
   単一HTMLのブラウザプレイグラウンドも生成できる
   （Wasm base64埋め込み＋シーン引数メタデータから自動生成
   するスライダーUI＋Canvas 2D等角投影プレビュー。v0.65）。
+  ネイティブビルドはランタイムCもビットコードでリンクし
+  全体を最適化する（LTO＋internalize、v0.66）：rt_* 境界も
+  コンパウンド境界と同じく溶け、未使用ランタイムは落ちる
+  （実行ファイル約1/3、布評価約3.4倍、出力バイト一致。
+  旧経路は --no-lto）。
 - 記述しやすさの実験1〜6を実施（仕様書のみでの新規作成、
   他人のシーンの部分修正、カフェ店内の新規制作、
   複数エージェントの並行制作と統合、新機能を使った既存
@@ -473,7 +478,9 @@ scene {
 ## 構成
 
 - `dcc/` — コンパイラ（lexer / parser / checker / codegen）
-- `dcc.py` — ドライバ（IR生成→opt→llc→clang、ビルドキャッシュ付き）
+- `dcc.py` — ドライバ（IR生成→ランタイムビットコードと
+  llvm-link→internalize+opt→llc→clang、ビルドキャッシュ付き。
+  --no-lto で旧経路）
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / room / wall / mechanism /
@@ -508,6 +515,8 @@ scene {
   （グループ＋頂点平均スムース法線）
 - `tools/bench.py` — 性能計測（コンパイル内訳・実行・RSS・
   出力サイズ・collectスケーリング。v0.33）
+- `tools/lto_experiment.py` — LTO経路の比較計測（現行／
+  runtime-o2／lto／lto-internalize。v0.66で既定採用）
 - `tools/export_ply.py` — 3DGS形式PLYエクスポート
   （logit opacity / log scale / SH DC色 / クォータニオン回転）
 - `tools/wasm/` — Wasm評価（freestanding wasm32モジュール化、

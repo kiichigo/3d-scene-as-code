@@ -23,6 +23,7 @@
 import "../lib/ground.scene";
 import "../lib/parts.scene";
 import "../lib/raycast.scene";
+import "../lib/camera.scene";
 
 // ---------- small authoring helpers ----------
 
@@ -725,7 +726,23 @@ compound manhole() -> (mesh: geometry) {
 
 // ---------- scene ----------
 
-scene {
+// Camera composition search (v1.29): the cam_* parameters
+// are the view.camera values, searched by tools/search.py
+// against experiments/exp_n_street_corner_camera.json. The
+// subject is the cafe bounds; the desired composition puts
+// its projected centre right of frame centre, slightly above
+// the middle, filling about 0.78 of the frame height (NDC
+// extent, 2.0 = full height) at 4:3, with the crossing kept
+// inside the frame. Defaults and the view.camera note below
+// are the baked search result; the geometry itself does not
+// depend on these parameters, only the published projection
+// measurements do.
+scene(cam_azimuth: f32 = 34.410679 in [10.0, 50.0],
+      cam_elevation: f32 = 20.001989 in [8.0, 32.0],
+      cam_distance: f32 = 36.059384 in [20.0, 48.0],
+      cam_fov: f32 = 38.093768 in [26.0, 54.0],
+      cam_target_x: f32 = 5.441591 in [0.0, 7.0],
+      cam_target_z: f32 = -4.338873 in [-7.0, 0.0]) {
   let walk_y = 0.17;
 
   let road_parts = instances_prefix(roads().parts, "street/roads");
@@ -851,6 +868,43 @@ scene {
   instance all_inst;
   geometry "street_mesh" all_geo;
 
+  // --- camera composition measurements (v1.29) ---
+  // Projection of the cafe AABB and the crossing centre under
+  // the cam_* parameters, published by name for the search.
+  // Occlusion is not measured here (lib/camera): the cafe is
+  // on the far side and the near side stays low by layout.
+  let cam_target = vec3(cam_target_x, 2.8, cam_target_z);
+  let cam_subject = camera_project_bounds(
+    cam_azimuth, cam_elevation, cam_distance, cam_target,
+    cam_fov, 1.3333334,
+    instances_bounds_min(cafe_parts),
+    instances_bounds_max(cafe_parts));
+  let cam_crossing = camera_project_point(
+    cam_azimuth, cam_elevation, cam_distance, cam_target,
+    cam_fov, 1.3333334, vec3(0.0, 0.02, 0.0));
+  let cam_eye = camera_eye(cam_azimuth, cam_elevation,
+                           cam_distance, cam_target).eye;
+  let cam_center_dx = cam_subject.center_x - 0.34;
+  let cam_center_dy = cam_subject.center_y - 0.06;
+  let cam_center_err = sqrt(cam_center_dx * cam_center_dx
+                            + cam_center_dy * cam_center_dy);
+  let cam_size_err = abs(cam_subject.height - 0.78);
+  let cam_crossing_margin = 0.94
+    - max(abs(cam_crossing.x), abs(cam_crossing.y));
+  let cam_angle_pref = abs(cam_azimuth - 30.0) / 30.0
+    + abs(cam_elevation - 19.0) / 20.0;
+  output "cam_center_x" cam_subject.center_x;
+  output "cam_center_y" cam_subject.center_y;
+  output "cam_width" cam_subject.width;
+  output "cam_height" cam_subject.height;
+  output "cam_margin" cam_subject.margin;
+  output "cam_min_depth" cam_subject.min_depth;
+  output "cam_center_err" cam_center_err;
+  output "cam_size_err" cam_size_err;
+  output "cam_crossing_margin" cam_crossing_margin;
+  output "cam_eye_y" cam_eye.y;
+  output "cam_angle_pref" cam_angle_pref;
+
   output instances_count(all_inst);
   output geometry_face_count(all_geo);
   output instances_count(all_inst) * 12.0 + geometry_face_count(all_geo);
@@ -863,10 +917,11 @@ scene {
   note "crossing" "zebra crossings on all four arms with stop lines; dashes stop clear of the zebras";
   note "diorama" "the block is cut at x/z = +-14 m; road ends are a deliberate slice, not a horizon";
   note "lights/lamp1" "role" "emissive bulb over the crossing corner";
-  // presentation intent (v1.23 view notes; added after the
-  // experiment, whose render used these camera values as flags):
+  // presentation intent (v1.23 view notes; camera values
+  // searched and baked in v1.29, see the search note):
   // late-afternoon sun so the emissive lamps/sign read
-  note "view.camera" "azimuth=30 elevation=19 distance=36 target=0,2.5,0";
+  note "search" "camera searched by tools/search.py against experiments/exp_n_street_corner_camera.json: random strategy over azimuth/elevation/distance/fov/target_x/target_z, cafe centre desired (0.34, 0.06) and height 0.78 at 4:3, constraints cafe margin>=0.04, crossing margin>=0.04, min_depth>=5, eye_y>=3, objective center_err + size_err + 0.08*angle_pref; cam_* defaults and the view.camera note are the baked result";
+  note "view.camera" "azimuth=34.410679 elevation=20.001989 distance=36.059384 target=5.441591,2.8,-4.338873 fov=38.093768";
   note "view.sun" "azimuth=-55 elevation=32 color=1.25,1.0,0.78 ambient=0.32,0.38,0.5 ground=0.28,0.25,0.22";
   note "view.sky" "top=0.3,0.45,0.7 bottom=0.72,0.74,0.76";
 
@@ -967,6 +1022,18 @@ scene {
     geometry_instances_penetration(sign_g, office_parts) <= 0.0001;
   assert "lamp1 vs tree1: no penetration"
     geometry_penetration(lamp1_g, tree1_g) <= 0.0001;
+
+  // --- searched camera composition (v1.29) ---
+  assert "cafe inside frame with margin"
+    cam_subject.margin >= 0.04;
+  assert "crossing inside frame with margin"
+    cam_crossing_margin >= 0.04;
+  assert "cafe centre near desired composition"
+    cam_center_err < 0.01;
+  assert "cafe height near desired composition"
+    cam_size_err < 0.01;
+  assert "camera above street level" cam_eye.y >= 3.0;
+  assert "cafe in front of camera" cam_subject.min_depth >= 5.0;
 
   // --- face budget: boxes at 12 faces each plus mesh faces.
   // 20k keeps the raytraced render in the seconds range while

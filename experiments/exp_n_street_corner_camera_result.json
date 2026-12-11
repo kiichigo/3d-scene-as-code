@@ -1,0 +1,306 @@
+{
+  "status": "feasible",
+  "scene": "experiments/exp_n_street_corner.scene",
+  "strategy": {
+    "method": "random",
+    "seed": 1,
+    "samples": 420,
+    "starts": 4,
+    "refine_evaluations_per_start": 144,
+    "planned_max_evaluations": 996
+  },
+  "best": {
+    "params": {
+      "cam_azimuth": 34.41067857588315,
+      "cam_distance": 36.05938383937189,
+      "cam_elevation": 20.001988987761152,
+      "cam_fov": 38.09376779723437,
+      "cam_target_x": 5.441591040485729,
+      "cam_target_z": -4.338872682996161
+    },
+    "objective": 0.016963240701000002,
+    "total_violation": 0.0,
+    "constraints": [
+      {
+        "output": "cam_margin",
+        "op": ">=",
+        "value": 0.04,
+        "actual": 0.358669341,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "cam_crossing_margin",
+        "op": ">=",
+        "value": 0.04,
+        "actual": 0.527279973,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "cam_min_depth",
+        "op": ">=",
+        "value": 5.0,
+        "actual": 30.9406853,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "cam_eye_y",
+        "op": ">=",
+        "value": 3.0,
+        "actual": 15.1342115,
+        "violation": 0.0,
+        "satisfied": true
+      }
+    ],
+    "assert_failures": 0
+  },
+  "top": [
+    {
+      "params": {
+        "cam_azimuth": 34.41067857588315,
+        "cam_distance": 36.05938383937189,
+        "cam_elevation": 20.001988987761152,
+        "cam_fov": 38.09376779723437,
+        "cam_target_x": 5.441591040485729,
+        "cam_target_z": -4.338872682996161
+      },
+      "objective": 0.016963240701000002,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "cam_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.358669341,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_crossing_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.527279973,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_min_depth",
+          "op": ">=",
+          "value": 5.0,
+          "actual": 30.9406853,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_eye_y",
+          "op": ">=",
+          "value": 3.0,
+          "actual": 15.1342115,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "cam_azimuth": 34.28567857588315,
+        "cam_distance": 36.05938383937189,
+        "cam_elevation": 20.001988987761152,
+        "cam_fov": 38.09376779723437,
+        "cam_target_x": 5.441591040485729,
+        "cam_target_z": -4.338872682996161
+      },
+      "objective": 0.017073409059,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "cam_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.35937202,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_crossing_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.527185559,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_min_depth",
+          "op": ">=",
+          "value": 5.0,
+          "actual": 30.954155,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_eye_y",
+          "op": ">=",
+          "value": 3.0,
+          "actual": 15.1342115,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "cam_azimuth": 34.16067857588315,
+        "cam_distance": 36.05938383937189,
+        "cam_elevation": 20.126988987761152,
+        "cam_fov": 38.09376779723437,
+        "cam_target_x": 5.441591040485729,
+        "cam_target_z": -4.338872682996161
+      },
+      "objective": 0.017198286069,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "cam_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.35988915,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_crossing_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.527162075,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_min_depth",
+          "op": ">=",
+          "value": 5.0,
+          "actual": 30.9615555,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_eye_y",
+          "op": ">=",
+          "value": 3.0,
+          "actual": 15.208107,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "cam_azimuth": 34.16067857588315,
+        "cam_distance": 36.05938383937189,
+        "cam_elevation": 20.001988987761152,
+        "cam_fov": 38.09376779723437,
+        "cam_target_x": 5.441591040485729,
+        "cam_target_z": -4.338872682996161
+      },
+      "objective": 0.0174224278,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "cam_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.360076785,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_crossing_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.527093232,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_min_depth",
+          "op": ">=",
+          "value": 5.0,
+          "actual": 30.9676456,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_eye_y",
+          "op": ">=",
+          "value": 3.0,
+          "actual": 15.1342115,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "cam_azimuth": 34.28567857588315,
+        "cam_distance": 36.05938383937189,
+        "cam_elevation": 20.126988987761152,
+        "cam_fov": 38.09376779723437,
+        "cam_target_x": 5.441591040485729,
+        "cam_target_z": -4.370122682996161
+      },
+      "objective": 0.017671843203999997,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "cam_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.359800637,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_crossing_margin",
+          "op": ">=",
+          "value": 0.04,
+          "actual": 0.525932431,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_min_depth",
+          "op": ">=",
+          "value": 5.0,
+          "actual": 30.9238319,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "cam_eye_y",
+          "op": ">=",
+          "value": 3.0,
+          "actual": 15.208107,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    }
+  ],
+  "evaluations": 992,
+  "sample_evaluations": 420,
+  "refine_evaluations": 572,
+  "starts_used": 4,
+  "feasible_count": 868,
+  "evaluation_errors": 0,
+  "elapsed_s": 31.71411540300005,
+  "eval_ms_median": 31.16102800004228,
+  "stop_reason": "random samples + 4-start coordinate refinement exhausted (3 start(s) hit the refine budget)",
+  "note": "bake best.params into the scene and keep the search conditions as note/assert"
+}

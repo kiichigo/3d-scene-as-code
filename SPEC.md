@@ -3727,6 +3727,45 @@ compound aligned_on_mesh(mesh: geometry,
         normal: vec3, path: path)
     // aligned_on の geometry 版
 
+// lib/camera.scene — カメラ投影の測定（v1.29）。
+// view.camera note は提示意図の宣言だが、その値で対象が
+// 画面のどこに・どの大きさで写るかは従来シーン側で測れ
+// なかった。ここは render.py と同じ規約（方位/仰角/画角は
+// 度、方位0は注視点の +Z 側、正で +X 側へ、画角は垂直、
+// aspect は幅/高さ）で投影を通常の数値として返す lib 定型
+// で、言語機能でも組み込みでもない。画面座標は NDC 様
+// （x 右・y 上・画面端 ±1）、width/height はその単位の
+// 全幅（2.0 で画面いっぱい）、margin は 1-max(|x|,|y|)
+// （負は画面外）。カメラパラメータを scene 引数にして
+// 中心・大きさ・margin を名前付き output で公開すれば、
+// tools/search.py で構図そのものを探索でき、結果を
+// 既定値と view.camera note に焼き込める（実例：街角
+// シーンと experiments/exp_n_street_corner_camera.json）。
+// 遮蔽は測らない（中心・大きさ・画面内でも手前の部品に
+// 隠れうる。必要ならレイキャストで別途言う）
+compound camera_eye(azimuth: f32, elevation: f32,
+                    distance: f32, target: vec3)
+    -> (eye: vec3)
+    // view.camera 規約の視点位置。distance <= 0 は require
+compound camera_project_point(azimuth: f32, elevation: f32,
+                              distance: f32, target: vec3,
+                              fov: f32, aspect: f32,
+                              point: vec3)
+    -> (x: f32, y: f32, depth: f32)
+    // 1点の投影。depth は前方軸距離（m、正がカメラ前方）。
+    // 視点面以後の点は分母クランプで x/y が有限に飽和し、
+    // depth が真実を返す（棄却は depth への制約で行う）
+compound camera_project_bounds(azimuth: f32, elevation: f32,
+                               distance: f32, target: vec3,
+                               fov: f32, aspect: f32,
+                               bounds_min: vec3,
+                               bounds_max: vec3)
+    -> (center_x: f32, center_y: f32, width: f32,
+        height: f32, margin: f32, min_depth: f32)
+    // AABB 8頂点の投影範囲（対象グループの
+    // instances_bounds_min/max 等を渡す）。シルエットでなく
+    // 箱の画面フットプリントなので margin は保守的
+
 ## 最小の実例
 
 ```text

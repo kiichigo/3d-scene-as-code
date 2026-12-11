@@ -3654,3 +3654,31 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
 - 検証追加：探索検証33→54件（標本の層被覆・再現性・
   計画上限、宣言検証、6次元実走と再現性、
   infeasible_in_samples）。言語・ランタイム無変更。
+
+## v1.29 カメラ構図の探索（2026-12-12）
+
+- 新規 `lib/camera.scene`：camera_eye /
+  camera_project_point / camera_project_bounds。
+  render.py の view.camera 規約（度・方位0は+Z側・垂直
+  画角）で投影をNDC様座標の数値として返す lib 定型
+  （言語機能・組み込みの追加なし）。AABB 8頂点投影で
+  中心・幅・高さ・margin・最小深度を返し、視点面以後の
+  点は分母クランプで有限に飽和させ depth で棄却する。
+  遮蔽は測らない（必要ならレイキャストで別途）。
+- 街角シーン（実験13）に cam_* scene 引数（方位・仰角・
+  距離・画角・注視点x/z）と投影の名前付き output
+  （cam_center_x/y・cam_width/height・cam_margin・
+  cam_center_err・cam_size_err・cam_crossing_margin・
+  cam_eye_y 等）を追加。カフェ中心NDC (0.34, 0.06)・
+  高さ0.78・4:3、交差点も画面内、という構図を
+  experiments/exp_n_street_corner_camera.json の宣言で
+  random 探索（標本420＋4開始精密化）：992評価・31.7秒、
+  objective 0.0170（中心誤差0.0009・大きさ誤差0.0003）。
+  結果を cam_* 既定値と view.camera note に焼き込み、
+  条件は search note と assert（誤差 < 0.01 等）に残した。
+  結果JSONは exp_n_street_corner_camera_result.json。
+  レンダ目視で意図通りの構図を確認。
+- 検証追加：言語テスト317→318ケース（131_camera_
+  projection：解析値で投影規約を固定）、探索検証54→59件
+  （縮小版カメラ探索の実走：実行可能・objective・制約・
+  評価上限・assert）。SPEC に lib/camera の節を追加。

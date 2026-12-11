@@ -1,0 +1,54 @@
+// Camera projection measurements (v1.29, lib/camera):
+// analytic values under render.py's view.camera convention.
+// Azimuth/elevation 0 puts the eye at target + (0, 0, dist);
+// fov 90 makes tan(fov/2) = 1, so the arithmetic is exact.
+import "../../lib/camera.scene";
+
+scene {
+  let eye = camera_eye(0.0, 0.0, 10.0, vec3(1.0, 2.0, 3.0));
+  output eye.eye;
+
+  let p = camera_project_point(0.0, 0.0, 10.0,
+                               vec3(0.0, 0.0, 0.0), 90.0, 2.0,
+                               vec3(1.0, 2.0, 0.0));
+  output p.x;
+  output p.y;
+  output p.depth;
+
+  let q = camera_project_point(0.0, 0.0, 10.0,
+                               vec3(0.0, 0.0, 0.0), 90.0, 2.0,
+                               vec3(0.0 - 2.0, 0.0 - 1.0, 5.0));
+  output q.x;
+  output q.y;
+  output q.depth;
+
+  // Azimuth 90: eye on +X looking back, screen right is -Z.
+  let r = camera_project_point(90.0, 0.0, 10.0,
+                               vec3(0.0, 0.0, 0.0), 90.0, 1.0,
+                               vec3(0.0, 2.0, 3.0));
+  output r.x;
+  output r.y;
+  output r.depth;
+
+  let b = camera_project_bounds(0.0, 0.0, 10.0,
+                                vec3(0.0, 0.0, 0.0), 90.0, 2.0,
+                                vec3(0.0 - 1.0, 0.0 - 0.5,
+                                     0.0 - 1.0),
+                                vec3(2.0, 1.5, 1.0));
+  output b.center_x;
+  output b.center_y;
+  output b.width;
+  output b.height;
+  output b.margin;
+  output b.min_depth;
+
+  // Behind the eye plane: depth reports the truth (negative)
+  // while x/y stay finite through the clamped denominator.
+  let behind = camera_project_point(0.0, 0.0, 10.0,
+                                    vec3(0.0, 0.0, 0.0),
+                                    90.0, 1.0,
+                                    vec3(0.0, 0.0, 20.0));
+  output behind.depth;
+  assert "behind-camera projection stays finite"
+    abs(behind.x) < 1000000.0 && abs(behind.y) < 1000000.0;
+}

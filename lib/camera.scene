@@ -1,0 +1,149 @@
+// Library: camera projection measurements (v1.29).
+//
+// The view.camera note (v1.23) declares presentation intent,
+// but until now nothing in the scene could measure where a
+// subject lands in that camera's frame, so choosing the note
+// values was hand iteration against renders. These compounds
+// publish the projection as ordinary numbers: a scene can
+// expose subject centre / size / frame margin as named
+// outputs, assert the baked composition, and hand the camera
+// parameters to tools/search.py as scene parameters
+// (authoring-time search, v1.25) instead of guessing angles.
+//
+// Conventions are exactly render.py's view.camera convention:
+// azimuth/elevation/fov in degrees, azimuth 0 puts the eye on
+// +Z from the target and positive azimuth moves it toward +X,
+// elevation is the eye height angle, distance is metres from
+// target to eye, fov is the vertical field of view, and
+// aspect is width / height. Screen coordinates are NDC-like:
+// x right, y up, both in [-1, 1] at the frame edges. Width
+// and height of a projected bounds are full extents in those
+// units (2.0 would fill the frame), centre is their midpoint,
+// and margin is 1 - max(|x|, |y|) over the bounds corners
+// (negative when a corner leaves the frame).
+//
+// This is a lib idiom, not a language feature or a builtin:
+// the semantics are plain arithmetic over values the author
+// owns, and the renderer remains the only consumer of the
+// view note itself. The projection here must agree with
+// render.py; the language test case pins analytic values and
+// the street-corner search scene pins a real composition.
+//
+// Occlusion is deliberately not measured: a subject can be
+// centred, sized and inside the frame yet hidden behind
+// another part. Raycast queries (v1.24) are the tool for
+// that question; composition search constraints that need
+// visibility should say so with a raycast, not assume the
+// projection implies it.
+
+// Eye position for the view.camera convention.
+compound camera_eye(azimuth: f32, elevation: f32,
+                    distance: f32, target: vec3)
+    -> (eye: vec3) {
+  require "camera distance > 0" distance > 0.0;
+  let az = azimuth * 0.017453292519943295;
+  let el = elevation * 0.017453292519943295;
+  let view_dir = vec3(cos(el) * sin(az), sin(el),
+                      cos(el) * cos(az));
+  return target + view_dir * distance;
+}
+
+// Project one point. depth is metres along the forward axis
+// (positive in front of the eye). For a point at or behind
+// the eye plane the screen coordinates saturate through a
+// clamped denominator instead of diverging: the magnitudes
+// stay finite so search ranking remains readable, and
+// min_depth / depth is the constraint that rejects such
+// candidates, not the saturated x/y.
+compound camera_project_point(azimuth: f32, elevation: f32,
+                              distance: f32, target: vec3,
+                              fov: f32, aspect: f32,
+                              point: vec3)
+    -> (x: f32, y: f32, depth: f32) {
+  require "camera fov in (0, 180)" fov > 0.0 && fov < 180.0;
+  require "camera aspect > 0" aspect > 0.0;
+  let eye = camera_eye(azimuth, elevation, distance,
+                       target).eye;
+  let az = azimuth * 0.017453292519943295;
+  let el = elevation * 0.017453292519943295;
+  let fwd = vec3(0.0 - cos(el) * sin(az), 0.0 - sin(el),
+                 0.0 - cos(el) * cos(az));
+  // render.py: right = normalize(cross(fwd, +Y)), with +X as
+  // the fallback when looking straight up or down.
+  let right_raw = cross(fwd, vec3(0.0, 1.0, 0.0));
+  let right = if length(right_raw) > 0.000000001 {
+    normalize(right_raw)
+  } else {
+    vec3(1.0, 0.0, 0.0)
+  };
+  let up = cross(right, fwd);
+  let rel = point - eye;
+  let depth = dot(rel, fwd);
+  let denom = max(depth, 0.001)
+    * tan(fov * 0.008726646259971648);
+  return (x: dot(rel, right) / (denom * aspect),
+          y: dot(rel, up) / denom,
+          depth: depth);
+}
+
+// Fold state for camera_project_bounds: projected extents
+// and nearest corner depth so far.
+compound camera_bounds_state(min_x: f32, max_x: f32,
+                             min_y: f32, max_y: f32,
+                             min_depth: f32)
+    -> (min_x: f32, max_x: f32, min_y: f32, max_y: f32,
+        min_depth: f32) {
+  return (min_x: min_x, max_x: max_x, min_y: min_y,
+          max_y: max_y, min_depth: min_depth);
+}
+
+// Project an axis-aligned bounds (the subject's AABB, e.g.
+// instances_bounds_min/max of a provenance group). All eight
+// corners are projected, so width/height/centre describe the
+// screen footprint of the box, not of the visible silhouette
+// inside it -- the right granularity for framing, and the
+// reason margin is conservative for rotated or sparse parts.
+compound camera_project_bounds(azimuth: f32, elevation: f32,
+                               distance: f32, target: vec3,
+                               fov: f32, aspect: f32,
+                               bounds_min: vec3,
+                               bounds_max: vec3)
+    -> (center_x: f32, center_y: f32, width: f32,
+        height: f32, margin: f32, min_depth: f32) {
+  require "bounds_min <= bounds_max"
+    bounds_min.x <= bounds_max.x
+      && bounds_min.y <= bounds_max.y
+      && bounds_min.z <= bounds_max.z;
+  let corners = [
+    vec3(bounds_min.x, bounds_min.y, bounds_min.z),
+    vec3(bounds_min.x, bounds_min.y, bounds_max.z),
+    vec3(bounds_min.x, bounds_max.y, bounds_min.z),
+    vec3(bounds_min.x, bounds_max.y, bounds_max.z),
+    vec3(bounds_max.x, bounds_min.y, bounds_min.z),
+    vec3(bounds_max.x, bounds_min.y, bounds_max.z),
+    vec3(bounds_max.x, bounds_max.y, bounds_min.z),
+    vec3(bounds_max.x, bounds_max.y, bounds_max.z)];
+  let first = camera_project_point(azimuth, elevation,
+                                   distance, target, fov,
+                                   aspect, corners[0]);
+  let s = fold k in range(7) from camera_bounds_state(
+      first.x, first.x, first.y, first.y, first.depth)
+      as state {
+    let p = camera_project_point(azimuth, elevation,
+                                 distance, target, fov,
+                                 aspect, corners[k + 1]);
+    camera_bounds_state(min(state.min_x, p.x),
+                        max(state.max_x, p.x),
+                        min(state.min_y, p.y),
+                        max(state.max_y, p.y),
+                        min(state.min_depth, p.depth))
+  };
+  let extent = max(max(abs(s.min_x), abs(s.max_x)),
+                   max(abs(s.min_y), abs(s.max_y)));
+  return (center_x: (s.min_x + s.max_x) * 0.5,
+          center_y: (s.min_y + s.max_y) * 0.5,
+          width: s.max_x - s.min_x,
+          height: s.max_y - s.min_y,
+          margin: 1.0 - extent,
+          min_depth: s.min_depth);
+}

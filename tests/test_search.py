@@ -8,7 +8,10 @@ examples/search_room.scene (the baked pose must be feasible and
 the search must land near it), an infeasible variant (clearance
 demand no pose meets: status infeasible_in_grid, least-violation
 candidate returned, exit 1 -- distinct from a tool error), and
---values-only suppression with summary counts intact.
+--values-only suppression with summary counts intact, and a
+reduced camera-composition search over the street-corner
+scene (v1.29: lib/camera projection outputs as constraints
+and objective, baked view.camera note as the full result).
 
 Run: python3 tests/test_search.py
 """
@@ -242,5 +245,35 @@ check(result["best"]["total_violation"] > 0.0,
       "least-violation sample still returned")
 check("not a proof" in result["note"],
       "infeasible_in_samples is not nonexistence")
+
+# --- e2e: camera composition search (v1.29) ---
+# Full declaration is experiments/exp_n_street_corner_camera.json
+# (992 evaluations, ~32 s: the street scene costs ~31 ms per
+# values-only evaluation because the whole scene still builds).
+# Reduced here; the baked defaults in the scene are the full
+# search result and its asserts pin centre/size errors < 0.01.
+with open(os.path.join(
+        ROOT, "experiments",
+        "exp_n_street_corner_camera.json")) as f:
+    camera_spec = json.load(f)
+camera_spec["strategy"] = {"method": "random", "seed": 1,
+                           "samples": 90, "starts": 2,
+                           "refine_evaluations": 72}
+result = search.run_search(
+    camera_spec,
+    os.path.join(ROOT, "experiments",
+                 "exp_n_street_corner.scene"))
+check(result["status"] == "feasible",
+      f"camera search {result['status']}")
+check(result["best"]["objective"] < 0.08,
+      f"camera objective {result['best']['objective']}")
+check(all(c["satisfied"]
+          for c in result["best"]["constraints"]),
+      "camera constraints satisfied at best")
+check(result["evaluations"]
+      <= result["strategy"]["planned_max_evaluations"],
+      "camera evaluations within the declared bound")
+check(result["best"]["assert_failures"] == 0,
+      "camera best pose passes scene asserts")
 
 print(f"search tests: {passed} passed")

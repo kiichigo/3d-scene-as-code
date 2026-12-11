@@ -3,9 +3,12 @@
 // geometry_uv_spherical(g): latitude/longitude about the
 // origin -- u = atan2(z, x) / (2 pi) as cylindrical, v =
 // acos(y / r) / pi (0 at the +Y pole, 1 at -Y). Already in
-// [0, 1]^2, so no scale argument. The u seam sits on the -X
-// meridian exactly as cylindrical, so the bake tool's --wrap
-// applies unchanged; at the poles u is degenerate and the
+// [0, 1]^2, so no scale argument. The u seam sits on the +X
+// meridian exactly as cylindrical; assignment splits seam
+// vertices (v0.89, low-u corners duplicated at u + 1), so u
+// is continuous in every face and neither bake --wrap nor
+// render --texture-wrap-u is needed. At the poles u is
+// degenerate and the
 // pole triangles pinch (usual lat-long behavior). Assign in
 // local space centered on the origin, then place the piece:
 // transforms preserve UVs.
@@ -22,17 +25,15 @@
 // false afterwards; check closedness before assigning.
 //
 //   python3 tools/bake_texture.py examples/uv_projections.scene \
-//       --geometry globe --size 512 --wrap
+//       --geometry globe --size 512
 //   python3 tools/bake_texture.py examples/uv_projections.scene \
 //       --geometry crate --size 256
 //
 // Render the baked GLBs to check them against the
-// face-material render of this scene (v0.88); the globe bake
-// used --wrap, so its render takes the matching
-// --texture-wrap-u for seam-crossing interpolation:
+// face-material render of this scene (v0.88). Since the seam
+// split (v0.89) the globe needs no --texture-wrap-u:
 //
-//   python3 tools/render.py build/uv_projections_globe_baked.glb \
-//       --texture-wrap-u
+//   python3 tools/render.py build/uv_projections_globe_baked.glb
 //   python3 tools/render.py build/uv_projections_crate_baked.glb
 
 import "../lib/procedural.scene";
@@ -71,7 +72,7 @@ compound crate_panel(size: f32, planks: f32) -> (parts: geometry) {
 }
 
 scene {
-  note "globe" "voxel continents on a sphere core; spherical UV, bake with --wrap";
+  note "globe" "voxel continents on a sphere core; spherical UV with seam split, bake plain";
   note "crate" "six identical plank panels; box UV maps every side onto one texture";
 
   // Globe: small tangent boxes colored by 3D noise of the

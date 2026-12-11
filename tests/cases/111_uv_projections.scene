@@ -1,9 +1,11 @@
 // Spherical and box UV projections (v0.87).
 // Spherical: latitude/longitude about the origin, u as
 // cylindrical, v = acos(y/r)/pi (0 at +Y pole, 1 at -Y),
-// already in [0, 1]^2 so no scale argument; vertices are not
-// split, so index watertightness survives. A vertex at the
-// origin has no direction and gets (0, 0.5).
+// already in [0, 1]^2 so no scale argument. Seam vertices
+// split (v0.89): the +X ring vertex and both poles gain u = 1
+// duplicates (6 -> 9 vertices), so geometry_closed reads
+// false afterwards, as with box. A vertex at the origin has
+// no direction and gets (0, 0.5).
 // Box: per-face dominant-axis projection; a vertex shared by
 // faces with different projections splits (sharp box 8 -> 24
 // vertices), so geometry_closed reads false afterwards --

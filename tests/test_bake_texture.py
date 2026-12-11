@@ -126,6 +126,18 @@ def test_seam_wrap():
           "seam middle untouched")
     check(stats["coverage"] < 0.2,
           f"seam coverage {stats['coverage']} (wrap smeared?)")
+    # Seam-split UVs (v0.89): the same triangle after the
+    # runtime split reads u 0.9 -> 1.1 and bakes correctly
+    # with no --wrap (pixel modulo handles the part past 1).
+    uvs_split = [(0.9, 0.0), (1.1, 0.0), (1.0, 1.0)]
+    geo_split = ("seam", verts, faces, table, [0], uvs_split)
+    rgba2, stats2 = bake_pixels(geo_split, 64)
+    check(pixel(rgba2, 64, 63, 2) == red,
+          "split seam right edge")
+    check(pixel(rgba2, 64, 1, 2) == red, "split seam left edge")
+    check(pixel(rgba2, 64, 32, 2) == (0, 0, 0, 0),
+          "split seam middle untouched")
+    check(rgba2 == rgba, "split bake matches --wrap bake")
 
 
 def read_glb(data):
@@ -436,15 +448,16 @@ def test_cli_end_to_end():
                   for i in range(0, len(rgba), 4)}
         check(lit in texels and (0, 0, 0, 255) in texels,
               "emissive stripe texels")
-        # globe (v0.87): spherical UVs bake with --wrap; the
-        # seam meridian wraps like the cylindrical one
+        # globe (v0.87, seam split v0.89): spherical UVs bake
+        # with no --wrap; the split seam faces read u past 1
+        # and the rasterizer's pixel modulo wraps them
         out3 = os.path.join(td, "globe.glb")
         r = subprocess.run(
             [sys.executable,
              os.path.join(ROOT, "tools", "bake_texture.py"),
              os.path.join(ROOT, "examples",
                           "uv_projections.scene"),
-             "--geometry", "globe", "--size", "512", "--wrap",
+             "--geometry", "globe", "--size", "512",
              "-o", out3],
             capture_output=True, text=True, cwd=ROOT)
         check(r.returncode == 0, r.stdout + r.stderr)

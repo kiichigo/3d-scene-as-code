@@ -34,13 +34,16 @@ and counted. Rasterization is deterministic: pixel centers,
 barycentric inside test, faces in emission order, later faces
 overwrite earlier ones where UVs overlap -- so the author
 controls overlap by construction (planar UVs: a strip's top
-face covers its footprint after its bottom face). UV triangles
-crossing the u wrap (cylindrical / spherical seam) need --wrap: they are
-shifted by +1 on the low side and rasterized modulo the
-texture size, matching a REPEAT sampler, which the emitted
-material uses. Wrap is opt-in because a triangle spanning
-most of the texture (a large planar face) is indistinguishable
-from a seam sliver by UV values alone; the author states which
+face covers its footprint after its bottom face). Cylindrical /
+spherical assignment splits seam vertices since v0.89 (seam
+faces read u past 1), and the rasterizer takes pixels modulo
+the texture size, so those bake correctly with no flag,
+matching the REPEAT sampler the emitted material uses. --wrap
+remains for legacy unsplit UVs: triangles crossing the u wrap
+(u jumping 1 -> 0) are shifted by +1 on the low side before
+rasterizing. It stays opt-in because a triangle spanning most
+of the texture (a large planar face) is indistinguishable from
+a seam sliver by UV values alone; the author states which
 reading is meant.
 
 Standard library only (PNG via zlib + struct), like the other
@@ -160,12 +163,16 @@ def bake_channels(geo, size, wrap=False):
                       (mat[5:8] if len(mat) > 5 else (0, 0, 0))))
             em_px = bytes((er, eg, eb, 255))
         pts = [list(uvs[i]) for i in face]
-        # Wrap handling (--wrap only, u axis: the cylindrical
-        # seam): a triangle spanning more than half the texture
-        # in u crosses the seam; shift the low side by +1 and
-        # take pixels modulo size. The v axis is not wrapped --
-        # a full-height triangle is the common case there, and
-        # the two readings cannot be told apart by UV alone.
+        # Wrap handling (--wrap only, u axis: legacy unsplit
+        # cylindrical / spherical seam): a triangle spanning
+        # more than half the texture in u crosses the seam;
+        # shift the low side by +1. Pixels are taken modulo
+        # size below either way, which is also what makes
+        # seam-split UVs (v0.89, u past 1, small span) bake
+        # correctly with no flag. The v axis gets no such
+        # shift -- a full-height triangle is the common case
+        # there, and the two readings cannot be told apart by
+        # UV alone.
         for axis in (0,) if wrap else ():
             vals = [p[axis] for p in pts]
             if max(vals) - min(vals) > 0.5:

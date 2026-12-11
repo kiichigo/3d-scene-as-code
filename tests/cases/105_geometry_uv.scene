@@ -16,7 +16,9 @@ scene {
   // transform preserves UVs
   let moved = mat4_translation(vec3(0.0, 2.0, 0.0)) * g;
   output geometry_has_uv(moved);
-  // cylindrical: u around Y in [0, 1), v = -y * v_scale
+  // cylindrical: u around Y in [0, 1), v = -y * v_scale;
+  // the +X seam column splits (v0.89): 8 -> 10 vertices, the
+  // duplicates carrying u = 1 so seam faces read 0.75..1.0
   let band = geometry_uv_cylindrical(
     geometry_lathe_band(0.3, 0.3, 0.0, 1.0, 4.0), 1.0);
   output geometry_has_uv(band);

@@ -1,0 +1,34 @@
+// UV seam-vertex split (v0.89): cylindrical / spherical
+// assignment duplicates the low-u corners of seam-crossing
+// faces (u span > 0.5) with u + 1, so u is continuous inside
+// every face and plain interpolation under a REPEAT sampler
+// is correct -- no bake --wrap / render --texture-wrap-u.
+// Original vertices keep order and values; duplicates append.
+// A mesh that never crosses the +X seam is untouched (vertex
+// count and index watertightness preserved).
+scene {
+  // Closed cylinder side + caps via lathe profile, welded.
+  let cyl = geometry_weld(geometry_lathe_profile(
+    [vec3(0.0, 0.0, 0.0), vec3(0.5, 0.0, 0.0),
+     vec3(0.5, 1.0, 0.0), vec3(0.0, 1.0, 0.0)], 8.0), 0.0001);
+  assert "cyl closed before uv" geometry_closed(cyl);
+  let cyl_uv = geometry_uv_cylindrical(cyl, 1.0);
+  output geometry_vertex_count(cyl);
+  output geometry_vertex_count(cyl_uv);
+  output geometry_closed(cyl_uv);
+  assert "cyl faces unchanged"
+    geometry_face_count(cyl_uv) == geometry_face_count(cyl);
+  assert "cyl volume unchanged"
+    geometry_volume(cyl_uv) == geometry_volume(cyl);
+
+  // Small sphere away from the seam meridian (+Z side):
+  // spherical UVs stay in a narrow u band, nothing splits.
+  let off = mat4_translation(vec3(0.0, 0.0, 2.0))
+    * geometry_sphere(0.5, 8.0, 4.0);
+  let off_uv = geometry_uv_spherical(off);
+  output geometry_vertex_count(off);
+  output geometry_vertex_count(off_uv);
+  output geometry_closed(off_uv);
+
+  geometry "cyl" cyl_uv;
+}

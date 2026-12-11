@@ -3651,20 +3651,45 @@ float rt_geometry_unpathed_face_count(RtGeometry *a) {
  *    v_scale, so v grows downward as y decreases (glTF image
  *    convention). Lathe / cylinder / vase shapes: stacked bands
  *    share u per angle and v by height, so the assignment is
- *    continuous across band seams; the u seam itself (angle
- *    wrap) interpolates across the texture unless the sampler
- *    repeats -- the bake tool handles the wrap explicitly.
+ *    continuous across band seams. The u seam itself sits on
+ *    the +X meridian (u jumps 1 -> 0 there); since v0.89 the
+ *    assignment splits seam vertices (see below) so no face
+ *    interpolates across the whole texture.
  *  - spherical (v0.87): latitude/longitude about the origin,
  *    u as cylindrical, v = acos(y / r) / pi in [0, 1] (0 at
  *    the +Y pole, 1 at -Y). Already normalized, so no scale
  *    argument; globes / sky domes / round props. Same u seam
- *    on the -X meridian as cylindrical (bake --wrap applies
- *    unchanged); at the poles u is degenerate (the pole vertex
- *    gets u = 0 and its triangles pinch across the texture,
- *    the usual lat-long behavior). Assign in local space
- *    centered on the origin, then place: transform preserves
- *    UVs. A vertex at the origin has no direction and gets
- *    (0, 0.5).
+ *    on the +X meridian as cylindrical, split the same way;
+ *    at the poles u is degenerate (the pole vertex gets u = 0
+ *    and its triangles pinch across the texture, the usual
+ *    lat-long behavior -- seam-adjacent pole triangles are
+ *    the exception, their pole corner shifts to u = 1 with
+ *    the split). Assign in local space centered on the
+ *    origin, then place: transform preserves UVs. A vertex at
+ *    the origin has no direction and gets (0, 0.5).
+ * Seam split (v0.89, cylindrical / spherical): a face whose
+ * corner u values span more than 0.5 crosses the seam (the
+ * tessellation is assumed finer than a half turn per face;
+ * a coarser face is read the short way around). Its low-u
+ * corners are rewired to duplicated vertices carrying u + 1,
+ * so seam faces read continuous u (e.g. 0.98..1.02) and
+ * plain interpolation / rasterization is correct under a
+ * REPEAT sampler -- the bake tool's pixel
+ * modulo and the GLB sampler it emits already repeat, so
+ * neither bake --wrap nor render --texture-wrap-u is needed
+ * for UVs assigned here (both remain for legacy unsplit
+ * UVs). Original vertices keep their order and values;
+ * duplicates append in face/corner first-use order, and a
+ * mesh with no seam-crossing face is byte-identical to the
+ * pre-v0.89 assignment. The cost is the box projection's:
+ * duplicated seam vertices break index watertightness, so
+ * geometry_closed reads false afterwards when a split
+ * happened -- check closedness before assigning, and weld
+ * before assigning too (welding afterwards collapses the
+ * seam copies back together). Faces whose corners genuinely
+ * spread over more than a half turn of longitude (boxes
+ * straddling a pole, say) stay wide in u under any branch
+ * choice; that is the lat-long pole pinch, not the seam.
  *  - box (v0.87): per-face dominant-axis projection (the DCC
  *    "box mapping"): each face projects along its normal's
  *    largest component, uv = the other two coordinates *
@@ -3715,22 +3740,86 @@ RtGeometry *rt_geometry_uv_planar(RtGeometry *a, float scale) {
     return g;
 }
 
+/* Build the result of a cylindrical / spherical assignment
+ * from per-vertex base UVs (u in [0, 1)), splitting seam
+ * vertices as described in the section comment. base_uvs is
+ * malloc'd by the caller and freed here. */
+static RtGeometry *geometry_uv_seam_split(RtGeometry *a,
+                                          float *base_uvs) {
+    int *dup = malloc(sizeof(int) *
+                      (size_t)(a->vcount ? a->vcount : 1));
+    for (int i = 0; i < a->vcount; i++) dup[i] = -1;
+    int ndup = 0;
+    for (int i = 0; i < a->fcount; i++) {
+        float umin = 0.0f, umax = 0.0f;
+        for (int k = 0; k < 3; k++) {
+            float u = base_uvs[2 * a->faces[3 * i + k]];
+            if (k == 0 || u < umin) umin = u;
+            if (k == 0 || u > umax) umax = u;
+        }
+        if (!(umax - umin > 0.5f)) continue;
+        for (int k = 0; k < 3; k++) {
+            int v = a->faces[3 * i + k];
+            if (base_uvs[2 * v] < 0.5f && dup[v] < 0)
+                dup[v] = ndup++;
+        }
+    }
+    RtGeometry *g = geometry_alloc_uv(a->vcount + ndup,
+                                      a->fcount, 1);
+    if (a->vcount) {
+        memcpy(g->verts, a->verts,
+               sizeof(float) * 3 * (size_t)a->vcount);
+        memcpy(g->uvs, base_uvs,
+               sizeof(float) * 2 * (size_t)a->vcount);
+    }
+    for (int v = 0; v < a->vcount; v++) {
+        if (dup[v] < 0) continue;
+        int id = a->vcount + dup[v];
+        memcpy(&g->verts[3 * id], &a->verts[3 * v],
+               sizeof(float) * 3);
+        g->uvs[2 * id] = base_uvs[2 * v] + 1.0f;
+        g->uvs[2 * id + 1] = base_uvs[2 * v + 1];
+    }
+    for (int i = 0; i < a->fcount; i++) {
+        float umin = 0.0f, umax = 0.0f;
+        for (int k = 0; k < 3; k++) {
+            float u = base_uvs[2 * a->faces[3 * i + k]];
+            if (k == 0 || u < umin) umin = u;
+            if (k == 0 || u > umax) umax = u;
+        }
+        int crosses = umax - umin > 0.5f;
+        for (int k = 0; k < 3; k++) {
+            int v = a->faces[3 * i + k];
+            g->faces[3 * i + k] =
+                crosses && base_uvs[2 * v] < 0.5f
+                    ? a->vcount + dup[v]
+                    : v;
+        }
+    }
+    geometry_copy_face_slots(g, 0, a);
+    free(dup);
+    free(base_uvs);
+    return g;
+}
+
 RtGeometry *rt_geometry_uv_cylindrical(RtGeometry *a,
                                        float v_scale) {
-    RtGeometry *g = geometry_uv_clone(a);
+    float *uvs = malloc(sizeof(float) * 2 *
+                        (size_t)(a->vcount ? a->vcount : 1));
     for (int i = 0; i < a->vcount; i++) {
         float x = a->verts[3 * i];
         float z = a->verts[3 * i + 2];
         float u = rt_atan2f(z, x) / 6.283185307179586f;
         if (u < 0.0f) u += 1.0f;
-        g->uvs[2 * i] = u;
-        g->uvs[2 * i + 1] = -a->verts[3 * i + 1] * v_scale;
+        uvs[2 * i] = u;
+        uvs[2 * i + 1] = -a->verts[3 * i + 1] * v_scale;
     }
-    return g;
+    return geometry_uv_seam_split(a, uvs);
 }
 
 RtGeometry *rt_geometry_uv_spherical(RtGeometry *a) {
-    RtGeometry *g = geometry_uv_clone(a);
+    float *uvs = malloc(sizeof(float) * 2 *
+                        (size_t)(a->vcount ? a->vcount : 1));
     for (int i = 0; i < a->vcount; i++) {
         float x = a->verts[3 * i];
         float y = a->verts[3 * i + 1];
@@ -3738,8 +3827,8 @@ RtGeometry *rt_geometry_uv_spherical(RtGeometry *a) {
         double r = sqrt((double)x * x + (double)y * y +
                         (double)z * z);
         if (r == 0.0) {
-            g->uvs[2 * i] = 0.0f;
-            g->uvs[2 * i + 1] = 0.5f;
+            uvs[2 * i] = 0.0f;
+            uvs[2 * i + 1] = 0.5f;
             continue;
         }
         float u = rt_atan2f(z, x) / 6.283185307179586f;
@@ -3747,11 +3836,11 @@ RtGeometry *rt_geometry_uv_spherical(RtGeometry *a) {
         double c = (double)y / r;
         if (c > 1.0) c = 1.0;
         if (c < -1.0) c = -1.0;
-        g->uvs[2 * i] = u;
-        g->uvs[2 * i + 1] =
+        uvs[2 * i] = u;
+        uvs[2 * i + 1] =
             rt_acosf((float)c) / 3.141592653589793f;
     }
-    return g;
+    return geometry_uv_seam_split(a, uvs);
 }
 
 /* Box projection ids: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z, 5 -Z.

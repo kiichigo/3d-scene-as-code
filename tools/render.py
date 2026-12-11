@@ -80,11 +80,15 @@ note, animations / skins / morph targets render the rest /
 bind pose with a note, minification uses plain bilinear
 without mipmaps, and unsupported constructs (sparse
 accessors, texCoord != 0, non-triangle primitives, unknown
-required extensions) are clean errors. Seam-crossing
-triangles (shared seam vertices, u jumping 1 -> 0) sweep the
-whole texture under plain interpolation, exactly as in an
-engine; --texture-wrap-u applies the bake tool's --wrap
-reading to interpolation as an opt-in, which fixes this
+required extensions) are clean errors. UVs assigned by
+geometry_uv_cylindrical / geometry_uv_spherical carry split
+seam vertices since v0.89 (u continuous per face, seam faces
+reading past 1), so they interpolate correctly under the
+REPEAT sampler with no flag. Legacy unsplit UVs (shared seam
+vertices, u jumping 1 -> 0) still sweep the whole texture
+under plain interpolation, exactly as in an engine;
+--texture-wrap-u applies the bake tool's --wrap reading to
+interpolation as an opt-in for those, which fixes this
 render but not the exported UVs. Scene (.scene) input
 is unchanged: UVs in the numeric output do not affect shading
 there -- the texture lives in the GLB, so render the GLB to
@@ -163,8 +167,8 @@ def sample_texture(tex, uv):
     rasterization. Bilinear unless the sampler said NEAREST;
     no mipmaps (minification aliases, documented). REPEAT wrap
     interpolates across the u seam, which is what makes the
-    cylindrical / spherical seam continuous when the bake used
-    --wrap."""
+    cylindrical / spherical seam continuous for seam-split
+    UVs (v0.89, seam faces reading u past 1)."""
     img = tex["image"]
     h, w = img.shape[:2]
     if tex["nearest"]:
@@ -328,10 +332,11 @@ def build_triangles(instances, geometries, texture_wrap_u=False):
     the seam instead of sweeping the whole texture. Opt-in
     for the same reason as the bake flag: a large planar face
     legitimately spanning the texture is indistinguishable by
-    UV values alone. Note this only fixes this render; the
-    exported UVs still share seam vertices, so an engine
-    would show the sweep until the UV assignment itself
-    splits seam vertices (recorded as a future candidate)."""
+    UV values alone. Note this only fixes this render; it is
+    a legacy path for UVs assigned before the v0.89 seam
+    split (or by other tools) -- current cylindrical /
+    spherical assignment splits seam vertices itself, so
+    exported UVs need no flag here or in an engine."""
     tris, normals, colors = [], [], []
     opacities, roughnesses, emissives = [], [], []
     tri_uvs, tri_tex, tri_alpha_mode, tri_alpha_cutoff = [], [], [], []
@@ -1515,7 +1520,8 @@ def main(argv):
                     help="glTF input: read textured triangles "
                     "spanning >half the texture in u as crossing "
                     "the cylindrical/spherical seam (mirror of "
-                    "bake_texture.py --wrap; v0.88)")
+                    "bake_texture.py --wrap; legacy unsplit UVs, "
+                    "v0.88)")
     ap.add_argument("--no-ground", action="store_true",
                     help="do not draw the ground plane")
     ap.add_argument("--no-shadow", action="store_true",

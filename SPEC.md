@@ -1180,7 +1180,7 @@ geometry の面は、材質スロットと同型の**面グループ由来パス
 detail 1.0 で45,852面・0.5で29,586面・0.25で24,698面、
 予算 assert 付き）。
 
-### geometry の UV とテクスチャベイク（v0.72、球・箱投影はv0.87）
+### geometry の UV とテクスチャベイク（v0.72、球・箱投影はv0.87、継ぎ目分割はv0.89）
 
 geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
 全く無いかの二択）。規約は glTF と同じ：(0,0) がテクスチャ
@@ -1194,18 +1194,21 @@ geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
   床・屋根・地形の真上投影。scale で [0,1] へ収めるのは
   著者の仕事（範囲外は出口側で繰り返し／クランプ）。
 - `geometry_uv_cylindrical(g, v_scale)`：Y 軸まわりの
-  円筒投影。u = atan2(z, x) / (2*pi)（[0,1) に正規化）、
-  v = -y * v_scale（上ほど v 小）。回転体・円柱・花瓶用。
-  u の継ぎ目（-X 側）では隣接頂点の u が 1→0 に跳ぶ。
+  円筒投影。u = atan2(z, x) / (2*pi)（[0,1) に正規化。
+  u = 0 は +X、+Z へ向けて増える）、v = -y * v_scale
+  （上ほど v 小）。回転体・円柱・花瓶用。u の継ぎ目は
+  +X 子午線にあり、割り当て時に継ぎ目頂点が分割される
+  （v0.89。下記）。
 - `geometry_uv_spherical(g)`（v0.87）：原点まわりの
   経緯度投影。u は円筒と同じ、v = acos(y/r) / pi
   （+Y 極で0、-Y 極で1）。最初から [0,1]^2 に収まるので
   scale 引数は無い。地球儀・丸い小物用。原点を中心とする
   局所空間で付けてから配置する（変換は UV を保持）。
-  u の継ぎ目は円筒と同じ -X 子午線で、ベイクの `--wrap`
-  がそのまま効く。極では u が退化し（極頂点は u=0）、
-  極の三角形はテクスチャを横に潰す（経緯度投影の常）。
-  原点にある頂点は方向が無いので (0, 0.5) になる。
+  u の継ぎ目は円筒と同じ +X 子午線で、継ぎ目頂点の分割も
+  同じ。極では u が退化し（極頂点は u=0、継ぎ目に接する
+  極の三角形では複製側が u=1 になる）、極の三角形は
+  テクスチャを横に潰す（経緯度投影の常）。原点にある
+  頂点は方向が無いので (0, 0.5) になる。
 - `geometry_uv_box(g, scale)`（v0.87）：面ごとの支配軸
   投影（DCC の箱マッピング）。各面は法線の最大成分の軸
   に沿って投影し、残り2座標×scale が uv になる。向きは
@@ -1226,7 +1229,25 @@ geometry 値は頂点ごとの UV 属性を持てる（全頂点にあるか
   エクスポート可能な近似になる。
 - `geometry_uv_transform(g, su, sv, ou, ov)`：
   uv = uv * (su, sv) + (ou, ov)。UV が無い geometry では
-  実行時エラー（黙って作らない）。
+  実行時エラー（黙って作らない）。su が整数でないと
+  継ぎ目の跳びが 1 の整数倍でなくなり、繰り返し
+  サンプリングと合わなくなる点に注意。
+
+継ぎ目頂点の分割（v0.89、円筒・球）：角の u の幅が 0.5 を
+超える面は継ぎ目をまたぐと読み（1面が半周より細かい
+分割を前提とする。粗い面は短い側の回りとして読む）、
+低 u 側の角を u+1 の複製頂点に繋ぎ替える。継ぎ目の面は
+u が 0.98..1.02 のように連続して読め、繰り返し（REPEAT）
+サンプラの下で素の補間・ラスタライズが正しくなる。
+元の頂点は順序も値もそのままで、複製は面・角の初出順に
+末尾へ追加される。継ぎ目をまたぐ面が無いメッシュは
+従来とバイト同一。代償は箱投影と同じで、複製により
+割り当て後は `geometry_closed` が偽になる（分割が起きた
+場合）。閉性は割り当て前に確認し、weld も割り当て前に
+済ませること（後で weld すると複製が潰れて継ぎ目が
+戻る）。角が実際に半周以上に広がる面（極をまたぐ箱等）
+はどの分岐でも u の幅が残る。これは継ぎ目ではなく
+経緯度投影の極の潰れ。
 
 保持の意味論：マージ・collect では片方だけ UV を持つ場合、
 無い側は (0,0) で埋めて属性を残す。全体変換・skin・材質
@@ -1257,10 +1278,13 @@ emissiveTexture（sRGB。最強成分で正規化し、emissiveFactor
 `<stem>_roughness.png` / `<stem>_emissive.png` で出る。
 材質なしの面は焼かずに数えて報告する。重なった
 UV では後の面が勝つ（描画順＝面の出現順、決定的）。
-円筒・球の継ぎ目をまたぐ三角形は `--wrap` で u の折り返しを
-有効にする（既定オフ：テクスチャの大半を張る平面三角形と
-継ぎ目の細片は UV 値だけでは区別できないため、著者が
-明示する。v 軸の折り返しは未対応）。
+円筒・球の継ぎ目は割り当て時の分割（v0.89）で面内の u が
+連続しており、ラスタライズはピクセルをテクスチャサイズで
+剰余を取るため、フラグ無しで正しく焼ける。`--wrap` は
+分割されていない旧UV（u が 1→0 に跳ぶ三角形）向けに残す
+（既定オフ：テクスチャの大半を張る平面三角形と継ぎ目の
+細片は UV 値だけでは区別できないため、著者が明示する。
+v 軸の折り返しは未対応）。
 
 ```text
 let floor = geometry_uv_transform(
@@ -1271,7 +1295,7 @@ assert "floor has uv" geometry_has_uv(floor);
 
 ```sh
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
-python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256 --wrap
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256
 ```
 
 ベイク結果の確認はレンダラでGLBを直接描く（v0.88）：
@@ -1284,11 +1308,12 @@ REPEAT/CLAMP/MIRROREDを尊重。base/emissiveはsRGB→線形化、
 BLENDは透明合成、MASKはalphaCutoffで二値化、発光強度拡張
 対応）。面材質版のシーンレンダと見比べれば、UVの向き・
 色変換・埋め込みまで含めた出口の一致を確認できる。
-継ぎ目をまたぐ三角形は素の補間ではテクスチャ全体を掃く
-筋が出る（共有継ぎ目頂点の常で、実エンジンでも同じ）。
-ベイクで `--wrap` を使った場合はレンダでも
-`--texture-wrap-u` を付けると補間が継ぎ目をまたぐ
-（このレンダだけの手当てで、出口のUV自体は変わらない）。
+円筒・球の継ぎ目は割り当て時の分割（v0.89）で出口UV自体が
+連続しているため、フラグ無しで筋は出ない（実エンジンでも
+同じ）。分割されていない旧UVでは素の補間でテクスチャ全体を
+掃く筋が出る（共有継ぎ目頂点の常）。その場合はレンダの
+`--texture-wrap-u` で補間を継ぎ目越えにできる（このレンダ
+だけの手当てで、出口のUV自体は変わらない）。
 metallic・normal/occlusionテクスチャは無視（後者は注記）、
 アニメーション/スキン/モーフは静止・バインド姿勢＋注記、
 ミップマップは無し。シーンモード（.scene入力）の陰影は
@@ -1305,7 +1330,8 @@ GLB 317,356バイト。焼かない素の glTF はシーン全体で
 材質3個→1個＋粗さ・発光テクスチャ（256x256、GLB
 44,868バイト）。床・花瓶は一様な粗さ・発光なしのため
 v0.72 と同じ1テクスチャのまま。地球儀は材質299個→1個
-（512x512、`--wrap` で継ぎ目が繋がる。塗布率99.6%）、
+（512x512、継ぎ目分割済みでフラグ無し。塗布率99.6%、
+PNGは旧 `--wrap` ベイクとバイト同一）、
 木箱は6個→1個（256x256、塗布率98.4%）。ベイクGLBの
 レンダと面材質版の同一カメラ比較では平均絶対差が
 地球儀1.07/255・木箱1.90/255（v0.88実測。差は主に
@@ -1972,9 +1998,9 @@ geometry_instances_penetration(g, parts) -> f32
 geometry_has_uv(g) -> bool                 // UV属性を持つか（v0.72）
 geometry_uv_planar(g, scale) -> geometry   // uv=(x,z)*scale（v0.72）
 geometry_uv_cylindrical(g, v_scale) -> geometry
-    // u=atan2(z,x)/(2pi) in [0,1), v=-y*v_scale（v0.72）
+    // u=atan2(z,x)/(2pi) in [0,1), v=-y*v_scale。継ぎ目頂点分割（v0.72/v0.89）
 geometry_uv_spherical(g) -> geometry
-    // 経緯度投影。uは円筒と同じ、v=acos(y/r)/pi in [0,1]（v0.87）
+    // 経緯度投影。uは円筒と同じ（継ぎ目分割込み）、v=acos(y/r)/pi in [0,1]（v0.87/v0.89）
 geometry_uv_box(g, scale) -> geometry
     // 面ごとの支配軸投影。頂点は投影ごとに分割（v0.87）
 geometry_uv_transform(g, su, sv, ou, ov) -> geometry
@@ -2931,8 +2957,9 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 python3 tools/render.py examples/chair.scene
 python3 tools/render.py examples/geometry.scene --azimuth 60
 # glTF入力（v0.88）: ベイク済みGLBをテクスチャサンプリングで
-# 描き、面材質版と見比べる。継ぎ目ベイクには --texture-wrap-u
-python3 tools/render.py build/uv_projections_globe_baked.glb --texture-wrap-u
+# 描き、面材質版と見比べる。継ぎ目は割り当て時に分割済み
+# （v0.89）でフラグ不要。旧UVのGLBには --texture-wrap-u
+python3 tools/render.py build/uv_projections_globe_baked.glb
 python3 tools/render.py build/uv_projections_crate_baked.glb
 
 # アニメーションGIFプレビュー
@@ -2967,10 +2994,11 @@ python3 tools/export_gltf.py examples/materials.scene --collision --collision-ex
 
 # テクスチャベイク（v0.72）: UV付きgeometryの面材質をPNGに焼き、
 # 材質1個のGLB＋PNGを出す（既定 build/<シーン>_<geometry>_baked.*）。
-# 円筒UVの継ぎ目をまたぐ場合は --wrap。粗さ・発光がばらつけば
+# 円筒・球の継ぎ目は割り当て時に分割済み（v0.89）でフラグ不要。
+# --wrap は分割されていない旧UV向け。粗さ・発光がばらつけば
 # metallicRoughness / emissive テクスチャも焼く（v0.86）
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry floor --size 512
-python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256 --wrap
+python3 tools/bake_texture.py examples/texture_bake.scene --geometry vase --size 256
 python3 tools/bake_texture.py examples/texture_bake.scene --geometry panel --size 256
 
 # ジオメトリ：プレビュー（フラットシェーディング＋Zバッファ）と

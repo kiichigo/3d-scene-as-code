@@ -410,8 +410,49 @@ def test_geometry_mesh():
     print("  animated geometry: points timeSamples + topology check")
 
 
+def test_provenance_paths():
+    # v0.20: provenance paths become nested Scopes; the prim
+    # hierarchy is the identity hierarchy. Digit segments (collect
+    # indices) sanitize with a leading underscore; sibling segment
+    # collisions get numeric suffixes.
+    ident = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    frames = [{"instances": [("room/chair1/leg", ident),
+                             ("room/chair1/leg", ident),
+                             ("room/chair2/leg", ident),
+                             ("chair/2/seat", ident),
+                             ("a-b/x", ident),
+                             ("a.b/x", ident),
+                             ("rug", ident)],
+               "geometries": []}]
+    text = export_usd.build_usda(frames)
+    for frag in ('def Scope "room"', 'def Scope "chair1"',
+                 'def Scope "chair2"', 'def Scope "leg"',
+                 'def Scope "chair"', 'def Scope "_2"',
+                 'def Scope "seat"', 'def Scope "a_b"',
+                 'def Scope "a_b_2"', 'def Scope "rug"'):
+        assert frag in text, (frag, text)
+    # chair1/leg group holds both instances
+    assert text.count('def Xform "inst_') == 7, text
+    # real example: override scene exports the room hierarchy
+    scene = os.path.join(ROOT, "examples", "override.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "override.usda")
+        r = run_exporter([scene, "-o", out])
+        assert r.returncode == 0, r.stdout + r.stderr
+        with open(out) as f:
+            text = f.read()
+    for frag in ('def Scope "room"', 'def Scope "chairs"',
+                 'def Scope "chair1"', 'def Scope "shelf"',
+                 'def Scope "row"', 'def Scope "_2"',
+                 'def Scope "book"'):
+        assert frag in text, frag
+    print("  provenance paths: nested Scopes, digit segments, "
+          "sibling collisions ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
+             test_provenance_paths,
              test_geometry_mesh,
              test_pendulum_single_time, test_sanitize,
              test_weird_shape_names, test_empty_scene, test_errors]

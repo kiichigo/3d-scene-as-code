@@ -1,19 +1,23 @@
-// Partial override (v0.19): take the room from lib/room.scene
-// as-is -- the original file is not edited -- and apply explicit
-// transformations in this file instead. There is no opinion stack
-// or strength ordering: whoever wins is decided by the order of
-// function application written here.
+// Partial override (v0.19, provenance paths v0.20): take the room
+// from lib/room.scene as-is -- the original file is not edited --
+// and apply explicit transformations in this file instead. There
+// is no opinion stack or strength ordering: whoever wins is
+// decided by the order of function application written here.
 //
-// Three kinds of override are shown:
-//   1. replace:  instances_without(parts, "rug") + new rug
-//   2. material: instances_rename(parts, "desk_top", "desk_top_walnut")
-//      (shape name drives color/material in the views)
-//   3. swap a whole furniture set: remove every chair part by shape
-//      name and place tall-back chairs at the same spots. Note the
-//      limitation this exposes: parts carry only a shape *kind*
-//      name, no individual/group identity, so removing "the chairs"
-//      means enumerating the five shape names a chair is made of,
-//      and the placement positions must be known to this file.
+// v0.19 could only name parts by shape kind, so swapping "the
+// chairs" meant enumerating the five shape names a chair is made
+// of (and would have removed any other furniture sharing those
+// names). Now the room assigns provenance paths to what it places
+// (chairs/chair1, chairs/chair2, desk, shelf, shelf/row/<r>), and
+// this scene adds one more level ("room") when it embeds the room.
+// Overrides select by path prefix:
+//   1. replace:  instances_without_path(parts, "room/rug") + new rug
+//   2. material: instances_rename(parts, "desk_top", ...)
+//      (shape-kind rename still applies wherever the kind occurs)
+//   3. swap a whole furniture set: without_path(parts,
+//      "room/chairs") removes both chairs, whatever shape names
+//      they are made of; the replacements take the same identity
+//      paths, so downstream selection keeps working.
 import "../lib/room.scene";
 import "../lib/chair.scene";
 
@@ -22,68 +26,93 @@ import "../lib/chair.scene";
 compound renovate(parts: instances)
     -> (parts: instances, chairs: instances) {
   // 1. bigger red rug in place of the original
-  let no_rug = instances_without(parts, "rug");
-  let rug_red = instances_one("rug_red",
+  let no_rug = instances_without_path(parts, "room/rug");
+  let rug_red = instances_prefix(instances_one("rug_red",
     mat4_translation(vec3(-0.3, 0.005, -0.9))
-      * mat4_scale(vec3(3.2, 0.01, 2.2)));
+      * mat4_scale(vec3(3.2, 0.01, 2.2))), "room");
 
-  // 2. walnut desk top (rename only; transform untouched)
+  // 2. walnut desk top (rename only; transform and path untouched)
   let renamed = instances_rename(no_rug, "desk_top",
                                  "desk_top_walnut");
 
   // 3. standard chairs out, tall-back chairs in, same positions
-  let no_chairs = instances_without(
-    instances_without(
-      instances_without(
-        instances_without(
-          instances_without(renamed, "seat"), "leg"),
-        "back_post"), "back_slat"), "stretcher");
+  //    and the same identity paths
+  let no_chairs = instances_without_path(renamed, "room/chairs");
   let tall = chair(seat_w: 0.45, seat_d: 0.45, seat_h: 0.45,
                    back_h: 0.9);
-  let chairs = mat4_translation(vec3(-0.9, 0.0, -0.75))
-      * mat4_rotation_y(pi) * tall.parts
-    + mat4_translation(vec3(0.35, 0.0, -0.75))
-      * mat4_rotation_y(pi) * tall.parts;
+  let chairs = instances_prefix(
+      mat4_translation(vec3(-0.9, 0.0, -0.75))
+        * mat4_rotation_y(pi) * tall.parts,
+      "room/chairs/chair1")
+    + instances_prefix(
+      mat4_translation(vec3(0.35, 0.0, -0.75))
+        * mat4_rotation_y(pi) * tall.parts,
+      "room/chairs/chair2");
 
   return (no_chairs + rug_red + chairs, chairs);
 }
 
 scene {
   let base = room(0.0);
-  let r = renovate(base.parts);
+  // embedding the room adds one provenance level
+  let base_parts = instances_prefix(base.parts, "room");
+  let r = renovate(base_parts);
   instance r.parts;
 
-  // filter and without partition the set
-  assert "filter + without = whole set"
-    instances_count(instances_filter(base.parts, "book"))
-      + instances_count(instances_without(base.parts, "book"))
-      == instances_count(base.parts);
+  // identity is addressable at every level of the hierarchy
+  assert "two chairs by group path"
+    instances_count_path(base_parts, "room/chairs") == 26.0;
+  assert "one chair by individual path"
+    instances_count_path(base_parts, "room/chairs/chair1") == 13.0;
+  assert "chair1 legs by full path"
+    instances_count_path(base_parts, "room/chairs/chair1/leg")
+      == 4.0;
+  assert "books of shelf row 2 by indexed path"
+    instances_count_path(base_parts, "room/shelf/row/2") == 6.0;
+  // path selection is anchored: no "chair1" at the root
+  assert "path selection is anchored at the root"
+    instances_count_path(base_parts, "chair1") == 0.0;
+
+  // filter_path and without_path partition the set
+  assert "filter_path + without_path = whole set"
+    instances_count(instances_filter_path(base_parts, "room/chairs"))
+      + instances_count(
+          instances_without_path(base_parts, "room/chairs"))
+      == instances_count(base_parts);
 
   // same total: rug 1->1, chairs 26->26, rename keeps count
   assert "total part count unchanged"
-    instances_count(r.parts) == instances_count(base.parts);
+    instances_count(r.parts) == instances_count(base_parts);
 
-  // the overrides actually happened
+  // the overrides actually happened, identity preserved
   assert "old rug gone, red rug present"
-    instances_count_shape(r.parts, "rug") == 0.0
-      && instances_count_shape(r.parts, "rug_red") == 1.0;
-  assert "desk top renamed to walnut"
+    instances_count_path(r.parts, "room/rug") == 0.0
+      && instances_count_path(r.parts, "room/rug_red") == 1.0;
+  assert "desk top renamed to walnut, path kept"
     instances_count_shape(r.parts, "desk_top") == 0.0
-      && instances_count_shape(r.parts, "desk_top_walnut") == 1.0;
+      && instances_count_path(r.parts, "room/desk/desk_top_walnut")
+        == 1.0;
+  assert "chairs still addressable after the swap"
+    instances_count_path(r.parts, "room/chairs/chair1") == 13.0
+      && instances_count_path(r.parts, "room/chairs/chair2")
+        == 13.0;
   assert "tall backrest top = seat_h + back_h"
     abs(instances_bounds_max(
-          instances_filter(r.parts, "back_post")).y - 1.35) < 0.001;
+          instances_filter_path(r.parts, "room/chairs/chair1/back_post"))
+        .y - 1.35) < 0.001;
 
   // everything not targeted is untouched: counts per shape ...
   assert "books untouched"
     instances_count_shape(r.parts, "book")
-      == instances_count_shape(base.parts, "book");
+      == instances_count_shape(base_parts, "book");
   assert "walls and floor untouched"
     instances_count_shape(r.parts, "wall") == 2.0
       && instances_count_shape(r.parts, "floor") == 1.0;
   // ... and the desk legs did not move (bounds identical)
-  let legs_before = instances_filter(base.parts, "desk_leg");
-  let legs_after = instances_filter(r.parts, "desk_leg");
+  let legs_before = instances_filter_path(base_parts,
+                                          "room/desk/desk_leg");
+  let legs_after = instances_filter_path(r.parts,
+                                         "room/desk/desk_leg");
   assert "desk legs unmoved by override"
     abs(instances_bounds_min(legs_after).x
         - instances_bounds_min(legs_before).x) < 0.000001

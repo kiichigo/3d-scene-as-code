@@ -1,20 +1,59 @@
 import "../lib/chair.scene";
 
-// 8 chairs on a circle, all facing the center; one has a taller
-// backrest. v0.16: mat4_look_at states the intent directly (chair
-// front is +Z, look at the center) instead of hand-deriving the
-// yaw angle (-a - pi/2) from the rotation convention.
-scene {
-  let c = chair(0.45, 0.45, 0.45, 0.45);
-  let tall = chair(0.45, 0.45, 0.45, 0.9);
+// 8 chairs on a circle, all facing the center; the third chair
+// (index 2) has a taller backrest. v0.16: mat4_look_at states the
+// intent directly (chair front is +Z, look at the center) instead
+// of hand-deriving the yaw angle (-a - pi/2) from the rotation
+// convention.
+//
+// v0.20: the tall backrest is no longer a generation-time `if`.
+// All eight chairs are generated identically, each numbered by
+// provenance path (chair/0 .. chair/7 via the index form of
+// instances_prefix), and the exception is applied afterwards as
+// an override on the set: remove chair/2 by path, merge the tall
+// chair back in under the same identity. The other seven chairs
+// are untouched, which the asserts verify by path.
 
+// One placed chair; identity and placement are decided here, the
+// chair compound itself only builds parts.
+compound placed_chair(index: f32, back_h: f32) -> (parts: instances) {
+  let c = chair(0.45, 0.45, 0.45, back_h);
+  let a = tau * index / 8.0;
+  let pos = vec3(2.0 * cos(a), 0.0, 2.0 * sin(a));
+  return instances_prefix(
+    mat4_look_at(pos, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))
+      * c.parts,
+    "chair", index);
+}
+
+scene {
   let chairs = collect i in range(8.0) {
-    let a = tau * i / 8.0;
-    let pos = vec3(2.0 * cos(a), 0.0, 2.0 * sin(a));
-    let parts = if i == 0.0 { tall.parts } else { c.parts };
-    mat4_look_at(pos, vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)) * parts
+    placed_chair(i, 0.45).parts
   };
 
-  instance chairs;
-  assert "8 chairs x 13 parts" instances_count(chairs) == 104.0;
+  // post-generation override: third chair gets a tall backrest
+  let swapped = instances_without_path(chairs, "chair/2")
+    + placed_chair(2.0, 0.9).parts;
+  instance swapped;
+
+  assert "8 chairs x 13 parts" instances_count(swapped) == 104.0;
+  assert "group path counts all chairs"
+    instances_count_path(swapped, "chair") == 104.0;
+  assert "third chair still 13 parts under the same identity"
+    instances_count_path(swapped, "chair/2") == 13.0;
+  // the exception took effect: chair/2 backrest top is higher
+  let tall_top = instances_bounds_max(
+    instances_filter_path(swapped, "chair/2/back_post")).y;
+  let std_top = instances_bounds_max(
+    instances_filter_path(swapped, "chair/3/back_post")).y;
+  assert "chair/2 backrest is the tall one"
+    abs(tall_top - 1.35) < 0.001 && abs(std_top - 0.9) < 0.001;
+  // and only there: every other chair kept the standard height
+  assert "chair/0 and chair/7 unchanged"
+    abs(instances_bounds_max(
+          instances_filter_path(swapped, "chair/0/back_post")).y
+        - 0.9) < 0.001
+      && abs(instances_bounds_max(
+          instances_filter_path(swapped, "chair/7/back_post")).y
+        - 0.9) < 0.001;
 }

@@ -1,0 +1,10 @@
+// --summary counts by shape kind (last segment), so provenance
+// does not change the outliner view (v0.20).
+scene {
+  let a = instances_prefix(
+    instances_one("leg", mat4_translation(vec3(-1.0, 0.0, 0.0)))
+      + instances_one("leg", mat4_translation(vec3(1.0, 0.0, 0.0))),
+    "room/chair1")
+    + instances_one("rug", mat4_identity());
+  instance a;
+}

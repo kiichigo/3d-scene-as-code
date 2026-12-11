@@ -148,6 +148,10 @@ def overlap_report(stdout_text, ignore, eps):
                 name = "(none)"
             except ValueError:
                 name, rest = rest[0], rest[1:]
+            # group by shape kind (last path segment, v0.20) so
+            # provenance does not split groups or defeat the ignore
+            # list ("room/floor" is still "floor")
+            name = name.rsplit("/", 1)[-1]
             if name in ignore:
                 continue
             m = [float(x) for x in rest]

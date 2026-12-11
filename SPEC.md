@@ -196,6 +196,61 @@ assert "top tread surface = total height (from geometry)"
 assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
 ```
 
+### 由来パス（意味的識別子、v0.20）
+
+要素は形状名（種類、例 `"leg"`）に加えて、著者が明示的に付ける
+**由来パス**（例 `"room/chair1"`）を持てる。出力される名前は
+パスと形状名を `/` でつないだもの（`room/chair1/leg`）で、
+パスが無い要素は従来通り形状名だけが出る（既存シーンの出力は
+不変）。
+
+- `instances_prefix(a, "chairs/chair1")`：全要素のパスに前置する。
+  部品を作るコンパウンドは自分を名乗らず、配置する側が識別子を
+  付ける（配置トランスフォームと同じ側）。階層に埋め込むたびに
+  前置が積み重なる：椅子に `"chairs/chair1"`、部屋全体に `"room"`
+  を付けると `room/chairs/chair1/leg` になる。
+- `instances_prefix(a, "chair", i)`：番号付きの形。`i`（f32）が
+  1セグメントとして追加され `chair/2/leg` になる。collect の
+  反復番号をそのまま渡すのが定型で、グループ（`"chair"`）と
+  個体（`"chair/2"`）の両方が名指しできる。番号は丸めて
+  [0, 999999] にクランプする（他の個数パラメータと同じ規約。
+  collect の番号は通常正確な整数）。文字列型は導入しない。
+- `instances_filter_path(a, "room/chairs")` /
+  `instances_without_path(a, "room/chairs")` /
+  `instances_count_path(a, "room/chairs")`：パスによる選択。
+  完全名（パス＋`/`＋形状名）に対する**セグメント境界の接頭辞
+  一致**で、由来の根に錨を下ろす。`"room/chairs"` は
+  `room/chairs/chair1/leg` に一致するが `room/chairs2/leg` には
+  一致せず、`"chair1"` は `room/chair1/leg` に一致しない。
+  形状名まで含めた `"room/chairs/chair1/leg"` も書ける。
+  一致なしは空集合／無除去／0（エラーではない）。
+- 形状名による選択（`instances_filter` 等）は従来通り、由来の
+  どこにあっても種類で一致する。`instances_rename` は種類だけを
+  変え、パスは保持する。グループ内だけの材質変更は
+  `without_path` ＋ `rename(filter_path(...))` ＋ マージで書く。
+- パスの文法：形状名と同じ文字規則のセグメントを `/` でつないだ
+  文字列リテラルのみ（変数不可）。セグメントは数字始まり可
+  （`"chair/2"` と直接書けるため）。空セグメント・先頭/末尾の
+  `/`・空白はエラー。形状名自体には `/` を含められない。
+- ビュー側の扱い：色・材質と `--summary` の個数は形状名（最後の
+  セグメント）で決まるため、パスを付けても見た目と要約は変わら
+  ない。USDエクスポートではパスの階層がそのまま Scope の階層に
+  なる（`room/chair1/leg` → `/World/room/chair1/leg/inst_<n>`。
+  数字セグメントは `_2` のように変換される）。
+  `--check-overlap` のグループ化とプレビューの `--hide` も
+  形状名単位（`--hide` は完全名でも指定可）。
+
+```text
+// 生成後の差し替え：8脚を同一に生成し、3脚目だけ後から交換
+let chairs = collect i in range(8.0) {
+  instances_prefix(placed_chair(i).parts, "chair", i)
+};
+let swapped = instances_without_path(chairs, "chair/2")
+  + instances_prefix(placed_tall_chair(2.0).parts, "chair", 2.0);
+assert "third chair replaced, identity kept"
+  instances_count_path(swapped, "chair/2") == 13.0;
+```
+
 ### 干渉チェック（v0.17）
 
 2つの instances 集合の間で、部品ペア単位のAABB重なりを調べる。
@@ -229,10 +284,10 @@ assert "furniture vs floor: contact only"
 - どちらかが空集合ならペアが無く、penetration/depth は -inf
   （`<= 0.0` の assert は通る。形状名のタイプミスで空集合に
   なっていないかは count で別に確認すること）。
-- 個体識別子は無いので、「どの椅子が当たっているか」は集合の
-  分け方（コンパウンドのポート分割、`instances_filter`）で
-  表現する。全体を走査して候補を挙げるのはCLIの
-  `--check-overlap`（実行・プレビュー節）。
+- 「どの椅子が当たっているか」は由来パスで集合を切り分けて
+  表現する（`instances_filter_path`、v0.20）。全体を走査して
+  候補を挙げるのはCLIの `--check-overlap`（実行・プレビュー節。
+  グループ化は形状名単位）。
 
 ### splats の作り方（手続き的ガウシアンスプラッティング）
 
@@ -526,6 +581,12 @@ instances_one("name", m: mat4) -> instances   // 形状名はリテラルのみ
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32
+instances_prefix(a, "path") -> instances       // 由来パスを前置
+instances_prefix(a, "path", index) -> instances
+    // 番号セグメント付き（"path/<index>/..."、丸め＋クランプ）
+instances_filter_path(a, "path") -> instances  // パス接頭辞で絞る
+instances_without_path(a, "path") -> instances // その補集合
+instances_count_path(a, "path") -> f32         // パス接頭辞の個数
 instances_filter(a, "name") -> instances       // 形状名で絞った部分集合
 instances_without(a, "name") -> instances      // filterの補集合（除去）
 instances_rename(a, "from", "to") -> instances // 形状名の付け替え（材質上書き）
@@ -732,7 +793,9 @@ compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
 // lib/room.scene — 部屋と家具（v0.17、干渉チェックの実例用）。
 // bookshelf は原点が床中心・前面 +Z。room は床・壁・机・椅子2脚・
 // 本棚を配置し、家具集合をポートごとに分けて返す（干渉assert用）。
-// chair1_shift は1脚目を +Z へずらす量（負で机へ押し込む）
+// chair1_shift は1脚目を +Z へずらす量（負で机へ押し込む）。
+// 由来パス（v0.20）: chairs/chair1, chairs/chair2, desk, shelf、
+// 本は shelf/row/<段>/book。床・ラグ・壁は形状名のみ
 compound bookshelf(w: f32, d: f32, h: f32, rows: f32)
     -> (parts: instances)
 compound room(chair1_shift: f32)
@@ -846,7 +909,8 @@ python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 出力形式（機械可読な行形式）：
 
 ```text
-instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>
+instance <name> <16 floats>     // 名前なしの場合は instance <16 floats>。
+                                // 由来パス付きでは <path>/<shape>（v0.20）
 geometry <name|(none)> <vertex_count> <face_count>
 vertex <x> <y> <z>              // 頂点数だけ続く
 face <a> <b> <c>                // 面数だけ続く（0始まりインデックス）
@@ -858,7 +922,8 @@ assert ok "ラベル"  /  assert FAIL "ラベル": <左辺> <演算子> <右辺>
 assert ok line=N  /  assert FAIL line=N   // ラベル無しの場合
 frame <i> t=<t>                 // フレーム列評価の各フレーム冒頭
 summary instances <n>           // 以下 --summary 指定時のみ
-summary shape <name> <count>    // 形状名ごとの個数（出現順、名前なしは (none)）
+summary shape <name> <count>    // 形状名（最後のセグメント）ごとの個数
+                                // （出現順、名前なしは (none)）
 summary bounds_min <x> <y> <z>
 summary bounds_max <x> <y> <z>
 summary splats <n>              // 以下スプラット出力がある場合のみ
@@ -935,6 +1000,9 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   の候補提示付き）、
   `if branches must have the same type: ...`
 - 形状名：`invalid shape name 'my leg': use letters, digits, '_', '.', '-'`
+- 由来パス：`invalid provenance path 'room//chair1': segments of
+  letters, digits, '_', '.', '-' joined by '/' ...`（空セグメント・
+  空白等）。変数を渡すと `expects a provenance path string literal`
 - シャドウイング：`collect variable 'i' shadows an existing name` 等
 - 循環：コンパウンド呼び出し循環・import循環は経路付きで報告される
 - 名前付き引数：未知ポート

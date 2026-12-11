@@ -11,6 +11,12 @@ USDA text. Mapping (see DESIGN.md "USDエクスポート (v0.9)"):
   /World                     Xform, defaultPrim
   /World/<shape>             Scope grouping instances by shape name
   /World/<shape>/inst_<n>    Xform with xformOp:transform (matrix4d)
+
+Provenance paths (v0.20) map to nested Scopes: an instance named
+"room/chair1/leg" lands at /World/room/chair1/leg/inst_<n>, so the
+authored identity hierarchy is the prim hierarchy. Unprefixed names
+keep the flat /World/<shape> layout exactly as before. Color is by
+shape kind (last segment).
   .../inst_<n>/cube          Cube, size = 1 (unit box -0.5..0.5),
                              primvars:displayColor from the shape name
 
@@ -82,6 +88,8 @@ PALETTE = {
 
 
 def shape_color(name):
+    if name is not None:
+        name = name.rsplit("/", 1)[-1]  # kind = last path segment
     if name in PALETTE:
         return PALETTE[name]
     if name is None:
@@ -175,16 +183,33 @@ def build_usda(frames, dt=None, source_name=None):
                     f"than frame 0; points timeSamples need stable "
                     f"vertex/face counts and indices across frames")
 
-    # Group instance indices by shape name, first-appearance order;
-    # order within a group follows the numeric output order.
-    shape_order = []
+    # Group instance indices by full name (provenance path + shape
+    # kind, v0.20), first-appearance order; order within a group
+    # follows the numeric output order. The name's segments become
+    # nested Scopes, so identity hierarchy is prim hierarchy. A
+    # single-segment name keeps the original flat layout.
+    name_order = []
     groups = {}
     for idx, (name, _m) in enumerate(frames[0]["instances"]):
         if name not in groups:
             groups[name] = []
-            shape_order.append(name)
+            name_order.append(name)
         groups[name].append(idx)
-    prim_names = group_prim_names(shape_order)
+
+    # Scope tree: node = {"children": {segment: node} (insertion
+    # ordered), "instances": [indices] or None}. A node can hold
+    # both instances (a name ending here) and child scopes (longer
+    # names passing through), e.g. "rug" and "rug/leg".
+    def new_node():
+        return {"children": {}, "instances": None}
+
+    tree = new_node()
+    for name in name_order:
+        segments = ["unnamed"] if name is None else name.split("/")
+        node = tree
+        for seg in segments:
+            node = node["children"].setdefault(seg, new_node())
+        node["instances"] = groups[name]
 
     lines = ["#usda 1.0", "("]
     lines.append('    defaultPrim = "World"')
@@ -204,47 +229,63 @@ def build_usda(frames, dt=None, source_name=None):
         lines.append("")
     lines.append('def Xform "World"')
     lines.append("{")
-    for name in shape_order:
-        prim = prim_names[name]
-        r, g, b = shape_color(name)
-        color = f"({fmt(r / 255)}, {fmt(g / 255)}, {fmt(b / 255)})"
-        lines.append(f'    def Scope "{prim}"')
-        lines.append("    {")
-        for n, idx in enumerate(groups[name]):
-            lines.append(f'        def Xform "inst_{n}"')
-            lines.append("        {")
-            if animated:
-                samples = ", ".join(
-                    f"{f}: {fmt_matrix(frames[f]['instances'][idx][1])}"
-                    for f in range(len(frames)))
+
+    def emit_scope(node, segment, depth, full_name):
+        indent = "    " * depth
+        lines.append(f'{indent}def Scope "{segment}"')
+        lines.append(f"{indent}{{")
+        if node["instances"] is not None:
+            r, g, b = shape_color(full_name)
+            color = f"({fmt(r / 255)}, {fmt(g / 255)}, {fmt(b / 255)})"
+            for n, idx in enumerate(node["instances"]):
+                lines.append(f'{indent}    def Xform "inst_{n}"')
+                lines.append(f"{indent}    {{")
+                if animated:
+                    samples = ", ".join(
+                        f"{f}: {fmt_matrix(frames[f]['instances'][idx][1])}"
+                        for f in range(len(frames)))
+                    lines.append(
+                        f"{indent}        matrix4d "
+                        f"xformOp:transform.timeSamples "
+                        f"= {{ {samples} }}")
+                else:
+                    lines.append(
+                        f"{indent}        matrix4d xformOp:transform = "
+                        f"{fmt_matrix(frames[0]['instances'][idx][1])}")
+                lines.append(f"{indent}        uniform token[] "
+                             'xformOpOrder = ["xformOp:transform"]')
+                lines.append("")
+                lines.append(f'{indent}        def Cube "cube"')
+                lines.append(f"{indent}        {{")
                 lines.append(
-                    f"            matrix4d xformOp:transform.timeSamples "
-                    f"= {{ {samples} }}")
-            else:
+                    f"{indent}            color3f[] "
+                    f"primvars:displayColor = [{color}]")
                 lines.append(
-                    f"            matrix4d xformOp:transform = "
-                    f"{fmt_matrix(frames[0]['instances'][idx][1])}")
-            lines.append('            uniform token[] xformOpOrder = '
-                         '["xformOp:transform"]')
-            lines.append("")
-            lines.append('            def Cube "cube"')
-            lines.append("            {")
-            lines.append(
-                f"                color3f[] primvars:displayColor = "
-                f"[{color}]")
-            lines.append(
-                '                uniform token '
-                'primvars:displayColor:interpolation = "constant"')
-            lines.append("                double size = 1")
-            lines.append("            }")
-            lines.append("        }")
-        lines.append("    }")
+                    f"{indent}            uniform token "
+                    'primvars:displayColor:interpolation = "constant"')
+                lines.append(f"{indent}            double size = 1")
+                lines.append(f"{indent}        }}")
+                lines.append(f"{indent}    }}")
+        # child scopes; sanitize segment names, suffixing collisions
+        # among siblings (e.g. "a-b" vs "a.b" both -> "a_b")
+        prims = group_prim_names(list(node["children"]))
+        for seg, child in node["children"].items():
+            child_full = seg if full_name is None \
+                else f"{full_name}/{seg}"
+            emit_scope(child, prims[seg], depth + 1, child_full)
+        lines.append(f"{indent}}}")
+
+    top_prims = group_prim_names(list(tree["children"]))
+    for seg, child in tree["children"].items():
+        emit_scope(child, top_prims[seg], 1, seg)
+    # top-level prim names taken by instance scopes (geometry Mesh
+    # prims below share the /World namespace)
+    used_prims = set(top_prims.values())
     # Geometry values as Mesh prims (v0.12). Prim names share the
     # /World namespace with the shape Scopes above, so collisions
     # (a geometry named like a shape) get numeric suffixes too.
     geo_names = group_prim_names(
         [name for name, _v, _f in frames[0]["geometries"]])
-    used_prims = set(prim_names.values())
     for gi, (name, verts, faces) in enumerate(frames[0]["geometries"]):
         prim = geo_names[name]
         if prim in used_prims:
@@ -412,7 +453,8 @@ def main(argv):
     except OSError as e:
         print(f"error: cannot write {out}: {e}", file=sys.stderr)
         return 1
-    shapes = sorted({n for n, _ in per_frame[0]["instances"] if n})
+    shapes = sorted({n.rsplit("/", 1)[-1]
+                     for n, _ in per_frame[0]["instances"] if n})
     geos = per_frame[0]["geometries"]
     print(f"wrote {out} ({len(per_frame[0]['instances'])} instances, "
           f"{len(geos)} geometries"

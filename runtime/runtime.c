@@ -57,6 +57,17 @@
  * field_to_geometry extracts a mesh via marching tetrahedra.
  * See the field section below for the full design.
  *
+ * Provenance paths (v0.20): an instances element carries a shape name
+ * (its kind, e.g. "leg") plus an optional provenance path assigned
+ * explicitly by the author with instances_prefix (e.g. "room/chair1").
+ * The emitted instance name is the path and shape joined by '/'
+ * ("room/chair1/leg"); elements without a path emit the bare shape
+ * name exactly as before, so existing output is unchanged. Shape
+ * queries (filter/without/count_shape/rename) match the kind wherever
+ * it occurs; path queries (filter_path/without_path/count_path) match
+ * a segment-boundary prefix of the full name, anchored at the root of
+ * the provenance. --summary counts by shape kind (last segment).
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -85,7 +96,7 @@ static void print_mat(const float *m) {
 /* ---- emitted-instance record (for --summary) ---- */
 
 typedef struct {
-    const char *shape; /* NULL for unnamed */
+    const char *shape; /* shape kind (last path segment); NULL unnamed */
     float m[16];
 } Emitted;
 
@@ -103,13 +114,26 @@ static void record_emitted(const char *name, const float *m) {
     emitted_count++;
 }
 
-void rt_instance(const char *name, const float *m) {
+/* The shape kind of an emitted name is its last '/'-separated
+ * segment ("room/chair1/leg" -> "leg"); views color by kind and
+ * --summary counts by kind, so provenance does not change either. */
+static const char *kind_of(const char *name) {
+    if (!name) return NULL;
+    const char *slash = strrchr(name, '/');
+    return slash ? slash + 1 : name;
+}
+
+static void emit_instance(const char *name, const float *m) {
     printf("instance");
     if (name) printf(" %s", name);
     printf(" ");
     print_mat(m);
     printf("\n");
-    record_emitted(name, m);
+    record_emitted(kind_of(name), m);
+}
+
+void rt_instance(const char *name, const float *m) {
+    emit_instance(name, m);
 }
 
 void rt_output_f32(float v) { printf("output f32 %.9g\n", (double)v); }
@@ -155,7 +179,8 @@ void rt_assert_cmp(int ok, int line, const char *label, const char *op,
 /* ---- instances values ---- */
 
 typedef struct {
-    const char *shape;
+    const char *shape; /* kind, e.g. "leg" (never contains '/') */
+    const char *path;  /* provenance, e.g. "room/chair1"; NULL = none */
     float m[16];
 } RtInst;
 
@@ -176,6 +201,7 @@ RtInstances *rt_instances_empty(void) { return instances_alloc(0); }
 RtInstances *rt_instances_one(const char *shape, const float *m) {
     RtInstances *r = instances_alloc(1);
     r->items[0].shape = shape;
+    r->items[0].path = NULL;
     memcpy(r->items[0].m, m, sizeof(float) * 16);
     return r;
 }
@@ -206,6 +232,7 @@ RtInstances *rt_instances_transform(const float *m, RtInstances *a) {
     RtInstances *r = instances_alloc(a->count);
     for (int i = 0; i < a->count; i++) {
         r->items[i].shape = a->items[i].shape;
+        r->items[i].path = a->items[i].path;
         mat4_mul(m, a->items[i].m, r->items[i].m);
     }
     return r;
@@ -214,47 +241,157 @@ RtInstances *rt_instances_transform(const float *m, RtInstances *a) {
 float rt_instances_count(RtInstances *a) { return (float)a->count; }
 
 void rt_instances_emit(RtInstances *a) {
-    for (int i = 0; i < a->count; i++)
-        rt_instance(a->items[i].shape, a->items[i].m);
+    for (int i = 0; i < a->count; i++) {
+        const RtInst *it = &a->items[i];
+        if (!it->path) {
+            emit_instance(it->shape, it->m);
+        } else {
+            size_t n = strlen(it->path) + 1 + strlen(it->shape) + 1;
+            char *full = malloc(n);
+            snprintf(full, n, "%s/%s", it->path, it->shape);
+            emit_instance(full, it->m);
+            /* full is intentionally not freed: record_emitted keeps
+             * a pointer into it (the kind), arena style. */
+        }
+    }
+}
+
+/* ---- provenance paths (v0.20) ----
+ *
+ * instances_prefix prepends an author-chosen path segment chain to
+ * every element: prefixing chair parts with "chair1" and then the
+ * merged room with "room" yields full names "room/chair1/leg".
+ * The compound that builds a part does not name itself; the caller
+ * that places it assigns identity, mirroring how the caller applies
+ * the placement transform. Identity is therefore stable under edits
+ * elsewhere and never auto-numbered by the system -- except the
+ * explicit index form below, where the author passes the collect
+ * index and it becomes one more segment ("chair/2/leg"), so both
+ * the group ("chair") and the individual ("chair/2") are
+ * addressable. The index is rounded and clamped to [0, 999999],
+ * the same convention as other f32 count parameters; collect
+ * indices are exact integers in normal use. */
+static char *path_join(const char *prefix, const char *old) {
+    if (!old) {
+        size_t n = strlen(prefix) + 1;
+        char *r = malloc(n);
+        memcpy(r, prefix, n);
+        return r;
+    }
+    size_t n = strlen(prefix) + 1 + strlen(old) + 1;
+    char *r = malloc(n);
+    snprintf(r, n, "%s/%s", prefix, old);
+    return r;
+}
+
+RtInstances *rt_instances_prefix(RtInstances *a, const char *prefix) {
+    RtInstances *r = instances_alloc(a->count);
+    for (int i = 0; i < a->count; i++) {
+        r->items[i] = a->items[i];
+        r->items[i].path = path_join(prefix, a->items[i].path);
+    }
+    return r;
+}
+
+RtInstances *rt_instances_prefix_index(RtInstances *a, const char *name,
+                                       float index) {
+    float v = roundf(index);
+    if (!(v > 0.0f)) v = 0.0f;      /* also catches NaN */
+    if (v > 999999.0f) v = 999999.0f;
+    char segment[64];
+    snprintf(segment, sizeof(segment), "%s/%d", name, (int)v);
+    return rt_instances_prefix(a, segment);
 }
 
 /* ---- queries (v0.7) ---- */
 
-/* Subset of a whose shape name equals `shape` (order preserved).
- * A name that does not occur yields the empty set -- a valid answer,
- * not an error. */
-RtInstances *rt_instances_filter(RtInstances *a, const char *shape) {
+/* Selection predicates. Shape selection matches the kind wherever
+ * it occurs in the provenance; path selection matches a
+ * segment-boundary prefix of the full name ("room/chair1" matches
+ * "room/chair1/leg" and "room/chair1" itself, but not
+ * "room/chair12/leg" and not an unprefixed "leg"). A query that
+ * matches nothing yields the empty set / removes nothing / counts
+ * zero -- a valid answer, not an error, so overrides stay total
+ * functions of the set they are applied to. */
+typedef int (*InstMatch)(const RtInst *it, const char *query);
+
+static int match_shape(const RtInst *it, const char *query) {
+    return strcmp(it->shape, query) == 0;
+}
+
+static int match_path(const RtInst *it, const char *query) {
+    size_t qlen = strlen(query);
+    /* walk the virtual full name: [path "/"] shape */
+    const char *parts[3];
+    int nparts;
+    if (it->path) {
+        parts[0] = it->path;
+        parts[1] = "/";
+        parts[2] = it->shape;
+        nparts = 3;
+    } else {
+        parts[0] = it->shape;
+        nparts = 1;
+    }
+    size_t pos = 0;
+    for (int p = 0; p < nparts; p++) {
+        for (const char *c = parts[p]; *c; c++, pos++) {
+            if (pos < qlen) {
+                if (*c != query[pos]) return 0;
+            } else {
+                /* query exhausted: match only at a segment boundary */
+                return *c == '/';
+            }
+        }
+    }
+    return pos == qlen;
+}
+
+static RtInstances *filter_impl(RtInstances *a, const char *query,
+                                InstMatch match, int invert) {
     int n = 0;
     for (int i = 0; i < a->count; i++)
-        if (strcmp(a->items[i].shape, shape) == 0) n++;
+        if (match(&a->items[i], query) != invert) n++;
     RtInstances *r = instances_alloc(n);
     int j = 0;
     for (int i = 0; i < a->count; i++)
-        if (strcmp(a->items[i].shape, shape) == 0)
+        if (match(&a->items[i], query) != invert)
             r->items[j++] = a->items[i];
     return r;
 }
 
-/* Complement of rt_instances_filter (v0.19 partial override):
- * every element whose shape name is not `shape`, order preserved.
- * A name that does not occur removes nothing -- the input set is
- * returned unchanged, consistent with filter yielding the empty
- * set. Replacement is written as without + merge in the language. */
-RtInstances *rt_instances_without(RtInstances *a, const char *shape) {
+static float count_impl(RtInstances *a, const char *query,
+                        InstMatch match) {
     int n = 0;
     for (int i = 0; i < a->count; i++)
-        if (strcmp(a->items[i].shape, shape) != 0) n++;
-    RtInstances *r = instances_alloc(n);
-    int j = 0;
-    for (int i = 0; i < a->count; i++)
-        if (strcmp(a->items[i].shape, shape) != 0)
-            r->items[j++] = a->items[i];
-    return r;
+        if (match(&a->items[i], query)) n++;
+    return (float)n;
+}
+
+RtInstances *rt_instances_filter(RtInstances *a, const char *shape) {
+    return filter_impl(a, shape, match_shape, 0);
+}
+
+/* Complement of rt_instances_filter (v0.19 partial override). */
+RtInstances *rt_instances_without(RtInstances *a, const char *shape) {
+    return filter_impl(a, shape, match_shape, 1);
+}
+
+RtInstances *rt_instances_filter_path(RtInstances *a,
+                                      const char *path) {
+    return filter_impl(a, path, match_path, 0);
+}
+
+RtInstances *rt_instances_without_path(RtInstances *a,
+                                       const char *path) {
+    return filter_impl(a, path, match_path, 1);
 }
 
 /* Rename every element shaped `from` to `to` (material override:
- * shape name drives color/material in the views). Transforms and
- * order are unchanged; a missing `from` renames nothing. */
+ * shape name drives color/material in the views). Provenance paths,
+ * transforms and order are unchanged; a missing `from` renames
+ * nothing. To rename only within one group, compose with path
+ * selection: without_path + rename(filter_path(...)) + merge. */
 RtInstances *rt_instances_rename(RtInstances *a, const char *from,
                                  const char *to) {
     RtInstances *r = instances_alloc(a->count);
@@ -267,10 +404,11 @@ RtInstances *rt_instances_rename(RtInstances *a, const char *from,
 }
 
 float rt_instances_count_shape(RtInstances *a, const char *shape) {
-    int n = 0;
-    for (int i = 0; i < a->count; i++)
-        if (strcmp(a->items[i].shape, shape) == 0) n++;
-    return (float)n;
+    return count_impl(a, shape, match_shape);
+}
+
+float rt_instances_count_path(RtInstances *a, const char *path) {
+    return count_impl(a, path, match_path);
 }
 
 /* Grow [mn, mx] to cover the unit box (-0.5..0.5 per axis) under m:

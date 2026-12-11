@@ -1,0 +1,12 @@
+{
+ "args": ["--summary"],
+ "instances": [
+  {"name": "room/chair1/leg", "m": [1,0,0,0, 0,1,0,0, 0,0,1,0, -1,0,0,1]},
+  {"name": "room/chair1/leg", "m": [1,0,0,0, 0,1,0,0, 0,0,1,0, 1,0,0,1]},
+  {"name": "rug", "m": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}
+ ],
+ "outputs": [],
+ "summary": {"instances": 3, "shapes": {"leg": 2, "rug": 1},
+             "bounds_min": [-1.5, -0.5, -0.5],
+             "bounds_max": [1.5, 0.5, 0.5]}
+}

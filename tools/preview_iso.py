@@ -76,7 +76,15 @@ def normalize(v):
     return tuple(c / n for c in v)
 
 
+def shape_kind(name):
+    """Shape kind of an emitted name: last '/'-separated segment.
+    Provenance paths (v0.20, e.g. "room/chair1/leg") color and group
+    by kind ("leg"), exactly like unprefixed names."""
+    return name.rsplit("/", 1)[-1] if name else name
+
+
 def shape_color(name):
+    name = shape_kind(name)
     if name in PALETTE:
         return PALETTE[name]
     if name is None:
@@ -302,7 +310,8 @@ def main(argv):
     instances = run_scene(scene)
     if "--hide" in argv:
         hide = set(argv[argv.index("--hide") + 1].split(","))
-        instances = [(n, m) for n, m in instances if n not in hide]
+        instances = [(n, m) for n, m in instances
+                     if n not in hide and shape_kind(n) not in hide]
     if not instances:
         print("no instances in scene output", file=sys.stderr)
         return 1
@@ -312,7 +321,7 @@ def main(argv):
         write_svg(out, faces, grid, width)
     else:
         write_png(out, faces, grid, width)
-    shapes = sorted({n for n, _ in instances if n})
+    shapes = sorted({shape_kind(n) for n, _ in instances if n})
     print(f"wrote {out} ({len(instances)} instances, "
           f"shapes: {', '.join(shapes)})")
     return 0

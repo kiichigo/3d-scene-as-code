@@ -1,0 +1,33 @@
+// Index form of instances_prefix (v0.20): the collect index becomes
+// one path segment ("chair/2/leg"), so the group and the individual
+// are both addressable. The index is rounded and clamped to
+// [0, 999999] like other f32 count parameters.
+scene {
+  let part = instances_one("seat", mat4_identity());
+  let chairs = collect i in range(4.0) {
+    instances_prefix(mat4_translation(vec3(i, 0.0, 0.0)) * part,
+                     "chair", i)
+  };
+  instance chairs;
+  output instances_count_path(chairs, "chair");    // 4
+  output instances_count_path(chairs, "chair/2");  // 1
+  output instances_count_path(chairs, "chair/4");  // 0
+
+  // post-generation override of one individual
+  let swapped = instances_without_path(chairs, "chair/1")
+    + instances_prefix(
+        mat4_translation(vec3(1.0, 0.0, 0.0))
+          * instances_one("seat_tall", mat4_identity()),
+        "chair", 1.0);
+  output instances_count(swapped);                          // 4
+  output instances_count_path(swapped, "chair/1/seat_tall"); // 1
+  output instances_count_shape(swapped, "seat");            // 3
+
+  // rounding / clamping of the index segment
+  let odd = instances_prefix(part, "x", 2.6)
+          + instances_prefix(part, "x", -3.0)
+          + instances_prefix(part, "x", 10000000.0);
+  output instances_count_path(odd, "x/3");      // 1 (2.6 rounds to 3)
+  output instances_count_path(odd, "x/0");      // 1 (clamped low)
+  output instances_count_path(odd, "x/999999"); // 1 (clamped high)
+}

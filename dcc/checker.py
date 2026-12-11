@@ -189,21 +189,36 @@ BUILTINS = {
     #   (rounded, clamped to [1, 192]); marching-tetrahedra extraction
 }
 
-# These take a shape name, which must be a string literal (a
-# compile-time symbol), so they are not in BUILTINS above:
+# These take a shape name or provenance path, which must be a string
+# literal (a compile-time symbol), so they are not in BUILTINS above:
 #   instances_one("shape", mat4)          -> instances
 #   instances_filter(parts, "shape")      -> instances (subset)
 #   instances_without(parts, "shape")     -> instances (complement)
 #   instances_rename(parts, "from", "to") -> instances (renamed)
 #   instances_count_shape(parts, "shape") -> f32
+#   instances_prefix(parts, "room/chair1")        -> instances
+#   instances_prefix(parts, "chair", index)       -> instances
+#       (index segment appended: "chair/<index>/...")
+#   instances_filter_path(parts, "room/chair1")   -> instances
+#   instances_without_path(parts, "room/chair1")  -> instances
+#   instances_count_path(parts, "room/chair1")    -> f32
 SPECIAL_BUILTINS = {"instances_one", "instances_filter",
                     "instances_without", "instances_rename",
-                    "instances_count_shape"}
+                    "instances_count_shape", "instances_prefix",
+                    "instances_filter_path", "instances_without_path",
+                    "instances_count_path"}
 ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
 
 # Shape names appear in machine-readable output lines, so they must not
 # contain whitespace or other separators.
 SHAPE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*\Z")
+# A provenance path is shape-name-like segments joined by '/'
+# (v0.20). Segments may start with a digit so collect indices are
+# addressable literally ("chair/2"). No empty segment, no leading
+# or trailing '/'.
+PATH_NAME_RE = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9_.\-]*"
+    r"(?:/[A-Za-z0-9_][A-Za-z0-9_.\-]*)*\Z")
 
 CONSTANTS = {"pi": "f32", "tau": "f32"}
 
@@ -527,10 +542,12 @@ class Checker:
             return "bool"
         if isinstance(expr, A.Str):
             raise CompileError(
-                "string literal is only allowed as the shape name in "
-                "instances_one / instances_filter / "
+                "string literal is only allowed as the shape name or "
+                "provenance path in instances_one / instances_filter / "
                 "instances_without / instances_rename / "
-                "instances_count_shape, or as an assert label",
+                "instances_count_shape / instances_prefix / "
+                "instances_filter_path / instances_without_path / "
+                "instances_count_path, or as an assert label",
                 expr.line, expr.col)
         if isinstance(expr, A.Var):
             if expr.name in CONSTANTS and expr.name not in env:
@@ -762,6 +779,27 @@ class Checker:
                 arg.line, arg.col)
         arg.ty = "shape"
 
+    def _check_path_literal(self, func, arg):
+        """Provenance paths are compile-time symbols like shape
+        names: string literal only, segments joined by '/'."""
+        if not isinstance(arg, A.Str):
+            raise CompileError(
+                f"{func} expects a provenance path string literal, "
+                f"e.g. {func}(..., \"room/chair1\"); paths are "
+                "compile-time symbols, not values (use the index "
+                "form instances_prefix(parts, \"chair\", i) to "
+                "number collect iterations)",
+                arg.line, arg.col)
+        if not PATH_NAME_RE.match(arg.value):
+            raise CompileError(
+                f"invalid provenance path {arg.value!r}: segments of "
+                "letters, digits, '_', '.', '-' joined by '/' "
+                "(no spaces, no empty segment, no leading or "
+                "trailing '/'; the path appears in machine-readable "
+                "output)",
+                arg.line, arg.col)
+        arg.ty = "shape"
+
     def _reject_named_args(self, expr):
         """Builtins have no input ports, so named arguments (v0.18)
         cannot apply to them; only compound calls take `port: value`."""
@@ -862,6 +900,52 @@ class Checker:
             self._check_shape_literal(expr.name, from_arg)
             self._check_shape_literal(expr.name, to_arg)
             return "instances"
+        if expr.name == "instances_prefix":
+            if len(expr.args) not in (2, 3):
+                raise CompileError(
+                    "instances_prefix takes 2 or 3 arguments "
+                    "(parts, \"path\") or (parts, \"path\", index), "
+                    f"got {len(expr.args)}", expr.line, expr.col)
+            parts_arg, path_arg = expr.args[0], expr.args[1]
+            parts_ty = self._check_expr(parts_arg, env)
+            if parts_ty != "instances":
+                raise CompileError(
+                    "instances_prefix expects an instances value as "
+                    f"its first argument, got {type_name(parts_ty)}",
+                    parts_arg.line, parts_arg.col)
+            self._check_path_literal(expr.name, path_arg)
+            if len(expr.args) == 3:
+                index_ty = self._check_expr(expr.args[2], env)
+                if index_ty != "f32":
+                    raise CompileError(
+                        "instances_prefix expects an f32 index as "
+                        f"its third argument, got {type_name(index_ty)}",
+                        expr.args[2].line, expr.args[2].col)
+            return "instances"
+        if expr.name in ("instances_filter_path",
+                         "instances_without_path",
+                         "instances_count_path"):
+            if len(expr.args) != 2:
+                raise CompileError(
+                    f"{expr.name} takes 2 arguments "
+                    f"(parts, \"path\"), got {len(expr.args)}",
+                    expr.line, expr.col)
+            parts_arg, path_arg = expr.args
+            parts_ty = self._check_expr(parts_arg, env)
+            if parts_ty != "instances":
+                hint = ""
+                if isinstance(parts_ty, tuple):
+                    ports = ", ".join(
+                        f"'.{p.name}'"
+                        for p in self.compounds[parts_ty[1]].outputs)
+                    hint = f"; select an output port ({ports})"
+                raise CompileError(
+                    f"{expr.name} expects an instances value as its "
+                    f"first argument, got {type_name(parts_ty)}{hint}",
+                    parts_arg.line, parts_arg.col)
+            self._check_path_literal(expr.name, path_arg)
+            return "f32" if expr.name == "instances_count_path" \
+                else "instances"
         if expr.name in ("instances_filter", "instances_without",
                          "instances_count_shape"):
             if len(expr.args) != 2:

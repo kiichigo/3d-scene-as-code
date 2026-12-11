@@ -1,0 +1,41 @@
+// Provenance paths (v0.20): instances_prefix assigns identity;
+// path selection matches a segment-boundary prefix of the full
+// name (path + "/" + shape), anchored at the root. Shape
+// selection still matches the kind wherever it occurs.
+scene {
+  let chair = instances_one("leg", mat4_translation(vec3(-1.0, 0.0, 0.0)))
+            + instances_one("seat", mat4_identity());
+  let room = instances_prefix(
+    instances_prefix(chair, "chairs/chair1")
+      + instances_prefix(
+          mat4_translation(vec3(2.0, 0.0, 0.0)) * chair,
+          "chairs/chair2")
+      + instances_one("rug", mat4_identity()),
+    "room");
+  instance room;
+
+  output instances_count_path(room, "room");              // 5
+  output instances_count_path(room, "room/chairs");       // 4
+  output instances_count_path(room, "room/chairs/chair1"); // 2
+  output instances_count_path(room, "room/chairs/chair1/leg"); // 1
+  output instances_count_path(room, "chairs/chair1");     // 0 anchored
+  output instances_count_path(room, "room/chairs/chair"); // 0 boundary
+  output instances_count_path(room, "room/rug");          // 1
+  output instances_count_shape(room, "leg");              // 2 anywhere
+
+  // partition and replacement by path
+  output instances_count(instances_filter_path(room, "room/chairs"))
+       + instances_count(instances_without_path(room, "room/chairs"));
+  // 5
+  let swapped = instances_without_path(room, "room/chairs/chair2")
+    + instances_prefix(instances_one("stool", mat4_identity()),
+                       "room/chairs/chair2");
+  output instances_count(swapped);                        // 4
+  output instances_count_path(swapped, "room/chairs/chair2"); // 1
+
+  // rename changes kind only; path selection still finds it
+  let renamed = instances_rename(room, "leg", "leg_walnut");
+  output instances_count_path(renamed, "room/chairs/chair1/leg_walnut");
+  // 1
+  output instances_count_path(renamed, "room/chairs/chair1/leg"); // 0
+}

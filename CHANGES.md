@@ -612,10 +612,39 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   err_rename_args、err_rename_not_literal）で114ケース。
   既存全件合格、境界消去維持。
 
+## 2026-12-11 v0.20 意味的識別子／由来パス
+
+- instances 要素が形状名（種類）に加えて由来パスを持つ。
+  `instances_prefix(a, "chairs/chair1")` で前置し、階層に
+  埋め込むたびに積み重なる（`room/chairs/chair1/leg`）。
+  番号付き形式 `instances_prefix(a, "chair", i)` は collect の
+  番号を独立セグメントにする（`chair/2/leg`。丸め＋
+  [0, 999999] クランプ）。文字列型は導入しない。
+- パス選択 `instances_filter_path` / `instances_without_path` /
+  `instances_count_path`：完全名へのセグメント境界の接頭辞一致、
+  根に錨。形状名選択は従来通り種類で一致。rename はパスを保持。
+  判断理由は DESIGN.md。
+- 出力形式：instance 行の名前が `パス/形状名` になる。パス無し
+  要素は従来と同一で、既存例（chair/desk_room/stairs）の数値
+  出力がバイト単位で不変なことを確認。色・--summary・
+  --check-overlap は形状名（最後のセグメント）単位のまま。
+  USDエクスポートはパスの階層を Scope の階層に写す
+  （数字セグメントは `_2`、兄弟間の名前衝突は接尾辞）。
+- lib/room.scene が家具に識別子を付け（chairs/chair1 等、本は
+  shelf/row/<段>/book）。examples/override.scene をパス選択に
+  書き直し（5形状名の列挙が消滅、置換後も識別子を引き継ぐ）、
+  examples/chair_circle2.scene は生成時の if を生成後差し替え
+  （`chair/2` の交換）に書き直し。レンダラで目視確認。
+- テスト8件追加（52_path_prefix、53_path_index、
+  54_path_summary、err_path_* / err_prefix_* /
+  err_filter_path_type 5件）で122ケース。USD検証に
+  由来パスの階層ケースを追加（9件）。既存全件合格、
+  境界消去維持。
+
 ## 現在の状態
 
-- テスト114ケース全合格＋プレビューZバッファの単体確認
-  ＋USDエクスポート検証8件＋PLYエクスポート検証6件
+- テスト122ケース全合格＋プレビューZバッファの単体確認
+  ＋USDエクスポート検証9件＋PLYエクスポート検証6件
   ＋スプラットプレビュー検証7件＋シミュレーションキャッシュ検証
   ＋OBJエクスポート検証2件＋ジオメトリプレビュー検証1件
   ＋レンダラ検証6件＋干渉チェックCLI検証3件。

@@ -2877,9 +2877,42 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   err_quat_type・err_quat_negate。境界消去維持）＋
   ツール検証群18本全合格（実USD pxr は検証venv）。
 
+## 2026-12-12 v1.05 fieldの勾配とsmooth intersect
+
+- 残候補10の「場の勾配クエリ・smooth intersect」を実施。
+  smooth subtract は v0.13 からあったので、不足は
+  smooth intersect と著者向け勾配クエリ。
+- `field_smooth_intersect(a, b, k)`：smax ブレンド
+  （`-field_smin(-a, -b, k)`）。交差の縁が内側に丸まり、
+  継ぎ目で最大 k/4 だけ max を上回る。k <= 0 は硬い
+  intersect、支配域では大きい方の入力そのもの、空の場との
+  合成は空。固体ボックス＋下界は intersect と同じ、
+  clamp窓伝播は smooth union の双対で、加速／非加速の
+  バイト一致を field加速検証に組み込んで固定した。
+- `field_gradient(f, p) -> vec3`：式木の解析的微分。
+  有限差分の eps が無くスケールによらない。正規化はせず
+  （ブレンド内部・非一様スケール下の長さ圧縮を返す。
+  法線は `normalize()`、表面射影は Newton 法の定型）。
+  折れ目は決定的な劣勾配（勝った子／支配軸／零ベクトル）。
+  union 系は下界で負け側を枝刈り、intersect 系は上界が
+  無いため両子評価。組み込みは200本。
+- 実例 `examples/field_gradient.scene`：硬／滑らか
+  intersect の小石2個と、勾配方向にピン42本を植えた
+  メタボール塊（Newton 射影で表面点、勾配で向き）。
+  assert 12件全合格、レンダ目視確認済み、Wasm バイト一致
+  対象に追加。
+- 検証で見つけた既存バグ：`f32 * vec3` が f32 同士の
+  乗算に落ちてリンクエラー（SPEC は両順序可）。実例の
+  `1.35 * dir` で踏んだ。判定順を直し、テストケース121に
+  両順序を固定。
+- 検証：言語テスト297ケース全合格（新規121
+  field_gradient_smooth_intersect・err_field_gradient_type。
+  境界消去維持）＋ツール検証群18本全合格（実USD pxr は
+  検証venv）。詳細は DESIGN v1.05節。
+
 ## 現在の状態
 
-- テスト295ケース全合格＋プレビューZバッファの単体確認
+- テスト297ケース全合格＋プレビューZバッファの単体確認
   ＋USDエクスポート検証15件＋実USD（pxr）検証14件＋PLYエクスポート検証6件
   ＋テクスチャベイク検証134件（v0.72/v0.86/v0.87/v0.89/v0.91）
   ＋glTFエクスポート検証11件（v1.02で部分塗り1件追加）

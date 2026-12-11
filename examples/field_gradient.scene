@@ -1,0 +1,125 @@
+// Field gradient and smooth intersect (v1.05).
+//
+// field_gradient(f, p) is the analytic gradient of the field
+// expression tree -- the surface normal direction, unnormalized
+// (length 1 where the field is an exact SDF, compressed inside
+// smooth blends). That makes two authoring idioms writable in
+// scene code: Newton projection onto the surface
+// (p -= eval * grad / |grad|^2) and placing parts along the
+// normal. Below, pins are planted on a metaball blob: each pin
+// starts from a direction, projects onto the surface, and is
+// oriented by the gradient there.
+//
+// field_smooth_intersect(a, b, k) is the smax dual of smooth
+// union: where smooth union bulges outward between parts,
+// smooth intersect rounds the intersection edge inward
+// (material removed, up to k/4 at the seam). The two pebbles
+// are the same sphere clipped by the same rounded box, hard
+// intersect on the left, smooth on the right.
+
+// Newton-project a point onto the field's zero set. Four steps
+// are plenty for a near-SDF; the assert in the scene checks the
+// result rather than trusting the iteration count.
+compound project(f: field, p: vec3) -> (point: vec3) {
+  return fold k in range(4) from p as q {
+    let g = field_gradient(f, q);
+    q - g * (field_eval(f, q) / dot(g, g))
+  };
+}
+
+scene {
+  note "field_gradient"
+    "analytic gradient, not normalized; normalize() for the normal";
+  note "field_smooth_intersect"
+    "smax blend: edge rounds inward by up to k/4";
+
+  // --- pebbles: hard vs smooth intersect ---
+  let sphere = field_sphere(1.0);
+  let clip = field_offset(field_box(vec3(1.6, 1.6, 1.6)), 0.0);
+  let hard = field_intersect(sphere, clip);
+  let smooth = field_smooth_intersect(sphere, clip, 0.45);
+  let hard_mesh = field_to_geometry(hard, vec3(-1.2, -1.2, -1.2),
+                                    vec3(1.2, 1.2, 1.2), 64.0);
+  let smooth_mesh = field_to_geometry(smooth,
+                                      vec3(-1.2, -1.2, -1.2),
+                                      vec3(1.2, 1.2, 1.2), 64.0);
+  assert "hard pebble is closed" geometry_closed(hard_mesh);
+  assert "smooth pebble is closed" geometry_closed(smooth_mesh);
+  // The smooth edge removes material: strictly less volume.
+  // Even the face center is pulled in (the sphere surface is
+  // only 0.2 behind the face there, inside the blend radius),
+  // by k(1 - 0.2/k)^2/4 = 0.035 for k = 0.45.
+  assert "smooth pebble has less volume"
+    geometry_volume(smooth_mesh) < geometry_volume(hard_mesh);
+  assert "smooth pebble face is pulled in by the blend"
+    abs(geometry_bounds_max(smooth_mesh).x - 0.765) < 0.01;
+  // At the seam point both distances are 0, so the smooth value
+  // is exactly k/4 and the gradient is the equal mix, length < 1.
+  assert "seam value is k/4"
+    abs(field_eval(smooth, vec3(0.8, 0.6, 0.0)) - 0.1125)
+      < 0.0001;
+  assert "seam gradient is compressed"
+    length(field_gradient(smooth, vec3(0.8, 0.6, 0.0))) < 0.99;
+
+  // --- pins planted along the gradient of a metaball blob ---
+  let blob = field_smooth_union(
+    mat4_translation(vec3(-0.55, 0.0, 0.0))
+      * mat4_scale(vec3(0.85, 0.7, 0.85)) * field_sphere(1.0),
+    mat4_translation(vec3(0.55, 0.15, 0.0)) * field_sphere(0.62),
+    0.45);
+  let blob_mesh = field_to_geometry(blob, vec3(-1.7, -1.0, -1.2),
+                                    vec3(1.7, 1.2, 1.2), 72.0);
+  assert "blob is closed" geometry_closed(blob_mesh);
+
+  let pin_len = 0.34;
+  let pins = collect i in range(42) {
+    // Deterministic directions (golden-angle spiral), biased
+    // away from the underside so the pins read as a crest.
+    let t = (f32(i) + 0.5) / 42.0;
+    let y = 1.0 - 1.4 * t;
+    let r = sqrt(max(0.0, 1.0 - y * y));
+    let a = f32(i) * 2.399963;
+    let dir = vec3(r * cos(a), y, r * sin(a));
+    let start = vec3(0.0, 0.05, 0.0) + 1.35 * dir;
+    let p = project(blob, start).point;
+    let n = normalize(field_gradient(blob, p));
+    // The pin is an elongated box along local +Z, planted with
+    // its base slightly inside the surface.
+    let m = mat4_translation(p + (0.5 * pin_len - 0.04) * n)
+      * mat4_facing(n, vec3(0.0, 1.0, 0.0))
+      * mat4_scale(vec3(0.035, 0.035, pin_len));
+    instances_one_material("pin", m, vec3(0.75, 0.16, 0.10),
+                           1.0, 0.45)
+  };
+  assert "42 pins" instances_count(pins) == 42.0;
+  assert "pins are identified"
+    instances_unpathed_count(pins) == 42.0;
+
+  // Projection quality, checked at three of the planted points
+  // (recomputed here so the assert measures the same idiom).
+  let check_dir = normalize(vec3(0.4, 0.85, 0.35));
+  let check_p = project(blob,
+    vec3(0.0, 0.05, 0.0) + 1.35 * check_dir).point;
+  assert "projected point is on the surface"
+    abs(field_eval(blob, check_p)) < 0.002;
+  assert "gradient points outward along the ray"
+    dot(normalize(field_gradient(blob, check_p)), check_dir)
+      > 0.8;
+  // Away from the blend the gradient length is the SDF's 1;
+  // the small sphere's far side is such a place.
+  let far_p = project(blob, vec3(2.2, 0.15, 0.0)).point;
+  assert "gradient length is 1 away from the blend"
+    abs(length(field_gradient(blob, far_p)) - 1.0) < 0.02;
+
+  geometry "pebble_hard"
+    mat4_translation(vec3(-2.35, 0.85, 0.0)) * hard_mesh;
+  geometry "pebble_smooth"
+    mat4_translation(vec3(-0.55, 0.85, 0.0)) * smooth_mesh;
+  geometry "blob"
+    mat4_translation(vec3(1.55, 0.85, 0.0)) * blob_mesh;
+  instance mat4_translation(vec3(1.55, 0.85, 0.0)) * pins;
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.06, 0.0))
+      * mat4_scale(vec3(7.0, 0.12, 3.4)),
+    vec3(0.32, 0.30, 0.28), 1.0, 0.9);
+}

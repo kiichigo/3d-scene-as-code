@@ -1728,6 +1728,11 @@ assert "still closed" geometry_closed(bent);
   |a - b| >= k の支配域では小さい方の値そのものになり、
   空の場との合成は単位元になる（v0.73）
 - `field_smooth_subtract(a, b, k)`：滑らかな差（くぼみ・眼窩等）
+- `field_smooth_intersect(a, b, k)`：滑らかな共通部分
+  （v1.05）。smax ブレンドで、交差の縁が内側に丸まる
+  （材料が削れる側。継ぎ目で最大 k/4 だけ max を上回る）。
+  smooth union が外へ膨らむのと双対。k <= 0 は通常の共通部分。
+  |a - b| >= k の支配域では大きい方の値そのものになる
 - `field_offset(f, r)`：r だけ膨張（r < 0 で収縮）。箱の角丸めにも
 - `field_repeat(f, period: vec3)`：ドメイン繰り返し。
   成分 <= 0 の軸は繰り返さない。形が1セルに収まるときのみ厳密
@@ -1739,6 +1744,21 @@ assert "still closed" geometry_closed(bent);
 
 - `field_eval(f, point: vec3) -> f32`：その点での符号付き距離。
   既知点での検証（内部なら負）に使う
+- `field_gradient(f, point: vec3) -> vec3`：その点での勾配
+  （v1.05）。式木を解析的に微分したもので、有限差分の
+  eps は無い。正規化はされていない：厳密な SDF では長さ1で、
+  ブレンド内部や非一様スケール下では長さが圧縮される
+  （その圧縮自体が情報）。表面法線が欲しい場合は
+  `normalize(field_gradient(f, p))`。折れ目（CSG の継ぎ目・
+  箱の辺）では決定的な劣勾配を返す：硬い CSG は勝った側の
+  子（同点は左）、プリミティブは支配軸（同点は x、y、z の順）、
+  方向が定まらない点（球の中心、空の場）は零ベクトル。
+  表面への射影は Newton 法
+  `p - field_eval(f, p) * g / dot(g, g)`（g は勾配）を
+  fold で数回回す定型で書ける（examples/field_gradient.scene）。
+  費用は式木の走査で、union／subtract／smooth union／
+  smooth subtract は下界で負け側を枝刈りするが、intersect 系は
+  上界メタデータが無いため両子を評価する
 - `field_to_geometry(f, min: vec3, max: vec3, cells) -> geometry`：
   [min, max] の箱をグリッド評価してメッシュ抽出（マーチング
   テトラ）。cells は最長軸の分割数（丸めて [1, 192] にクランプ、
@@ -2472,9 +2492,14 @@ field_intersect(a, b) -> field
 field_subtract(a, b) -> field
 field_smooth_union(a, b, k) -> field           // metaball blend
 field_smooth_subtract(a, b, k) -> field
+field_smooth_intersect(a, b, k) -> field
+    // smax blend; edge rounds inward, overshoot <= k/4
 field_offset(f, r) -> field                    // grow / shrink
 field_repeat(f, period: vec3) -> field         // <= 0 axis: no repeat
 field_eval(f, point: vec3) -> f32              // signed distance
+field_gradient(f, point: vec3) -> vec3
+    // analytic gradient, not normalized (length 1 for an exact
+    // SDF); normalize() for the surface normal
 field_to_geometry(f, min: vec3, max: vec3, cells) -> geometry
     // marching-tetrahedra extraction; cells = divisions along the
     // longest axis, clamped to [1, 192]

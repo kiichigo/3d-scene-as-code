@@ -605,12 +605,19 @@ BUILTINS = {
     "field_smooth_union": [(["field", "field", "f32"], "field")],
     #   metaball blend; k is the blend radius (k <= 0 is hard union)
     "field_smooth_subtract": [(["field", "field", "f32"], "field")],
+    "field_smooth_intersect": [(["field", "field", "f32"], "field")],
+    #   smooth intersection (v1.05): smax blend, edge rounds
+    #   inward by up to k/4 (k <= 0 is hard intersect)
     "field_offset": [(["field", "f32"], "field")],
     #   grow (r > 0) / shrink by r; rounds convex edges
     "field_repeat": [(["field", "vec3"], "field")],
     #   domain repetition; period component <= 0 = no repeat there
     "field_eval": [(["field", "vec3"], "f32")],
     #   signed distance at a point (negative inside); for asserts
+    "field_gradient": [(["field", "vec3"], "vec3")],
+    #   analytic gradient at a point (v1.05), not normalized:
+    #   length 1 where the field is an exact SDF; normalize()
+    #   for the surface normal
     "field_to_geometry": [(["field", "vec3", "vec3", "f32"], "geometry")],
     #   field, min corner, max corner, cells along the longest axis
     #   (rounded, clamped to [1, 192]); marching-tetrahedra extraction

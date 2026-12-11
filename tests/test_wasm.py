@@ -77,7 +77,10 @@ def main():
                 # quat values (v1.04): slerp/log/exp blends
                 # authored in scene code, same runtime helpers
                 ("examples/quat_motion.scene",
-                 ["--frames", "24", "--dt", "0.3333333"])]:
+                 ["--frames", "24", "--dt", "0.3333333"]),
+                # field gradient + smooth intersect (v1.05):
+                # analytic tree differentiation and smax blend
+                ("examples/field_gradient.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

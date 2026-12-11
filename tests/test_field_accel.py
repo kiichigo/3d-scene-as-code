@@ -40,7 +40,11 @@ scene {
 """
 
 # Every operator in one tree, plus a 200-leaf union (BVH path)
-# subtracted from a smooth blend, extracted and sampled.
+# subtracted from a smooth blend, extracted and sampled. The
+# smooth-intersect clip (v1.05, dual window propagation) and the
+# analytic gradient (lower-bound pruning of losing subtrees) are
+# exercised on the same large tree: both must stay byte-identical
+# to the unpruned walk.
 COMPLEX = """
 scene {
   let balls = collect i in range(200) {
@@ -63,15 +67,24 @@ scene {
     field_box(vec3(1.6, 1.6, 1.6)));
   let shape = field_subtract(
     field_union(core, field_union(drilled, lattice)), balls);
+  let clipped = field_smooth_intersect(
+    shape, field_offset(field_box(vec3(2.4, 2.4, 2.4)), 0.05),
+    0.2);
   let mesh = field_to_geometry(shape,
     vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 48.0);
   geometry "complex" mesh;
   output geometry_volume(mesh);
+  let cmesh = field_to_geometry(clipped,
+    vec3(-1.4, -1.4, -1.4), vec3(1.4, 1.4, 1.4), 32.0);
+  output geometry_volume(cmesh);
   for i in range(500) {
     let x = -1.2 + 2.4 * mod(f32(i), 10.0) / 9.0;
     let y = -1.2 + 2.4 * mod(f32(i / 10), 10.0) / 9.0;
     let z = -1.2 + 2.4 * f32(i / 100) / 4.0;
     output field_eval(shape, vec3(x, y, z));
+    output field_eval(clipped, vec3(x, y, z));
+    output field_gradient(shape, vec3(x, y, z));
+    output field_gradient(clipped, vec3(x, y, z));
   }
 }
 """

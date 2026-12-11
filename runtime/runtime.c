@@ -6902,7 +6902,8 @@ enum {
     FIELD_EMPTY, FIELD_SPHERE, FIELD_BOX, FIELD_TORUS, FIELD_CAPSULE,
     FIELD_CYLINDER, FIELD_PLANE, FIELD_UNION, FIELD_INTERSECT,
     FIELD_SUBTRACT, FIELD_SMOOTH_UNION, FIELD_SMOOTH_SUBTRACT,
-    FIELD_OFFSET, FIELD_REPEAT, FIELD_TRANSFORM
+    FIELD_SMOOTH_INTERSECT, FIELD_OFFSET, FIELD_REPEAT,
+    FIELD_TRANSFORM
 };
 
 typedef struct RtField {
@@ -6967,6 +6968,17 @@ static float field_smin(float a, float b, float k) {
     if (h <= 0.0f) return b;
     if (h >= 1.0f) return a;
     return b + (a - b) * h - k * h * (1.0f - h);
+}
+
+/* Smooth maximum (v1.05): the dual of field_smin, for smooth
+ * intersect. smax(a, b, k) >= max(a, b), overshooting by up to
+ * k/4 where a == b, so a smooth intersection rounds the edge
+ * inward (material removed, the fillet look) where smooth union
+ * bulges outward. Dominance is exact like field_smin: once
+ * |a - b| >= k the result is the larger input itself. */
+static float field_smax(float a, float b, float k) {
+    if (k <= 0.0f) return a > b ? a : b;
+    return -field_smin(-a, -b, k);
 }
 
 static float field_eval_exact(const RtField *f, float x, float y,
@@ -7034,6 +7046,9 @@ static float field_eval_exact(const RtField *f, float x, float y,
     case FIELD_SMOOTH_SUBTRACT:
         return -field_smin(-field_eval_exact(f->a, x, y, z),
                            field_eval_exact(f->b, x, y, z), f->p[0]);
+    case FIELD_SMOOTH_INTERSECT:
+        return field_smax(field_eval_exact(f->a, x, y, z),
+                          field_eval_exact(f->b, x, y, z), f->p[0]);
     case FIELD_OFFSET:
         return field_eval_exact(f->a, x, y, z) - f->p[0];
     case FIELD_REPEAT: {
@@ -7084,6 +7099,9 @@ static float field_eval_exact(const RtField *f, float x, float y,
  *                   k / (4 * min factor): smin >= min - k/4, and
  *                   the expansion absorbs the k/4 bulge.
  *   smooth subtract the left child's (smax(a, -b) >= a)
+ *   smooth intersect the intersect bound (smax(a, b) >=
+ *                   max(a, b), and the solid is inside both
+ *                   children's solids)
  *   offset r > 0    the child's, box expanded by r / factor
  *   repeat / plane  infinite box (the solid is unbounded)
  *   transform       child factor * scale / ||M||_F: the distance
@@ -7314,6 +7332,41 @@ static void field_finish(RtField *f, const float *m) {
         field_bbox_copy(f, a);
         return;
     }
+    case FIELD_SMOOTH_INTERSECT: {
+        float k = f->p[0];
+        if (field_bbox_nan(a) || field_bbox_nan(b)) break;
+        if (k > 0.0f && (field_bbox_empty(a)
+                         || field_bbox_empty(b)
+                         || !isfinite(k)))
+            break; /* keep the bound useless where the exact
+                    * evaluator can yield NaN (empty x empty) */
+        if (field_bbox_empty(a) || field_bbox_empty(b)) {
+            field_bbox_set_empty(f);
+            return;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = a->bmn[axis] > b->bmn[axis]
+                ? a->bmn[axis] : b->bmn[axis];
+            mx[axis] = a->bmx[axis] < b->bmx[axis]
+                ? a->bmx[axis] : b->bmx[axis];
+        }
+        if (mn[0] <= mx[0] && mn[1] <= mx[1] && mn[2] <= mx[2]) {
+            float c = a->lb_factor < b->lb_factor
+                ? a->lb_factor : b->lb_factor;
+            field_bbox_set(f, mn, mx, c * 0.70710678f);
+        } else {
+            for (int axis = 0; axis < 3; axis++) {
+                mn[axis] = a->bmn[axis] < b->bmn[axis]
+                    ? a->bmn[axis] : b->bmn[axis];
+                mx[axis] = a->bmx[axis] > b->bmx[axis]
+                    ? a->bmx[axis] : b->bmx[axis];
+            }
+            field_bbox_set(f, mn, mx,
+                           a->lb_factor < b->lb_factor
+                               ? a->lb_factor : b->lb_factor);
+        }
+        return;
+    }
     case FIELD_OFFSET: {
         float r = f->p[0];
         if (field_bbox_nan(a) || !isfinite(r)) break;
@@ -7510,6 +7563,13 @@ RtField *rt_field_smooth_subtract(RtField *a, RtField *b, float k) {
     return f;
 }
 
+RtField *rt_field_smooth_intersect(RtField *a, RtField *b, float k) {
+    RtField *f = field_node(FIELD_SMOOTH_INTERSECT, a, b);
+    f->p[0] = k;
+    field_finish(f, NULL);
+    return f;
+}
+
 /* Grow (r > 0) or shrink the shape by r; also rounds convex edges
  * of a box into a rounded box. */
 RtField *rt_field_offset(RtField *a, float r) {
@@ -7603,11 +7663,12 @@ RtField *rt_field_transform(const float *m, RtField *a) {
  *              a's result once known (the running minimum)
  *   intersect  max(clamp(a), clamp(b)), lo tightened likewise
  *   subtract   max(clamp(a), -clamp(b, -hi, -a))
- *   smooth     children get hi + k (union) / lo - k (subtract):
- *              smin can undershoot min by k/4 and only reaches
- *              the smaller input once the other exceeds it by k,
- *              so a child capped at hi + k cannot change the
- *              clamped result (likewise smax at lo - k)
+ *   smooth     children get hi + k (union) / lo - k (subtract
+ *              and intersect): smin can undershoot min by k/4
+ *              and only reaches the smaller input once the other
+ *              exceeds it by k, so a child capped at hi + k
+ *              cannot change the clamped result (likewise smax
+ *              at lo - k)
  *   offset / transform / repeat: window shifted / scaled / kept
  * A subtree is pruned when its lower bound (solid box + factor,
  * see field_finish) reaches hi: its value is then >= hi and the
@@ -7957,6 +8018,42 @@ static FieldClip field_eval_clip(const RtField *f, float x, float y,
         return field_clip_exact(-field_smin(-ra.v, rb.v, k),
                                 lo, hi);
     }
+    case FIELD_SMOOTH_INTERSECT: {
+        /* Dual of FIELD_SMOOTH_UNION: smax(a, b) = -smin(-a, -b),
+         * so the window mirrors (lo - k on the children, capped
+         * flags flip). Dominance shortcuts mirror too: a child
+         * capped below lo - k cannot perturb a result that the
+         * other child already decides, because smax overshoots
+         * max by k(1 - |a-b|/k)^2/4, which vanishes as the gap
+         * approaches k. */
+        float k = f->p[0];
+        if (!(k > 0.0f)) { /* smax is max (or NaN k: exact) */
+            if (isnan(k))
+                return field_clip_exact(
+                    field_eval_exact(f, x, y, z), lo, hi);
+            FieldClip ra = field_eval_clip(f->a, x, y, z, lo, hi);
+            if (ra.capped > 0) return ra;
+            FieldClip rb = field_eval_clip(f->b, x, y, z, ra.v, hi);
+            if (rb.capped < 0) return ra;
+            return rb;
+        }
+        FieldClip ra = field_eval_clip(f->a, x, y, z, lo - k, hi);
+        if (ra.capped > 0) return (FieldClip){hi, 1};
+        float blo = lo - k > ra.v - k ? lo - k : ra.v - k;
+        FieldClip rb = field_eval_clip(f->b, x, y, z, blo, hi);
+        if (rb.capped > 0) return (FieldClip){hi, 1};
+        if (rb.capped < 0 && ra.capped == 0)
+            return field_clip_exact(ra.v, lo, hi);
+        if (ra.capped < 0) /* a <= lo - k */
+            return rb.capped < 0 || rb.v < lo
+                ? (FieldClip){lo, -1} : rb;
+        if (rb.capped < 0) /* b <= lo - k, a exact */
+            return ra.v < lo ? (FieldClip){lo, -1}
+                             : (FieldClip){ra.v, 0};
+        if (rb.v <= ra.v - k) return field_clip_exact(ra.v, lo, hi);
+        if (ra.v <= rb.v - k) return field_clip_exact(rb.v, lo, hi);
+        return field_clip_exact(field_smax(ra.v, rb.v, k), lo, hi);
+    }
     case FIELD_OFFSET: {
         float r = f->p[0];
         if (!isfinite(r))
@@ -8030,6 +8127,283 @@ static float field_eval(const RtField *f, float x, float y,
 
 float rt_field_eval(RtField *f, float x, float y, float z) {
     return field_eval(f, x, y, z);
+}
+
+/* ---- analytic gradient (v1.05): field_gradient query ----
+ *
+ * The gradient of the expression tree, differentiated node by
+ * node -- no finite-difference eps to choose, so the result is
+ * the exact gradient wherever the field is smooth, at any scene
+ * scale. (The splat sampler keeps its central differences: it
+ * needs a normal smoothed over a grid cell, not the pointwise
+ * gradient.) The raw gradient is returned, not normalized: for
+ * an exact SDF its length is 1 almost everywhere, and where it
+ * is not -- inside a smooth blend, under non-uniform transform
+ * scale -- the length itself is information (how much the
+ * distance value is compressed). Authors who want the surface
+ * normal write normalize(field_gradient(f, p)).
+ *
+ * At kinks (CSG seams, box edges, medial axis) the gradient is
+ * a deterministic subgradient: hard CSG picks the winning
+ * child's gradient (ties go to the left child), primitives pick
+ * the dominant axis (ties x, then y, then z), and points where
+ * no direction is distinguished (sphere center, torus ring
+ * center, the empty field) return the zero vector. Smooth
+ * blends mix the child gradients with the same weight h the
+ * value blend uses, so the gradient is continuous across the
+ * blend region and matches the winning child exactly in the
+ * dominance region.
+ *
+ * Cost is a tree walk. Union / subtract / smooth-union /
+ * smooth-subtract prune the losing subtree when its solid-box
+ * lower bound proves it cannot win (the same bound accelerated
+ * evaluation uses; the winner and gradient are unchanged, so
+ * the result is identical with DCC_FIELD_NO_ACCEL set).
+ * Intersect and smooth intersect evaluate both children: there
+ * is no upper-bound metadata to prove a child cannot be the
+ * maximum, the same gap that leaves intersect unpruned in
+ * clamp-window evaluation.
+ */
+
+typedef struct {
+    float v;
+    float g[3];
+} FieldGrad;
+
+static FieldGrad field_grad_make(float v, float gx, float gy,
+                                 float gz) {
+    FieldGrad r;
+    r.v = v;
+    r.g[0] = gx; r.g[1] = gy; r.g[2] = gz;
+    return r;
+}
+
+static FieldGrad field_eval_grad(const RtField *f, float x, float y,
+                                 float z) {
+    switch (f->kind) {
+    case FIELD_EMPTY:
+        return field_grad_make(INFINITY, 0.0f, 0.0f, 0.0f);
+    case FIELD_SPHERE: {
+        float d = sqrtf(x * x + y * y + z * z);
+        if (!(d > 0.0f))
+            return field_grad_make(d - f->p[0], 0.0f, 0.0f, 0.0f);
+        return field_grad_make(d - f->p[0],
+                               x / d, y / d, z / d);
+    }
+    case FIELD_BOX: {
+        float p[3] = {x, y, z};
+        float q[3], o[3];
+        for (int axis = 0; axis < 3; axis++) {
+            q[axis] = fabsf(p[axis]) - f->p[axis];
+            o[axis] = q[axis] > 0.0f ? q[axis] : 0.0f;
+        }
+        float od = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+        float m = q[0] > q[1] ? q[0] : q[1];
+        m = m > q[2] ? m : q[2];
+        float v = od + (m < 0.0f ? m : 0.0f);
+        if (od > 0.0f) {
+            float g[3];
+            for (int axis = 0; axis < 3; axis++)
+                g[axis] = (p[axis] < 0.0f ? -o[axis] : o[axis]) / od;
+            return field_grad_make(v, g[0], g[1], g[2]);
+        }
+        int axis = 0;
+        for (int i = 1; i < 3; i++)
+            if (q[i] > q[axis]) axis = i;
+        float g[3] = {0.0f, 0.0f, 0.0f};
+        g[axis] = p[axis] < 0.0f ? -1.0f : 1.0f;
+        return field_grad_make(v, g[0], g[1], g[2]);
+    }
+    case FIELD_TORUS: {
+        float s = sqrtf(x * x + z * z);
+        float qx = s - f->p[0];
+        float d = sqrtf(qx * qx + y * y);
+        if (!(d > 0.0f))
+            return field_grad_make(d - f->p[1], 0.0f, 0.0f, 0.0f);
+        float radial = qx / d;
+        float gx = s > 0.0f ? radial * x / s : 0.0f;
+        float gz = s > 0.0f ? radial * z / s : 0.0f;
+        return field_grad_make(d - f->p[1], gx, y / d, gz);
+    }
+    case FIELD_CAPSULE: {
+        float pax = x - f->p[0], pay = y - f->p[1], paz = z - f->p[2];
+        float bax = f->p[3] - f->p[0], bay = f->p[4] - f->p[1];
+        float baz = f->p[5] - f->p[2];
+        float bb = bax * bax + bay * bay + baz * baz;
+        float h = bb > 0.0f
+            ? (pax * bax + pay * bay + paz * baz) / bb : 0.0f;
+        h = h < 0.0f ? 0.0f : (h > 1.0f ? 1.0f : h);
+        float dx = pax - bax * h, dy = pay - bay * h,
+              dz = paz - baz * h;
+        float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (!(d > 0.0f))
+            return field_grad_make(d - f->p[6], 0.0f, 0.0f, 0.0f);
+        return field_grad_make(d - f->p[6],
+                               dx / d, dy / d, dz / d);
+    }
+    case FIELD_CYLINDER: {
+        float s = sqrtf(x * x + z * z);
+        float dx = s - f->p[0];
+        float dy = fabsf(y) - f->p[1];
+        float ox = dx > 0.0f ? dx : 0.0f;
+        float oy = dy > 0.0f ? dy : 0.0f;
+        float od = sqrtf(ox * ox + oy * oy);
+        float m = dx > dy ? dx : dy;
+        float v = od + (m < 0.0f ? m : 0.0f);
+        if (od > 0.0f) {
+            float radial = ox / od;
+            float gx = s > 0.0f ? radial * x / s : 0.0f;
+            float gz = s > 0.0f ? radial * z / s : 0.0f;
+            float gy = (y < 0.0f ? -oy : oy) / od;
+            return field_grad_make(v, gx, gy, gz);
+        }
+        if (dx >= dy) {
+            if (!(s > 0.0f))
+                return field_grad_make(v, 1.0f, 0.0f, 0.0f);
+            return field_grad_make(v, x / s, 0.0f, z / s);
+        }
+        return field_grad_make(v, 0.0f,
+                               y < 0.0f ? -1.0f : 1.0f, 0.0f);
+    }
+    case FIELD_PLANE:
+        return field_grad_make(
+            f->p[0] * x + f->p[1] * y + f->p[2] * z - f->p[3],
+            f->p[0], f->p[1], f->p[2]);
+    case FIELD_UNION: {
+        FieldGrad ra = field_eval_grad(f->a, x, y, z);
+        if (field_lower_bound(f->b, x, y, z) >= ra.v) return ra;
+        FieldGrad rb = field_eval_grad(f->b, x, y, z);
+        return rb.v < ra.v ? rb : ra;
+    }
+    case FIELD_INTERSECT: {
+        FieldGrad ra = field_eval_grad(f->a, x, y, z);
+        FieldGrad rb = field_eval_grad(f->b, x, y, z);
+        return rb.v > ra.v ? rb : ra;
+    }
+    case FIELD_SUBTRACT: {
+        FieldGrad ra = field_eval_grad(f->a, x, y, z);
+        if (field_lower_bound(f->b, x, y, z) >= -ra.v) return ra;
+        FieldGrad rb = field_eval_grad(f->b, x, y, z);
+        if (-rb.v > ra.v)
+            return field_grad_make(-rb.v,
+                                   -rb.g[0], -rb.g[1], -rb.g[2]);
+        return ra;
+    }
+    case FIELD_SMOOTH_UNION: {
+        float k = f->p[0];
+        if (!(k > 0.0f)) {
+            if (isnan(k))
+                return field_grad_make(
+                    field_eval_exact(f, x, y, z), 0.0f, 0.0f, 0.0f);
+            FieldGrad ra = field_eval_grad(f->a, x, y, z);
+            if (field_lower_bound(f->b, x, y, z) >= ra.v) return ra;
+            FieldGrad rb = field_eval_grad(f->b, x, y, z);
+            return rb.v < ra.v ? rb : ra;
+        }
+        FieldGrad ra = field_eval_grad(f->a, x, y, z);
+        if (field_lower_bound(f->b, x, y, z) >= ra.v + k)
+            return ra;
+        FieldGrad rb = field_eval_grad(f->b, x, y, z);
+        if (rb.v >= ra.v + k) return ra;
+        if (ra.v >= rb.v + k) return rb;
+        float h = 0.5f + 0.5f * (rb.v - ra.v) / k;
+        return field_grad_make(
+            field_smin(ra.v, rb.v, k),
+            h * ra.g[0] + (1.0f - h) * rb.g[0],
+            h * ra.g[1] + (1.0f - h) * rb.g[1],
+            h * ra.g[2] + (1.0f - h) * rb.g[2]);
+    }
+    case FIELD_SMOOTH_SUBTRACT: {
+        float k = f->p[0];
+        if (!(k > 0.0f)) {
+            if (isnan(k))
+                return field_grad_make(
+                    field_eval_exact(f, x, y, z), 0.0f, 0.0f, 0.0f);
+            FieldGrad ra = field_eval_grad(f->a, x, y, z);
+            if (field_lower_bound(f->b, x, y, z) >= -ra.v) return ra;
+            FieldGrad rb = field_eval_grad(f->b, x, y, z);
+            if (-rb.v > ra.v)
+                return field_grad_make(-rb.v,
+                                       -rb.g[0], -rb.g[1], -rb.g[2]);
+            return ra;
+        }
+        FieldGrad ra = field_eval_grad(f->a, x, y, z);
+        if (field_lower_bound(f->b, x, y, z) >= k - ra.v)
+            return ra;
+        FieldGrad rb = field_eval_grad(f->b, x, y, z);
+        if (ra.v + rb.v >= k) return ra;
+        if (ra.v + rb.v <= -k)
+            return field_grad_make(-rb.v,
+                                   -rb.g[0], -rb.g[1], -rb.g[2]);
+        float h = 0.5f + 0.5f * (rb.v + ra.v) / k;
+        return field_grad_make(
+            -field_smin(-ra.v, rb.v, k),
+            h * ra.g[0] - (1.0f - h) * rb.g[0],
+            h * ra.g[1] - (1.0f - h) * rb.g[1],
+            h * ra.g[2] - (1.0f - h) * rb.g[2]);
+    }
+    case FIELD_SMOOTH_INTERSECT: {
+        float k = f->p[0];
+        if (!(k > 0.0f)) {
+            if (isnan(k))
+                return field_grad_make(
+                    field_eval_exact(f, x, y, z), 0.0f, 0.0f, 0.0f);
+            FieldGrad ra = field_eval_grad(f->a, x, y, z);
+            FieldGrad rb = field_eval_grad(f->b, x, y, z);
+            return rb.v > ra.v ? rb : ra;
+        }
+        FieldGrad ra = field_eval_grad(f->a, x, y, z);
+        FieldGrad rb = field_eval_grad(f->b, x, y, z);
+        if (ra.v >= rb.v + k) return ra;
+        if (rb.v >= ra.v + k) return rb;
+        float h = 0.5f + 0.5f * (ra.v - rb.v) / k;
+        return field_grad_make(
+            field_smax(ra.v, rb.v, k),
+            h * ra.g[0] + (1.0f - h) * rb.g[0],
+            h * ra.g[1] + (1.0f - h) * rb.g[1],
+            h * ra.g[2] + (1.0f - h) * rb.g[2]);
+    }
+    case FIELD_OFFSET: {
+        FieldGrad rc = field_eval_grad(f->a, x, y, z);
+        rc.v -= f->p[0];
+        return rc;
+    }
+    case FIELD_REPEAT: {
+        float q[3] = {x, y, z};
+        for (int axis = 0; axis < 3; axis++) {
+            float c = f->p[axis];
+            if (c > 0.0f) {
+                float m = rt_fmodf(q[axis] + 0.5f * c, c);
+                if (m < 0.0f) m += c;
+                q[axis] = m - 0.5f * c;
+            }
+        }
+        return field_eval_grad(f->a, q[0], q[1], q[2]);
+    }
+    case FIELD_TRANSFORM: {
+        const float *m = f->inv;
+        float qx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        float qy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        float qz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        FieldGrad rc = field_eval_grad(f->a, qx, qy, qz);
+        float scale = f->p[0];
+        float g[3];
+        for (int i = 0; i < 3; i++)
+            g[i] = scale * (m[i * 4] * rc.g[0]
+                            + m[i * 4 + 1] * rc.g[1]
+                            + m[i * 4 + 2] * rc.g[2]);
+        return field_grad_make(rc.v * scale, g[0], g[1], g[2]);
+    }
+    }
+    return field_grad_make(INFINITY, 0.0f, 0.0f, 0.0f);
+}
+
+void rt_field_gradient(RtField *f, float x, float y, float z,
+                       float *out) {
+    FieldGrad r = field_eval_grad(f, x, y, z);
+    out[0] = r.g[0];
+    out[1] = r.g[1];
+    out[2] = r.g[2];
 }
 
 /* ---- mesh extraction: marching tetrahedra ----
@@ -8282,7 +8656,8 @@ RtGeometry *rt_field_to_geometry(RtField *f,
  * deterministic: fixed grid, fixed iteration counts, no randomness.
  */
 
-static void field_gradient(const RtField *f, const float *p, float eps,
+static void field_gradient_numeric(const RtField *f,
+                                   const float *p, float eps,
                            float *g) {
     for (int axis = 0; axis < 3; axis++) {
         float q[3] = {p[0], p[1], p[2]};
@@ -8380,7 +8755,7 @@ RtSplats *rt_field_to_splats(RtField *f,
                 for (int iter = 0; iter < 3; iter++) {
                     float d = field_eval(f, p[0], p[1], p[2]);
                     if (!isfinite(d)) break;
-                    field_gradient(f, p, eps, g);
+                    field_gradient_numeric(f, p, eps, g);
                     float gg = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
                     if (gg < 1e-12f) break;
                     float s = d / gg;
@@ -8389,7 +8764,7 @@ RtSplats *rt_field_to_splats(RtField *f,
                     p[2] -= s * g[2];
                     if (fabsf(d) < 1e-6f) break;
                 }
-                field_gradient(f, p, eps, g);
+                field_gradient_numeric(f, p, eps, g);
                 float gl = sqrtf(g[0] * g[0] + g[1] * g[1]
                                  + g[2] * g[2]);
                 float normal[3] = {0.0f, 1.0f, 0.0f};

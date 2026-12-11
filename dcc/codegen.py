@@ -358,9 +358,12 @@ class Codegen:
             "declare ptr @rt_field_subtract(ptr, ptr)",
             "declare ptr @rt_field_smooth_union(ptr, ptr, float)",
             "declare ptr @rt_field_smooth_subtract(ptr, ptr, float)",
+            "declare ptr @rt_field_smooth_intersect(ptr, ptr, float)",
             "declare ptr @rt_field_offset(ptr, float)",
             "declare ptr @rt_field_repeat(ptr, float, float, float)",
             "declare float @rt_field_eval(ptr, float, float, float)",
+            "declare void @rt_field_gradient(ptr, float, float, "
+            "float, ptr)",
             "declare ptr @rt_field_to_geometry(ptr, float, float, "
             "float, float, float, float, float)",
             "declare ptr @rt_field_to_splats(ptr, float, float, "
@@ -1512,12 +1515,12 @@ class Codegen:
         if op == "*":
             if lt == "i32":
                 return self.binop(fb, "mul", "i32", a, b)
-            if lt == "f32":
-                return self.binop(fb, "fmul", "float", a, b)
             if lt == "vec3" and rt == "f32":
                 return self.binop(fb, "fmul", "<3 x float>", a, self.splat3(fb, b))
             if lt == "f32" and rt == "vec3":
                 return self.binop(fb, "fmul", "<3 x float>", self.splat3(fb, a), b)
+            if lt == "f32":
+                return self.binop(fb, "fmul", "float", a, b)
             if lt in ("mat4", "frame") and rt == lt:
                 return self.mat4_mul(fb, a, b)
             if lt in ("mat4", "frame") and rt == "vec3":
@@ -2402,12 +2405,30 @@ class Codegen:
                     + ", ".join(f"float {a}" for a in args) + ")")
             return t
         if name in ("field_smooth_union", "field_smooth_subtract",
-                    "field_offset"):
+                    "field_smooth_intersect", "field_offset"):
             t = fb.fresh("field")
             fb.emit(f"{t} = call ptr @rt_{name}(ptr {args[0]}, "
                     + (f"ptr {args[1]}, " if len(args) == 3 else "")
                     + f"float {args[-1]})")
             return t
+        if name == "field_gradient":
+            # analytic gradient (v1.05): runtime fills a vec3 slot,
+            # like the bounds queries
+            slot = fb.alloca("[3 x float]", "gradient")
+            comps = [self.extract_n(fb, args[1], i, 3)
+                     for i in range(3)]
+            fb.emit(f"call void @rt_field_gradient(ptr {args[0]}, "
+                    + ", ".join(f"float {c}" for c in comps)
+                    + f", ptr {slot})")
+            vals = []
+            for i in range(3):
+                ptr = fb.fresh("p")
+                fb.emit(f"{ptr} = getelementptr [3 x float], "
+                        f"ptr {slot}, i64 0, i64 {i}")
+                v = fb.fresh("grad")
+                fb.emit(f"{v} = load float, ptr {ptr}")
+                vals.append(v)
+            return self.build_vec3(fb, vals)
         if name in ("field_box", "field_repeat", "field_plane",
                     "field_capsule", "field_eval",
                     "field_to_geometry", "field_to_splats"):

@@ -1,0 +1,140 @@
+// Analytic field gradient (v1.05) and smooth intersect.
+// field_gradient differentiates the expression tree node by
+// node (no finite-difference eps): exact where the field is
+// smooth, a deterministic subgradient at kinks (winning child
+// for hard CSG, dominant axis for primitives, zero where no
+// direction is distinguished). It is not normalized: length 1
+// for an exact SDF, compressed inside blends and under
+// non-uniform transform scale.
+// field_smooth_intersect is the smax dual of smooth union: the
+// edge rounds inward, overshooting max by up to k/4 where the
+// two distances are equal; k <= 0 is hard intersect, and in the
+// dominance region (|a - b| >= k) the value is the larger input
+// itself, bit for bit.
+
+// Central-difference gradient from field_eval, for cross-checks.
+compound fd(f: field, p: vec3) -> (g: vec3) {
+  let e = 0.001;
+  return vec3(
+    (field_eval(f, p + vec3(e, 0.0, 0.0))
+     - field_eval(f, p - vec3(e, 0.0, 0.0))) / (2.0 * e),
+    (field_eval(f, p + vec3(0.0, e, 0.0))
+     - field_eval(f, p - vec3(0.0, e, 0.0))) / (2.0 * e),
+    (field_eval(f, p + vec3(0.0, 0.0, e))
+     - field_eval(f, p - vec3(0.0, 0.0, e))) / (2.0 * e));
+}
+
+scene {
+  let s = field_sphere(1.0);
+  output field_gradient(s, vec3(0.6, 0.8, 0.0));
+  // Sphere center: no distinguished direction, zero vector.
+  output field_gradient(s, vec3(0.0, 0.0, 0.0));
+  let b = field_box(vec3(1.6, 1.6, 1.6));
+  // Inside the box the gradient is the dominant axis (nearest
+  // face); outside a corner it points away from the corner.
+  output field_gradient(b, vec3(0.1, -0.7, 0.2));
+  output field_gradient(b, vec3(1.1, 1.1, 0.0));
+  output field_gradient(field_torus(1.0, 0.25),
+                        vec3(1.0, 0.25, 0.0));
+  output field_gradient(
+    field_capsule(vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0), 0.5),
+    vec3(0.3, 1.4, 0.0));
+  output field_gradient(field_cylinder(0.5, 2.0),
+                        vec3(0.5, 0.5, 0.0));
+  output field_gradient(field_plane(vec3(0.0, 2.0, 0.0), 0.3),
+                        vec3(1.0, 2.0, 3.0));
+  output field_gradient(field_empty(), vec3(0.0, 0.0, 0.0));
+
+  // Hard CSG picks the winning child's gradient.
+  let far = mat4_translation(vec3(3.0, 0.0, 0.0))
+    * field_sphere(1.0);
+  output field_gradient(field_union(s, far), vec3(0.0, 1.0, 0.0));
+  output field_gradient(field_intersect(s, b), vec3(0.8, 0.6, 0.0));
+  // Subtract: inside the tool's reach the gradient is the
+  // negated tool gradient (pointing out of the scoop).
+  let tool = mat4_translation(vec3(1.2, 0.0, 0.0))
+    * field_sphere(0.5);
+  output field_gradient(field_subtract(s, tool),
+                        vec3(0.8, 0.0, 0.0));
+
+  // Smooth union blend: at the neck midpoint the two sphere
+  // gradients cancel; above it they mix to straight up with
+  // length < 1 (the blend compresses the distance).
+  let neck_a = mat4_translation(vec3(-0.6, 0.0, 0.0))
+    * field_sphere(0.8);
+  let neck_b = mat4_translation(vec3(0.6, 0.0, 0.0))
+    * field_sphere(0.8);
+  let blob = field_smooth_union(neck_a, neck_b, 0.5);
+  output field_gradient(blob, vec3(0.0, 0.0, 0.0));
+  output field_gradient(blob, vec3(0.0, 0.5, 0.0));
+  assert "blend gradient is compressed"
+    length(field_gradient(blob, vec3(0.0, 0.5, 0.0))) < 0.99;
+
+  // Smooth subtract blend region.
+  let scooped = field_smooth_subtract(s, tool, 0.4);
+  output field_eval(scooped, vec3(0.8, 0.0, 0.0));
+  output field_gradient(scooped, vec3(0.8, 0.0, 0.0));
+
+  // Smooth intersect: at (0.8, 0.6, 0) both distances are 0, so
+  // the value overshoots max (= 0) by k/4 and the gradient is
+  // the equal mix of the sphere and box gradients.
+  let si = field_smooth_intersect(s, b, 0.4);
+  output field_eval(si, vec3(0.8, 0.6, 0.0));
+  output field_gradient(si, vec3(0.8, 0.6, 0.0));
+  assert "smooth intersect rounds inward"
+    field_eval(si, vec3(0.8, 0.6, 0.0))
+      > field_eval(field_intersect(s, b), vec3(0.8, 0.6, 0.0));
+  // k <= 0 is hard intersect, value and gradient.
+  output field_eval(field_smooth_intersect(s, b, 0.0),
+                    vec3(0.8, 0.6, 0.0));
+  output field_gradient(field_smooth_intersect(s, b, -1.0),
+                        vec3(0.8, 0.6, 0.0));
+  // Dominance is exact: a far-away second shape decides, and
+  // intersecting with the empty field is empty.
+  output field_eval(field_smooth_intersect(s, far, 0.5),
+                    vec3(0.0, 0.0, 0.0));
+  assert "smooth intersect with empty is empty"
+    field_eval(field_smooth_intersect(field_empty(), s, 0.5),
+               vec3(0.0, 0.0, 0.0)) > 1000.0;
+  output field_gradient(
+    field_smooth_intersect(field_empty(), s, 0.5),
+    vec3(0.0, 0.0, 0.0));
+
+  // Transforms: non-uniform scale compresses the gradient
+  // along the stretched axis (the distance scale is the
+  // smallest column length); rotation rotates it.
+  let ell = mat4_scale(vec3(2.0, 1.0, 1.0)) * s;
+  output field_gradient(ell, vec3(2.0, 0.0, 0.0));
+  output field_gradient(ell, vec3(0.0, 1.0, 0.0));
+  let turned = mat4_rotation_z(pi / 2.0) * b;
+  output field_gradient(turned, vec3(-0.7, 0.1, 0.2));
+  // Offset keeps the child gradient; repeat is periodic.
+  output field_gradient(field_offset(s, 0.25), vec3(0.6, 0.8, 0.0));
+  let rep = field_repeat(field_sphere(0.2), vec3(1.0, 0.0, 0.0));
+  assert "repeat gradient is periodic"
+    length(field_gradient(rep, vec3(0.1, 0.15, 0.0))
+           - field_gradient(rep, vec3(2.1, 0.15, 0.0))) < 0.0001;
+
+  // Cross-check against central differences of field_eval on a
+  // composite field (smooth ops + transform + repeat), at
+  // points away from kinks.
+  let complex = field_smooth_intersect(
+    field_smooth_union(
+      mat4_scale(vec3(0.8, 0.6, 1.0)) * field_sphere(1.0),
+      mat4_translation(vec3(0.7, 0.3, 0.0))
+        * field_torus(0.5, 0.2), 0.35),
+    field_offset(field_box(vec3(2.2, 2.2, 2.2)), 0.08), 0.3);
+  assert "gradient matches finite differences 1"
+    length(field_gradient(complex, vec3(0.3, 0.9, 0.2))
+           - fd(complex, vec3(0.3, 0.9, 0.2)).g) < 0.01;
+  assert "gradient matches finite differences 2"
+    length(field_gradient(complex, vec3(1.05, 0.4, -0.3))
+           - fd(complex, vec3(1.05, 0.4, -0.3)).g) < 0.01;
+  // Scalar-times-vec3 in both orders (the f32 * vec3 order
+  // was miscompiled until v1.05: the f32 branch fired first).
+  output 0.5 * vec3(1.0, 2.0, 3.0);
+  output vec3(1.0, 2.0, 3.0) * 0.5;
+  assert "gradient matches finite differences 3"
+    length(field_gradient(scooped, vec3(0.65, 0.35, 0.1))
+           - fd(scooped, vec3(0.65, 0.35, 0.1)).g) < 0.01;
+}

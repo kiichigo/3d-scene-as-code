@@ -1,0 +1,5 @@
+scene {
+  let g = geometry_box(vec3(2.0, 2.0, 2.0));
+  let w = geometry_skin_weights(g, [vec3(0.0, 0.0, 0.0)], 0.0);
+  output array_len(w);
+}

@@ -1,0 +1,65 @@
+// Skinning (v0.31): a two-bone arm mesh bent by linear blend
+// skinning. The bind pose is a straight tapered tube along +Y
+// (lathe profile with a ring every 0.1, so there are vertices to
+// bend). Weights come from geometry_skin_weights (distance
+// falloff from one anchor per bone, rows normalized); the bone
+// matrices are transforms relative to the bind pose -- bone 0 is
+// the identity (upper arm stays), bone 1 is a rotation about
+// the elbow point, composed explicitly as
+// translation(elbow) * rotation * translation(-elbow).
+// A sphere "hand" is rigidly attached by transforming it with
+// the same bone-1 matrix and merging.
+//
+// Verified per frame from the deformed mesh itself: still
+// closed, volume roughly preserved (linear blend skinning loses
+// some volume at the bend -- the assert bounds that loss rather
+// than pretending it does not happen), and the tip never rises
+// above the bind-pose height.
+
+compound arm_bind() -> (parts: geometry, elbow: vec3) {
+  let profile = collect i in range(33.0) {
+    let y = i * 0.1;
+    let r = 0.24 - 0.025 * y + 0.03 * sin(y * 2.2);
+    vec3(r, y, 0.0)
+  };
+  let tube = geometry_lathe_profile(profile, 24.0);
+  return (parts: tube, elbow: vec3(0.0, 1.6, 0.0));
+}
+
+scene(t: f32) {
+  let arm = arm_bind();
+  let bind_volume = geometry_volume(arm.parts);
+
+  // One anchor per bone, at each segment's midpoint.
+  let weights = geometry_skin_weights(
+    arm.parts,
+    [vec3(0.0, 0.8, 0.0), vec3(0.0, 2.4, 0.0)],
+    1.7);
+  assert "weights are dense vertex x bone"
+    array_len(weights) == geometry_vertex_count(arm.parts) * 2.0;
+
+  // Elbow angle oscillates 0 -> 1.15 rad -> 0 over 4 seconds.
+  let angle = 1.15 * (0.5 - 0.5 * cos(tau * t / 4.0));
+  let fore = mat4_translation(arm.elbow)
+    * mat4_rotation_z(-angle)
+    * mat4_translation(vec3(0.0, -1.6, 0.0));
+
+  let bent = geometry_skin(arm.parts, weights,
+                           [mat4_identity(), fore]);
+  let hand = fore * (mat4_translation(vec3(0.0, 3.38, 0.0))
+    * geometry_sphere(0.26, 24.0, 16.0));
+  let whole = bent + hand;
+
+  assert "skinned arm is closed" geometry_closed(whole);
+  assert "volume roughly preserved"
+    geometry_volume(bent) > bind_volume * 0.9
+      && geometry_volume(bent) < bind_volume * 1.05;
+  assert "tip never above bind height"
+    geometry_bounds_max(bent).y < 3.21;
+  assert "arm reaches sideways when bent"
+    geometry_bounds_max(whole).x > 0.2;
+
+  output angle;
+  output geometry_volume(bent) / bind_volume;
+  geometry "arm" whole;
+}

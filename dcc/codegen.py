@@ -252,6 +252,8 @@ class Codegen:
             "declare ptr @rt_geometry_extrude_profile(ptr, float)",
             "declare ptr @rt_geometry_lathe_profile(ptr, float)",
             "declare ptr @rt_geometry_sweep_tube(ptr, float, float)",
+            "declare ptr @rt_geometry_skin(ptr, ptr, ptr)",
+            "declare ptr @rt_geometry_skin_weights(ptr, ptr, float)",
             "",
         ]
         for name, text in self.string_globals:
@@ -1294,6 +1296,19 @@ class Codegen:
             t = fb.fresh("geom")
             fb.emit(f"{t} = call ptr @rt_geometry_sweep_tube"
                     f"(ptr {args[0]}, float {args[1]}, "
+                    f"float {args[2]})")
+            return t
+        if name == "geometry_skin":
+            # (geometry, weights f32[], bones mat4[]) (v0.31)
+            t = fb.fresh("geom")
+            fb.emit(f"{t} = call ptr @rt_geometry_skin"
+                    f"(ptr {args[0]}, ptr {args[1]}, ptr {args[2]})")
+            return t
+        if name == "geometry_skin_weights":
+            # (geometry, anchors vec3[], radius) -> f32[] (v0.31)
+            t = fb.fresh("weights")
+            fb.emit(f"{t} = call ptr @rt_geometry_skin_weights"
+                    f"(ptr {args[0]}, ptr {args[1]}, "
                     f"float {args[2]})")
             return t
         if name in ("instances_empty", "splats_empty", "geometry_empty",

@@ -537,6 +537,59 @@ assert "vase is closed" geometry_closed(vase);
 任意多角形プロファイルの押し出し・任意曲線の掃引は
 配列型（v0.27）で書けるようになった（上記3操作）。
 
+### スキニング（頂点ウェイトによるメッシュ変形、v0.31）
+
+線形ブレンドスキニングを値の操作として書く。意味は明示的で、
+暗黙の手順は無い：
+
+- `geometry_skin(g, weights, bones)`：バインドポーズのメッシュ
+  `g` を変形する。頂点 i は
+  `Σ_j weights[i * ボーン数 + j] * (bones[j] * p_i)` へ移る。
+- `weights` は長さ `頂点数 * ボーン数` のフラットな `f32[]`
+  （頂点ごとの行優先）。全頂点×全ボーンの密な形式で、影響
+  ボーン数の上限や疎なインデックス列は無い（0 が無影響）。
+- **ウェイトはそのまま使う：正規化もクランプもしない。**
+  行の和が 0.5 なら頂点は原点側へ半分引かれる。それは著者の
+  述べた意図として扱い、黙って直さない。
+- `bones` は `mat4[]` で、**バインドポーズからの相対変換**。
+  全ボーンが単位行列なら `g` がそのまま返る。バインド逆行列は
+  処理系が計算しない。関節点 J の周りの回転は
+  `mat4_translation(J) * 回転 * mat4_translation(-J)` と明示的に
+  合成する。絶対配置しか無い場合は著者が相対変換へ直す。
+- 面はインデックス・巻き方向ともそのままコピーされる。法線は
+  変形後の面から導出され、体積・閉性クエリは変形後も使える
+  （鏡像ボーンでは符号付き体積が反転する、そのまま）。
+- 不正な形（ボーン0個、weights 長不一致、NaN ウェイト）は
+  実行時エラー。黙ってフォールバックしない。
+
+ウェイト配列の生成支援：
+
+- `geometry_skin_weights(g, anchors, radius) -> f32[]`：ボーン
+  ごとにアンカー点（`vec3[]`）を与え、距離で減衰するウェイトを
+  生成する。生の影響は `q = 1 - (d/radius)^2` として `q^2`
+  （`d < radius`、それ以外 0。アンカー位置と縁で傾き0）。
+  **各頂点の行は和が1になるよう正規化される**（正規化はこの
+  ヘルパーの明記された契約で、`geometry_skin` 自体はしない）。
+  どのアンカーの半径にも入らない頂点は最近傍アンカーに
+  ウェイト1で束縛される（同距離は小さい添字）。`radius` は
+  正で有限、アンカーは1個以上必須（違反は実行時エラー）。
+
+```text
+// 2ボーンの腕：上腕は固定、前腕は肘の周りに回転
+let weights = geometry_skin_weights(
+  arm, [vec3(0.0, 0.8, 0.0), vec3(0.0, 2.4, 0.0)], 1.7);
+let fore = mat4_translation(elbow) * mat4_rotation_z(-angle)
+  * mat4_translation(vec3(0.0, -1.6, 0.0));
+let bent = geometry_skin(arm, weights, [mat4_identity(), fore]);
+assert "still closed" geometry_closed(bent);
+```
+
+手書きウェイトも書ける（collect で頂点×ボーン分を生成する）。
+頂点数が多い場合はヘルパーか collect 生成が現実的で、
+リテラル列挙は想定していない。デュアルクォータニオン等の
+体積保存ブレンドは無い（線形ブレンドの体積減少は assert で
+上限を押さえるのが作法。examples/skinning.scene 参照）。
+
 ### field の作り方（符号付き距離場／メタボール）
 
 形状を「点→表面までの距離」の場として書く。内部で負、外部で
@@ -791,6 +844,13 @@ geometry_bounds_min(g) -> vec3                 // 頂点AABB
 geometry_bounds_max(g) -> vec3
 geometry_volume(g) -> f32                      // 符号付き体積
 geometry_closed(g) -> bool                     // 水密判定
+geometry_skin(g, weights: f32[], bones: mat4[]) -> geometry
+    // 線形ブレンドスキニング。weights は頂点数*ボーン数の
+    // フラット配列（正規化しない）、bones はバインドポーズ
+    // からの相対変換（単位行列=バインドポーズ）
+geometry_skin_weights(g, anchors: vec3[], radius) -> f32[]
+    // アンカー距離減衰でウェイト生成（行は和1に正規化、
+    // 半径外は最近傍アンカーに1）
 geometry_box(size: vec3) -> geometry
 geometry_sphere(radius, segments, rings) -> geometry
 geometry_cylinder(radius, height, segments) -> geometry
@@ -970,8 +1030,8 @@ compound pendulum(t: f32, length: f32, amplitude: f32, phase: f32,
     -> (parts: instances, bob: vec3, angle: f32)
 
 // lib/ik.scene — 逆運動学（v0.14）。ソルバは純粋コンパウンドで、
-// 反復は fold の中。長さはすべて > 0 前提。スキニング
-// （頂点ウェイト）は無い（部品は剛体のセグメント箱）
+// 反復は fold の中。長さはすべて > 0 前提。部品は剛体の
+// セグメント箱（メッシュ変形は geometry_skin、v0.31）
 compound ik_two_bone(root: vec3, target: vec3,
                      len1: f32, len2: f32, pole: vec3)
     -> (elbow: vec3, tip: vec3, err: f32)
@@ -1299,8 +1359,9 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   書ける）、頂点属性（色・UV・保持法線）、
   生の頂点列リテラル（プロファイル／パス点列は書ける）
 - 乱数（決定的評価）
-- スキニング（頂点ウェイトによるメッシュ変形）。IK は関節位置の
-  解決までで、部品は剛体のセグメント箱として置く（lib/ik.scene）
+- スキニングの高度な形：デュアルクォータニオンブレンド、
+  疎な影響リスト、ボーン階層そのものの型（ボーン行列列は
+  著者が合成する。geometry_skin は最小形、v0.31）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）
 - クォータニオン型（回転補間は keyframe_mat4 の内部 slerp で
   賄う。著者が回転ブレンドを自作する場面が出たら再検討）、

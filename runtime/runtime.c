@@ -1276,6 +1276,142 @@ RtGeometry *rt_geometry_weld(RtGeometry *a, float eps) {
     return gb_finish(&b);
 }
 
+/* ---- skinning (v0.31): linear blend skinning as a value ----
+ * geometry_skin(g, weights, bones) deforms the bind-pose mesh g:
+ * vertex i moves to sum_j weights[i * nbones + j] * (bones[j] * p_i).
+ * The semantics are deliberately explicit, with no hidden steps:
+ *  - weights is a flat f32[] of length vertex_count * bone_count,
+ *    row-major per vertex. Every vertex is influenced by every
+ *    bone (dense); a zero weight means no influence. There is no
+ *    fixed influence cap and no sparse index list to keep in sync.
+ *  - weights are used exactly as given: NOT normalized, NOT
+ *    clamped. A row summing to 0.5 pulls the vertex halfway to
+ *    the origin; that is the author's stated intent, not an error
+ *    to repair silently. (The weights helper below does produce
+ *    normalized rows -- that is its documented contract.)
+ *  - bone matrices are transforms RELATIVE to the bind pose:
+ *    identity for every bone reproduces g exactly. The runtime
+ *    does not know or compute bind-pose inverses; an author who
+ *    has absolute joint placements composes relative transforms
+ *    explicitly, e.g. rotation about a joint point J is
+ *    translation(J) * rotation * translation(-J).
+ *  - faces are copied unchanged (same indices, same winding).
+ *    Normals are derived from the deformed faces as usual, and
+ *    volume/closed queries work on the result. A mirroring bone
+ *    therefore flips the signed volume, exactly as stated.
+ * Invalid shapes (no bones, weights length mismatch, NaN weight)
+ * are runtime errors, never silent fallbacks -- same policy as
+ * array indexing and keyframes. */
+
+static void skin_error(const char *what, const char *msg) {
+    fflush(stdout);
+    fprintf(stderr, "error: %s: %s\n", what, msg);
+    exit(1);
+}
+
+RtGeometry *rt_geometry_skin(RtGeometry *g, RtArray *weights,
+                             RtArray *bones) {
+    int nb = bones->count;
+    if (nb < 1)
+        skin_error("geometry_skin", "at least one bone is required");
+    long want = (long)g->vcount * nb;
+    if (weights->count != want) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: geometry_skin: weights length %d != "
+                "vertex count %d * bone count %d (= %ld)\n",
+                weights->count, g->vcount, nb, want);
+        exit(1);
+    }
+    RtGeometry *out = geometry_alloc(g->vcount, g->fcount);
+    if (g->fcount)
+        memcpy(out->faces, g->faces,
+               sizeof(int) * 3 * (size_t)g->fcount);
+    for (int i = 0; i < g->vcount; i++) {
+        const float *p = &g->verts[3 * i];
+        double acc[3] = {0.0, 0.0, 0.0};
+        for (int j = 0; j < nb; j++) {
+            float w = weights->data[(size_t)i * nb + j];
+            if (!(w == w)) {
+                fflush(stdout);
+                fprintf(stderr,
+                        "error: geometry_skin: weights[%d] "
+                        "(vertex %d, bone %d) is NaN\n",
+                        i * nb + j, i, j);
+                exit(1);
+            }
+            if (w == 0.0f)
+                continue;
+            const float *m = &bones->data[16 * (size_t)j];
+            for (int row = 0; row < 3; row++) {
+                double v = m[12 + row];
+                for (int col = 0; col < 3; col++)
+                    v += (double)m[col * 4 + row] * p[col];
+                acc[row] += (double)w * v;
+            }
+        }
+        for (int row = 0; row < 3; row++)
+            out->verts[3 * i + row] = (float)acc[row];
+    }
+    return out;
+}
+
+/* geometry_skin_weights(g, anchors, radius) -> f32[]: generate
+ * the dense weight array geometry_skin consumes, from one anchor
+ * point per bone. Raw influence falls off smoothly with distance
+ * to the anchor: q = 1 - (d/radius)^2, raw = q^2 for d < radius,
+ * else 0 (zero slope at both the anchor and the rim). Each
+ * vertex row is then NORMALIZED to sum to 1 -- normalization is
+ * this helper's contract, stated here, not something skin does.
+ * A vertex beyond every anchor's radius gets weight 1 on its
+ * nearest anchor (ties: lowest index), so no vertex is left
+ * unbound. radius must be positive and finite; at least one
+ * anchor is required. */
+RtArray *rt_geometry_skin_weights(RtGeometry *g, RtArray *anchors,
+                                  float radius) {
+    int nb = anchors->count;
+    if (nb < 1)
+        skin_error("geometry_skin_weights",
+                   "at least one anchor is required");
+    if (!(radius > 0.0f) || radius == INFINITY)
+        skin_error("geometry_skin_weights",
+                   "radius must be positive and finite");
+    RtArray *out = array_alloc(g->vcount * nb, 1);
+    double r2 = (double)radius * radius;
+    for (int i = 0; i < g->vcount; i++) {
+        const float *p = &g->verts[3 * i];
+        float *row = &out->data[(size_t)i * nb];
+        double sum = 0.0;
+        int nearest = 0;
+        double nearest_d2 = 0.0;
+        for (int j = 0; j < nb; j++) {
+            const float *a = &anchors->data[3 * (size_t)j];
+            double dx = (double)p[0] - a[0];
+            double dy = (double)p[1] - a[1];
+            double dz = (double)p[2] - a[2];
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (j == 0 || d2 < nearest_d2) {
+                nearest = j;
+                nearest_d2 = d2;
+            }
+            double raw = 0.0;
+            if (d2 < r2) {
+                double q = 1.0 - d2 / r2;
+                raw = q * q;
+            }
+            row[j] = (float)raw;
+            sum += raw;
+        }
+        if (sum > 0.0) {
+            for (int j = 0; j < nb; j++)
+                row[j] = (float)(row[j] / sum);
+        } else {
+            row[nearest] = 1.0f;
+        }
+    }
+    return out;
+}
+
 /* ---- generation operations ----
  * Ring parametrization: angle a, point (r cos a, y, r sin a).
  * Band quad (bottom_i, top_i, top_{i+1}, bottom_{i+1}) faces

@@ -163,6 +163,22 @@ BUILTINS = {
     "geometry_extrude_polygon": [(["f32", "f32", "f32"], "geometry")],
     #   sides, radius, height; regular-polygon prism, capped
     "geometry_extrude_star": [(["f32"] * 4, "geometry")],
+    # Skinning (v0.31): linear blend skinning as a value.
+    # geometry_skin(g, weights, bones): weights is a flat f32[]
+    # of length vertex_count * bone_count (row-major per vertex,
+    # dense -- every vertex x every bone), used exactly as given
+    # (NOT normalized, NOT clamped). bones is mat4[] of transforms
+    # relative to the bind pose (identity = bind pose); the
+    # runtime computes no bind inverses. Faces copy unchanged.
+    # geometry_skin_weights(g, anchors, radius) generates that
+    # weight array from one anchor point per bone: smooth
+    # distance falloff, rows normalized to sum 1 (the helper's
+    # stated contract), vertices beyond every radius bind fully
+    # to their nearest anchor.
+    "geometry_skin": [(["geometry", ("array", "f32"),
+                         ("array", "mat4")], "geometry")],
+    "geometry_skin_weights": [(["geometry", ("array", "vec3"),
+                                 "f32"], ("array", "f32"))],
     #   points, outer radius, inner radius, height; capped
     # Arrays (v0.27). array_len(a) is polymorphic over the element
     # type, so it lives in SPECIAL_BUILTINS below; the empty-array

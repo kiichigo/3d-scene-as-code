@@ -1,0 +1,5 @@
+scene {
+  let g = geometry_box(vec3(2.0, 2.0, 2.0));
+  let bad = geometry_skin(g, array_empty_f32(), array_empty_mat4());
+  output geometry_volume(bad);
+}

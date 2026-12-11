@@ -1,0 +1,59 @@
+// Skinning (v0.31): linear blend skinning with explicit
+// semantics -- dense flat weights (vertex x bone), no
+// normalization in geometry_skin itself, bone matrices relative
+// to the bind pose (identity = bind pose).
+scene {
+  let g = geometry_box(vec3(2.0, 2.0, 2.0));  // 8 verts, vol 8
+
+  // Identity bones reproduce the bind pose exactly, whatever
+  // the (normalized) weights are.
+  let w = geometry_skin_weights(
+    g, [vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0)], 3.0);
+  output array_len(w);  // 8 verts * 2 bones = 16
+  // Vertex 0 is (-1,-1,-1): d2 to anchors 2 and 6, radius 3,
+  // raw (7/9)^2 and (1/3)^2, normalized 49/58 and 9/58.
+  output w[0.0];
+  output w[1.0];
+  let same = geometry_skin(g, w,
+                           [mat4_identity(), mat4_identity()]);
+  output geometry_volume(same);
+  output geometry_bounds_max(same);
+  assert "identity skin is closed" geometry_closed(same);
+
+  // Rigid case: all weight on one translated bone equals
+  // geometry_transform by that bone.
+  let w_rigid = collect i in range(16.0) {
+    if mod(i, 2.0) == 0.0 { 0.0 } else { 1.0 }
+  };
+  let moved = geometry_skin(
+    g, w_rigid,
+    [mat4_identity(), mat4_translation(vec3(10.0, 0.0, 0.0))]);
+  output geometry_bounds_min(moved);
+  output geometry_volume(moved);
+
+  // Blend midpoint: half identity, half +2x translation is a
+  // +1x translation of the whole box.
+  let w_half = collect i in range(16.0) { 0.5 };
+  let mid = geometry_skin(
+    g, w_half,
+    [mat4_identity(), mat4_translation(vec3(2.0, 0.0, 0.0))]);
+  output geometry_bounds_min(mid);
+  output geometry_bounds_max(mid);
+  output geometry_volume(mid);
+
+  // No implicit normalization: a single bone with weight 0.5
+  // scales the box toward the origin by 0.5 (volume 8 -> 1).
+  let w_shrink = collect i in range(8.0) { 0.5 };
+  let shrunk = geometry_skin(g, w_shrink, [mat4_identity()]);
+  output geometry_bounds_max(shrunk);
+  output geometry_volume(shrunk);
+
+  // Helper fallback: vertices beyond every radius bind fully
+  // to the nearest anchor (here anchor 0, far below).
+  let w_far = geometry_skin_weights(
+    g, [vec3(0.0, -100.0, 0.0), vec3(0.0, 100.0, 0.0)], 1.0);
+  output w_far[0.0];
+  output w_far[1.0];
+
+  geometry "skinned" moved;
+}

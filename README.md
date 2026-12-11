@@ -150,6 +150,12 @@ python3 tools/preview_splats.py examples/field_splats.scene
 python3 tools/export_ply.py examples/field_splats.scene
 python3 tests/test_export_ply.py
 python3 tests/test_preview_splats.py
+
+# スキニング（v0.31）: 2ボーンの腕を線形ブレンドで曲げる。
+# ウェイトは密なフラット配列（正規化なし）、ボーン行列は
+# バインドポーズからの相対変換。生成支援はアンカー距離減衰
+python3 dcc.py run examples/skinning.scene --frames 9 --dt 0.5
+python3 tools/render.py examples/skinning.scene --time 2
 ```
 
 LLVMツールは `~/workspace/tools/llvm/bin` を使う（環境変数 `LLVM_BIN` で変更可）。

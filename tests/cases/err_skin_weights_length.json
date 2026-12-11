@@ -1,0 +1,1 @@
+{"stderr_contains": ["geometry_skin", "weights length 2 != vertex count 8 * bone count 1"]}

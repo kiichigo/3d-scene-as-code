@@ -1715,6 +1715,26 @@ assert "still closed" geometry_closed(bent);
 - `field_cylinder(radius, height)`：キャップ付き、y ∈ [-h/2, h/2]
 - `field_plane(normal: vec3, offset)`：半空間。
   dot(normal, p) < offset が内部（法線は正規化される）
+- `field_mandelbulb(power, iterations)`：マンデルバルブ
+  （v1.07）。球面座標での反復 z ← z^power + c の脱出時間に
+  基づく距離推定 `0.5 * log(r) * r / dr` を返す、唯一の
+  脱出時間プリミティブ。**厳密な SDF ではない**：符号が
+  内外の判定（境界付近では推定器の誤差の範囲で）、大きさは
+  近似で、勾配の長さは一般に1ではない。power は [2, 16] に
+  クランプ、iterations は丸めて [1, 64] にクランプ
+  （非有限は power 8 / iterations 12 にフォールバック）。
+  単位スケールで固体は [-2, 2]^3 の中（実際は概ね
+  [-1.05, 1.05]^3）、長軸は +Y 方向。配置とスケールは
+  transform で行う。中心点は慣習として値 -1・勾配零。
+  抽出費用に注意：表面がフラクタルなため、cells に対する
+  面数の増え方が滑らかな形状より速い（power 8、
+  [-1.35, 1.35]^3 の抽出で cells 48→46,620面、
+  64→92,720面、80→159,924面、96→246,792面、
+  128→503,088面。examples/mandelbulb.scene 参照）。
+  著者定義の距離関数は無い（関数値が無い言語では
+  コンパウンドを抽出器に渡せず、クロージャは値意味論を
+  壊すため）。他の脱出時間系（マンデルボックス等）は
+  需要が出たら同じ形のプリミティブとして足す
 
 合成と変形：
 
@@ -1775,6 +1795,11 @@ assert "still closed" geometry_closed(bent);
   表面への射影は Newton 法
   `p - field_eval(f, p) * g / dot(g, g)`（g は勾配）を
   fold で数回回す定型で書ける（examples/field_gradient.scene）。
+  マンデルバルブの勾配は距離推定そのものの微分で、反復への
+  自動微分（dz/dc のヤコビアンと dr の漸化式）で求める。
+  推定は区分的にしか滑らかでない（脱出までの反復回数が
+  境界で変わり、球面冪は極軸上で微分可能でない）ため、
+  そういう点では取った分岐の微分を返す決定的な劣勾配になる
   費用は式木の走査で、union／subtract／smooth union／
   smooth subtract は下界で負け側を枝刈りするが、intersect 系は
   上界メタデータが無いため両子を評価する
@@ -1842,8 +1867,10 @@ Mengerスポンジ級の式木でも抽出が実用時間に収まる。
 `examples/fractal_sierpinski.scene`。評価自体は最終部品数に
 線形で速い（実測は DESIGN v0.61）が、数値出力は部品あたり
 約250バイト、レンダラは数千部品で数十秒かかる。マンデル
-バルブ的な場は書けない：`field` はプリミティブと CSG の式木
-のみで、任意の距離関数（脱出時間反復）を置く場所が無い。
+バルブ的な場は v1.07 で `field_mandelbulb(power, iterations)`
+として書けるようになった（脱出時間の距離推定を返す
+パラメータ化プリミティブ。著者定義の任意距離関数は
+引き続き無い。上記 field の節参照）。
 
 ### パラメータ妥当範囲の検証（v0.43）
 
@@ -2506,6 +2533,9 @@ field_torus(path_r, tube_r) -> field           // axis Y
 field_capsule(a: vec3, b: vec3, radius) -> field
 field_cylinder(radius, height) -> field        // axis Y, capped
 field_plane(normal: vec3, offset) -> field     // half-space
+field_mandelbulb(power, iterations) -> field
+    // escape-time distance estimate (v1.07), not an exact SDF;
+    // power clamped [2, 16], iterations rounded/clamped [1, 64]
 field_union(a, b) -> field
 field_intersect(a, b) -> field
 field_subtract(a, b) -> field
@@ -3740,8 +3770,9 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   要素の部分更新（ミューテーション）も無い
 - ミューテーション（再代入）、while ループ、再帰
   （状態遷移は fold で書く。履歴は配列状態の fold で貯める。
-  フラクタルも fold の反復展開で書く、v0.61。任意の距離関数を
-  書く手段も無いためマンデルバルブ的な場は表現できない）
+  フラクタルも fold の反復展開で書く、v0.61。著者定義の
+  任意距離関数は書けない。マンデルバルブは
+  `field_mandelbulb` プリミティブとしてのみ書ける、v1.07）
 - geometry 型のブーリアン演算（場のCSG field_subtract 等では
   書ける）、頂点属性（頂点色・UV・保持法線。色は面ごとの
   材質スロット geometry_material で付ける、v0.38）、

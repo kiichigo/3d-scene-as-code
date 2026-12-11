@@ -353,6 +353,7 @@ class Codegen:
             "float, float, float, float)",
             "declare ptr @rt_field_cylinder(float, float)",
             "declare ptr @rt_field_plane(float, float, float, float)",
+            "declare ptr @rt_field_mandelbulb(float, float)",
             "declare ptr @rt_field_union(ptr, ptr)",
             "declare ptr @rt_field_intersect(ptr, ptr)",
             "declare ptr @rt_field_subtract(ptr, ptr)",
@@ -2401,7 +2402,8 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_{name}("
                     + ", ".join(f"float {a}" for a in args) + ")")
             return t
-        if name in ("field_sphere", "field_torus", "field_cylinder"):
+        if name in ("field_sphere", "field_torus", "field_cylinder",
+                    "field_mandelbulb"):
             # all-float SDF primitives
             t = fb.fresh("field")
             fb.emit(f"{t} = call ptr @rt_{name}("

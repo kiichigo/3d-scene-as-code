@@ -599,6 +599,11 @@ BUILTINS = {
     #   radius, height; capped, axis Y, y in [-h/2, h/2]
     "field_plane": [(["vec3", "f32"], "field")],
     #   normal, offset: inside where dot(normal, p) < offset
+    "field_mandelbulb": [(["f32", "f32"], "field")],
+    #   escape-time distance estimate (v1.07): power clamped to
+    #   [2, 16], iterations rounded/clamped to [1, 64]; unit
+    #   scale, solid inside [-2, 2]^3, long axis toward +Y.
+    #   Not an exact SDF (see SPEC)
     "field_union": [(["field", "field"], "field")],
     "field_intersect": [(["field", "field"], "field")],
     "field_subtract": [(["field", "field"], "field")],

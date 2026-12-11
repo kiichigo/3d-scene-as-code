@@ -1,0 +1,72 @@
+// Mandelbulb (v1.07): field_mandelbulb(power, iterations), the
+// one escape-time field primitive. The value is the standard
+// distance estimate 0.5 * log(r) * r / dr from the iteration
+// z <- z^power + c in spherical coordinates -- an estimate, not
+// an exact SDF: the sign says inside/outside (up to the
+// estimator's fuzz at the boundary), the magnitude is
+// approximate, and the gradient length is generally not 1.
+// Unit scale (the solid fits in [-2, 2]^3, in practice about
+// [-1.05, 1.05]^3); place and scale it with a transform like
+// any other field. The long axis extends toward +Y.
+//
+// Extraction cost is the thing to budget: the surface is
+// fractal, so face count grows with cells much faster than a
+// smooth shape's. Measured for power 8 over [-1.35, 1.35]^3:
+// cells 48 -> 46,620 faces, 64 -> 92,720, 80 -> 159,924,
+// 96 -> 246,792, 128 -> 503,088. This scene uses 80 for the
+// main bulb and 56 for the smaller power-3 companion.
+
+scene {
+  note "field_mandelbulb"
+    "escape-time distance estimate; sign is the useful part";
+  note "extraction_budget"
+    "fractal surface: face count grows fast with cells";
+
+  let bulb = field_mandelbulb(8.0, 12.0);
+  let mesh = field_to_geometry(bulb,
+    vec3(-1.35, -1.35, -1.35), vec3(1.35, 1.35, 1.35), 80.0);
+  assert "bulb is closed" geometry_closed(mesh);
+  assert "bulb volume in bracket"
+    geometry_volume(mesh) > 2.4 && geometry_volume(mesh) < 2.75;
+  assert "bulb spans about unit radius"
+    geometry_bounds_min(mesh).x < -0.95
+      && geometry_bounds_max(mesh).x > 0.95
+      && geometry_bounds_max(mesh).y > 0.95;
+  assert "center is inside by convention"
+    field_eval(bulb, vec3(0.0, 0.0, 0.0)) == -1.0;
+  assert "far point escapes immediately"
+    abs(field_eval(bulb, vec3(3.0, 0.0, 0.0))
+        - 1.64791846) < 0.0001;  // 0.5 * log(3) * 3
+  // Discrete rotational symmetry about Y: rotating by
+  // 2*pi/(power - 1) maps the orbit to a rotated orbit
+  // (power * alpha = alpha mod 2*pi), leaving the estimate
+  // unchanged. At power 8 alpha is about 51.4 degrees; the
+  // second point is the first rotated by alpha about Y.
+  assert "discrete rotational symmetry about Y"
+    abs(field_eval(bulb, vec3(0.9, 0.25, -0.4))
+        - field_eval(bulb, vec3(0.87387, 0.25, 0.45425)))
+      < 0.0001;
+
+  // A lower power is a different member of the family: rounder,
+  // with fewer, larger lobes.
+  let companion = field_mandelbulb(3.0, 12.0);
+  let cmesh = field_to_geometry(companion,
+    vec3(-1.35, -1.35, -1.35), vec3(1.35, 1.35, 1.35), 56.0);
+  assert "companion is closed" geometry_closed(cmesh);
+  assert "companion volume in bracket"
+    geometry_volume(cmesh) > 1.6 && geometry_volume(cmesh) < 2.1;
+
+  geometry "mandelbulb"
+    mat4_translation(vec3(-0.55, 1.08, 0.0))
+      * geometry_material(mesh,
+                          vec3(0.55, 0.28, 0.12), 1.0, 0.5);
+  geometry "mandelbulb_power3"
+    mat4_translation(vec3(1.25, 0.58, 0.25))
+      * mat4_scale(vec3(0.55))
+      * geometry_material(cmesh,
+                          vec3(0.18, 0.38, 0.52), 1.0, 0.5);
+  instance instances_one_material("floor",
+    mat4_translation(vec3(0.0, -0.06, 0.0))
+      * mat4_scale(vec3(4.4, 0.12, 3.0)),
+    vec3(0.32, 0.30, 0.28), 1.0, 0.9);
+}

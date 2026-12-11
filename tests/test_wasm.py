@@ -83,7 +83,10 @@ def main():
                 ("examples/field_gradient.scene", []),
                 # domain warps (v1.06): twist/bend/mirror point
                 # mapping (atan2 in bend) and warp gradients
-                ("examples/field_warp.scene", [])]:
+                ("examples/field_warp.scene", []),
+                # mandelbulb (v1.07): escape-time iteration in
+                # double with the runtime's own rt_d* libm
+                ("examples/mandelbulb.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

@@ -6898,6 +6898,21 @@ void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
  * gradient is the exact derivative of the value as defined, so
  * its length exposes the distortion.
  *
+ * The Mandelbulb primitive (v1.07) is the one escape-time node:
+ * its value is the standard distance estimate
+ * 0.5 * log(r) * r / dr from the spherical-power iteration
+ * z <- z^power + c, not an exact SDF. The sign is the useful
+ * part (negative where the orbit has not escaped within the
+ * iteration budget, up to the estimator's usual fuzz at the
+ * boundary), and the magnitude is an estimate whose gradient
+ * length is generally not 1. It exists as a parameterized
+ * primitive rather than an author-defined distance function
+ * because the language has no function values: a compound
+ * cannot be handed to the extractor, and closures would break
+ * the value semantics every other field node has. Other
+ * escape-time families (Mandelbox and friends) would be
+ * further primitives of the same shape if demand appears.
+ *
  * Extraction bounds are explicit (field_to_geometry takes min/max
  * corners): a field may be infinite (plane, repeat), so there is
  * no field_bounds query. If the surface crosses the extraction
@@ -6910,7 +6925,8 @@ enum {
     FIELD_CYLINDER, FIELD_PLANE, FIELD_UNION, FIELD_INTERSECT,
     FIELD_SUBTRACT, FIELD_SMOOTH_UNION, FIELD_SMOOTH_SUBTRACT,
     FIELD_SMOOTH_INTERSECT, FIELD_OFFSET, FIELD_REPEAT,
-    FIELD_TRANSFORM, FIELD_TWIST, FIELD_BEND, FIELD_MIRROR
+    FIELD_TRANSFORM, FIELD_TWIST, FIELD_BEND, FIELD_MIRROR,
+    FIELD_MANDELBULB
 };
 
 typedef struct RtField {
@@ -7056,6 +7072,143 @@ static void field_warp_point(const RtField *f, float x, float y,
     }
 }
 
+/* Mandelbulb distance estimate (v1.07): the escape-time
+ * iteration z <- z^power + c in spherical coordinates, with
+ * the derivative accumulator dr for the standard estimate
+ * 0.5 * log(r) * r / dr. The polar axis is -Y in author
+ * coordinates (the iteration runs on c = (x, -y, z)), so the
+ * bulb's long axis extends toward +Y, up in a Y-up scene; the
+ * shape is rotationally symmetric about Y either way. Bailout
+ * radius 2: for power >= 2 an orbit with |z| > 2 and |c| <= 2
+ * grows without bound, and |c| > 2 escapes immediately, which
+ * is what makes the solid box [-2, 2]^3 in field_finish sound.
+ *
+ * Arithmetic is double with the runtime's own rt_d* libm, so
+ * native and Wasm agree bit for bit (v0.83). When grad is
+ * non-NULL the gradient of the estimate as defined is also
+ * returned, by differentiating the iteration itself (forward
+ * automatic differentiation: dz/dc as a 3x3 Jacobian through
+ * the spherical power, whose Jacobian in the orthonormal
+ * spherical basis is diag(a, a, a * sin(power*theta)/sin(theta))
+ * with a = power * r^(power-1), plus the dr recurrence). The
+ * estimate is only piecewise smooth -- the escape iteration
+ * count changes across the boundary and the spherical power
+ * is not differentiable on the polar axis -- so at those
+ * points this is the derivative of the branch taken, a
+ * deterministic subgradient in the same spirit as the CSG
+ * kinks. The exact center is a convention: value -1 (inside),
+ * gradient zero, like the sphere center. */
+static float field_mandelbulb_eval(const RtField *f, float x,
+                                   float y, float z,
+                                   double grad[3]) {
+    double power = f->p[0];
+    int iterations = (int)f->p[1];
+    double c[3] = {x, -(double)y, z};
+    double zz[3] = {c[0], c[1], c[2]};
+    double jac[3][3] = {{1.0, 0.0, 0.0},
+                        {0.0, 1.0, 0.0},
+                        {0.0, 0.0, 1.0}};
+    double dr = 1.0;
+    double gdr[3] = {0.0, 0.0, 0.0};
+    double r = 0.0;
+    for (int i = 0; i < iterations; i++) {
+        r = sqrt(zz[0] * zz[0] + zz[1] * zz[1] + zz[2] * zz[2]);
+        if (r > 2.0) break;
+        if (r < 1e-12) {
+            /* z^power and its derivative both vanish here
+             * (power >= 2), so the orbit restarts from c. */
+            zz[0] = c[0]; zz[1] = c[1]; zz[2] = c[2];
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++)
+                    jac[a][b] = a == b ? 1.0 : 0.0;
+            dr = 1.0;
+            gdr[0] = gdr[1] = gdr[2] = 0.0;
+            continue;
+        }
+        double rho = sqrt(zz[0] * zz[0] + zz[2] * zz[2]);
+        double theta = rt_datan2(rho, zz[1]);
+        double phi = rt_datan2(zz[2], zz[0]);
+        double zr = rt_dpow(r, power);
+        double a = power * rt_dpow(r, power - 1.0);
+        if (grad) {
+            double st = rt_dsin(theta), ct = rt_dcos(theta);
+            double sp = rt_dsin(phi), cp = rt_dcos(phi);
+            double snt = rt_dsin(power * theta);
+            double cnt = rt_dcos(power * theta);
+            double snp = rt_dsin(power * phi);
+            double cnp = rt_dcos(power * phi);
+            double er[3] = {st * cp, ct, st * sp};
+            double et[3] = {ct * cp, -st, ct * sp};
+            double ep[3] = {-sp, 0.0, cp};
+            double er2[3] = {snt * cnp, cnt, snt * snp};
+            double et2[3] = {cnt * cnp, -snt, cnt * snp};
+            double ep2[3] = {-snp, 0.0, cnp};
+            double ratio;
+            if (rt_dabs(st) > 1e-12)
+                ratio = snt / st;
+            else if (theta < 1.5707963267948966)
+                ratio = power;
+            else
+                ratio = -power * rt_dcos(power * 3.141592653589793);
+            double jf[3][3] = {{0.0, 0.0, 0.0},
+                               {0.0, 0.0, 0.0},
+                               {0.0, 0.0, 0.0}};
+            const double *outs[3] = {er2, et2, ep2};
+            const double *ins[3] = {er, et, ep};
+            double scales[3] = {1.0, 1.0, ratio};
+            for (int t = 0; t < 3; t++)
+                for (int u = 0; u < 3; u++)
+                    for (int v = 0; v < 3; v++)
+                        jf[u][v] += a * scales[t]
+                            * outs[t][u] * ins[t][v];
+            double coef = power * (power - 1.0)
+                * rt_dpow(r, power - 2.0) * dr;
+            double ngdr[3];
+            for (int v = 0; v < 3; v++) {
+                double erj = er[0] * jac[0][v]
+                    + er[1] * jac[1][v] + er[2] * jac[2][v];
+                ngdr[v] = coef * erj + a * gdr[v];
+            }
+            gdr[0] = ngdr[0]; gdr[1] = ngdr[1]; gdr[2] = ngdr[2];
+            double njac[3][3];
+            for (int u = 0; u < 3; u++)
+                for (int v = 0; v < 3; v++) {
+                    double s = u == v ? 1.0 : 0.0;
+                    for (int w = 0; w < 3; w++)
+                        s += jf[u][w] * jac[w][v];
+                    njac[u][v] = s;
+                }
+            for (int u = 0; u < 3; u++)
+                for (int v = 0; v < 3; v++)
+                    jac[u][v] = njac[u][v];
+        }
+        dr = a * dr + 1.0;
+        double snt = rt_dsin(power * theta);
+        zz[0] = zr * snt * rt_dcos(power * phi) + c[0];
+        zz[1] = zr * rt_dcos(power * theta) + c[1];
+        zz[2] = zr * snt * rt_dsin(power * phi) + c[2];
+        r = sqrt(zz[0] * zz[0] + zz[1] * zz[1] + zz[2] * zz[2]);
+    }
+    if (r == 0.0) {
+        if (grad) grad[0] = grad[1] = grad[2] = 0.0;
+        return -1.0f;
+    }
+    double h = 0.5 * r * rt_dlog(r);
+    if (grad) {
+        double hp = 0.5 * (rt_dlog(r) + 1.0);
+        double g[3];
+        for (int v = 0; v < 3; v++) {
+            double erj = (zz[0] * jac[0][v] + zz[1] * jac[1][v]
+                          + zz[2] * jac[2][v]) / r;
+            g[v] = (hp * erj * dr - h * gdr[v]) / (dr * dr);
+        }
+        grad[0] = g[0];
+        grad[1] = -g[1];
+        grad[2] = g[2];
+    }
+    return (float)(h / dr);
+}
+
 static float field_eval_exact(const RtField *f, float x, float y,
                               float z) {
     switch (f->kind) {
@@ -7100,6 +7253,8 @@ static float field_eval_exact(const RtField *f, float x, float y,
     }
     case FIELD_PLANE:
         return f->p[0] * x + f->p[1] * y + f->p[2] * z - f->p[3];
+    case FIELD_MANDELBULB:
+        return field_mandelbulb_eval(f, x, y, z, NULL);
     case FIELD_UNION: {
         float da = field_eval_exact(f->a, x, y, z);
         float db = field_eval_exact(f->b, x, y, z);
@@ -7186,6 +7341,12 @@ static float field_eval_exact(const RtField *f, float x, float y,
  *                   children's solids)
  *   offset r > 0    the child's, box expanded by r / factor
  *   repeat / plane  infinite box (the solid is unbounded)
+ *   mandelbulb      box [-2, 2]^3, factor 1/4: outside the box
+ *                   |c| > 2, so the orbit escapes immediately
+ *                   and the estimate is 0.5 * r * log r with
+ *                   r = |c| > 2, which is at least
+ *                   0.5 * log 2 * r > r / 4 >= dist(p, box) / 4
+ *                   (the origin is in the box, so dist <= r)
  *   twist           child factor: phi preserves radius and
  *                   height, the solid box is the cylinder hull
  *                   of the child box, and dist(phi(p), child
@@ -7366,6 +7527,15 @@ static void field_finish(RtField *f, const float *m) {
     }
     case FIELD_PLANE:
         break;
+    case FIELD_MANDELBULB:
+        /* Parameters are sanitized by the constructor, so the
+         * bailout argument in the header comment always holds. */
+        for (int axis = 0; axis < 3; axis++) {
+            mn[axis] = -2.0f;
+            mx[axis] = 2.0f;
+        }
+        field_bbox_set(f, mn, mx, 0.25f);
+        return;
     case FIELD_UNION:
         if (field_bbox_nan(a) || field_bbox_nan(b)) break;
         if (field_bbox_empty(a)) { field_bbox_copy(f, b); return; }
@@ -7802,6 +7972,27 @@ RtField *rt_field_plane(float nx, float ny, float nz, float offset) {
     return f;
 }
 
+/* Mandelbulb (v1.07): escape-time distance estimate, unit
+ * scale (the solid fits in [-2, 2]^3; transform to place and
+ * scale it). Power is clamped to [2, 16] and iterations
+ * rounded and clamped to [1, 64]; non-finite arguments fall
+ * back to the classic power 8 / 12 iterations. Sanitizing here
+ * is what makes the solid-box lower bound unconditional. */
+RtField *rt_field_mandelbulb(float power, float iterations) {
+    RtField *f = field_node(FIELD_MANDELBULB, NULL, NULL);
+    if (!isfinite(power)) power = 8.0f;
+    if (power < 2.0f) power = 2.0f;
+    if (power > 16.0f) power = 16.0f;
+    if (!isfinite(iterations)) iterations = 12.0f;
+    iterations = floorf(iterations + 0.5f);
+    if (iterations < 1.0f) iterations = 1.0f;
+    if (iterations > 64.0f) iterations = 64.0f;
+    f->p[0] = power;
+    f->p[1] = iterations;
+    field_finish(f, NULL);
+    return f;
+}
+
 RtField *rt_field_union(RtField *a, RtField *b) {
     RtField *f = field_node(FIELD_UNION, a, b);
     field_finish(f, NULL);
@@ -8223,6 +8414,7 @@ static FieldClip field_eval_clip(const RtField *f, float x, float y,
     case FIELD_CAPSULE:
     case FIELD_CYLINDER:
     case FIELD_PLANE:
+    case FIELD_MANDELBULB:
         return field_clip_exact(field_eval_exact(f, x, y, z),
                                 lo, hi);
     case FIELD_UNION: {
@@ -8585,6 +8777,15 @@ static FieldGrad field_eval_grad(const RtField *f, float x, float y,
         return field_grad_make(
             f->p[0] * x + f->p[1] * y + f->p[2] * z - f->p[3],
             f->p[0], f->p[1], f->p[2]);
+    case FIELD_MANDELBULB: {
+        /* Derivative of the distance estimate by automatic
+         * differentiation through the escape iteration (see
+         * field_mandelbulb_eval). */
+        double g[3];
+        float v = field_mandelbulb_eval(f, x, y, z, g);
+        return field_grad_make(v, (float)g[0], (float)g[1],
+                               (float)g[2]);
+    }
     case FIELD_UNION: {
         FieldGrad ra = field_eval_grad(f->a, x, y, z);
         if (field_lower_bound(f->b, x, y, z) >= ra.v) return ra;

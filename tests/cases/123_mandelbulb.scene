@@ -1,0 +1,91 @@
+// Mandelbulb (v1.07): field_mandelbulb(power, iterations), the
+// escape-time distance-estimate primitive. The value is the
+// standard estimate 0.5 * log(r) * r / dr from z <- z^power + c
+// in spherical coordinates (polar axis -Y, so the long axis
+// extends toward +Y), not an exact SDF. Power clamps to
+// [2, 16], iterations round and clamp to [1, 64]. The solid
+// fits in [-2, 2]^3 with lower-bound factor 1/4 (outside the
+// box the orbit escapes immediately), so accelerated
+// evaluation prunes it in large unions byte-identically
+// (pinned in tests/test_field_accel.py). The gradient is the
+// derivative of the estimate by automatic differentiation
+// through the iteration.
+
+compound fd(f: field, p: vec3) -> (g: vec3) {
+  let e = 0.001;
+  return vec3(
+    (field_eval(f, p + vec3(e, 0.0, 0.0))
+     - field_eval(f, p - vec3(e, 0.0, 0.0))) / (2.0 * e),
+    (field_eval(f, p + vec3(0.0, e, 0.0))
+     - field_eval(f, p - vec3(0.0, e, 0.0))) / (2.0 * e),
+    (field_eval(f, p + vec3(0.0, 0.0, e))
+     - field_eval(f, p - vec3(0.0, 0.0, e))) / (2.0 * e));
+}
+
+scene {
+  let bulb = field_mandelbulb(8.0, 12.0);
+  // Exact center: inside by convention, gradient zero.
+  output field_eval(bulb, vec3(0.0, 0.0, 0.0));
+  output field_gradient(bulb, vec3(0.0, 0.0, 0.0));
+  // Far point escapes on the first check: 0.5 * log(3) * 3.
+  output field_eval(bulb, vec3(3.0, 0.0, 0.0));
+  // Generic interior and exterior points.
+  output field_eval(bulb, vec3(0.1, 0.2, 0.3));
+  output field_eval(bulb, vec3(1.0, 0.2, -0.3));
+  output field_gradient(bulb, vec3(1.0, 0.2, -0.3));
+  // Gradient matches finite differences where the estimate is
+  // smooth (away from escape-count changes and the polar axis).
+  assert "gradient matches finite differences"
+    length(field_gradient(bulb, vec3(1.0, 0.2, -0.3))
+           - fd(bulb, vec3(1.0, 0.2, -0.3)).g) < 0.01;
+  assert "interior gradient matches finite differences"
+    length(field_gradient(bulb, vec3(0.1, 0.2, 0.3))
+           - fd(bulb, vec3(0.1, 0.2, 0.3)).g) < 0.01;
+  // Parameter clamping: out-of-range arguments land on the
+  // same field as the clamped values.
+  assert "power and iterations clamp"
+    field_eval(field_mandelbulb(99.0, 999.0),
+               vec3(0.9, 0.25, -0.4))
+      == field_eval(field_mandelbulb(16.0, 64.0),
+                    vec3(0.9, 0.25, -0.4));
+  assert "low clamp"
+    field_eval(field_mandelbulb(1.0, 0.0), vec3(0.9, 0.25, -0.4))
+      == field_eval(field_mandelbulb(2.0, 1.0),
+                    vec3(0.9, 0.25, -0.4));
+  // More iterations resolve the boundary more finely: at this
+  // near-boundary point the estimate moves toward zero from
+  // below and crosses it as the budget grows.
+  output field_eval(field_mandelbulb(8.0, 2.0),
+                    vec3(0.5, 0.5, 0.5));
+  output field_eval(field_mandelbulb(8.0, 64.0),
+                    vec3(0.5, 0.5, 0.5));
+  // Discrete rotational symmetry about Y by 2*pi/(power - 1).
+  assert "discrete rotational symmetry"
+    abs(field_eval(bulb, vec3(0.9, 0.25, -0.4))
+        - field_eval(bulb, vec3(0.87387, 0.25, 0.45425)))
+      < 0.0001;
+  // Uniform transform scales the estimate like a distance.
+  assert "uniform scale scales the estimate"
+    abs(field_eval(mat4_scale(vec3(2.0)) * bulb,
+                   vec3(2.0, 0.4, -0.6))
+        - 2.0 * field_eval(bulb, vec3(1.0, 0.2, -0.3)))
+      < 0.0001;
+  // Extraction at a modest budget: closed, volume and bounds
+  // in bracket. Face count is resolution-driven (fractal
+  // surface); cells 48 over this box is about 46k faces.
+  let mesh = field_to_geometry(bulb,
+    vec3(-1.35, -1.35, -1.35), vec3(1.35, 1.35, 1.35), 48.0);
+  assert "extracted bulb is closed" geometry_closed(mesh);
+  assert "extracted volume in bracket"
+    geometry_volume(mesh) > 2.4 && geometry_volume(mesh) < 2.8;
+  assert "extracted bounds inside the solid box"
+    geometry_bounds_min(mesh).x > -1.2
+      && geometry_bounds_max(mesh).x < 1.2
+      && geometry_bounds_max(mesh).y > 0.95;
+  // CSG composition: subtract a sphere from the bulb.
+  let carved = field_subtract(
+    bulb,
+    mat4_translation(vec3(0.0, 0.9, 0.0)) * field_sphere(0.45));
+  assert "carved bulb is outside at the cutter center"
+    field_eval(carved, vec3(0.0, 0.9, 0.0)) > 0.0;
+}

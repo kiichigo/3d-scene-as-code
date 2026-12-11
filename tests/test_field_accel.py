@@ -115,6 +115,35 @@ scene {
 """
 
 
+# Mandelbulb leaves (v1.07) in a large union: the escape-time
+# primitive's solid box [-2, 2]^3 with lower-bound factor 1/4
+# must prune BVH leaves and gradient subtrees on the same
+# byte-identical terms as every other node. Extraction of the
+# union plus eval/gradient samples across it.
+MANDELBULB = """
+scene {
+  let bulbs = collect i in range(40) {
+    let x = -1.05 + 2.1 * mod(f32(i), 8.0) / 7.0;
+    let y = -0.75 + 1.5 * f32(i / 8) / 4.0;
+    mat4_translation(vec3(x, y, 0.0))
+      * mat4_scale(vec3(0.16))
+      * field_mandelbulb(8.0, 10.0)
+  };
+  let mesh = field_to_geometry(bulbs,
+    vec3(-1.5, -1.2, -0.5), vec3(1.5, 1.2, 0.5), 40.0);
+  geometry "bulbs" mesh;
+  output geometry_volume(mesh);
+  for i in range(200) {
+    let x = -1.4 + 2.8 * mod(f32(i), 10.0) / 9.0;
+    let y = -1.1 + 2.2 * mod(f32(i / 10), 10.0) / 9.0;
+    let z = -0.4 + 0.8 * f32(i / 100);
+    output field_eval(bulbs, vec3(x, y, z));
+    output field_gradient(bulbs, vec3(x, y, z));
+  }
+}
+"""
+
+
 def run_both(name, src):
     exe = os.path.join(ROOT, "build", f"test_field_accel_{name}")
     dcc_cli.build(src, exe, os.path.join(ROOT, "build"),
@@ -152,6 +181,7 @@ def main():
         f"menger3 acceleration too small: {t_exact:.2f}s -> " \
         f"{t_accel:.2f}s"
     run_both("complex", COMPLEX)
+    run_both("mandelbulb", MANDELBULB)
     print("field_accel ok")
 
 

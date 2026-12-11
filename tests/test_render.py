@@ -14,7 +14,10 @@ Emissive (v0.57): a black-base emissive box renders bright warm
 next to an identical non-emissive black box. Indirect light
 (v0.71): --gi makes the emissive box warm the ground below it,
 --gi renders are deterministic, and --gi 0 is byte-identical
-to the default.
+to the default. Bloom (v0.82): --bloom brightens the surround
+of an emissive box, is deterministic, --bloom 0 and a
+threshold above every pixel are byte-identical to the default,
+and invalid bloom parameters are a clean error.
 
 Run: python3 tests/test_render.py
 """
@@ -264,6 +267,50 @@ scene {
         assert ha.hexdigest() == hb.hexdigest()
         checks += 1
 
+        # bloom (v0.82): the emissive lamp's glow spills onto
+        # the floor band around it (mean brightness up), without
+        # touching the far corners much
+        img_b = render(lamp_scene, os.path.join(td, "bloom.png"),
+                       ["--elevation", "25", "--bloom", "0.8"])
+        band0 = img_l0[95:125, 50:150].astype(float).mean()
+        bandb = img_b[95:125, 50:150].astype(float).mean()
+        assert bandb > band0 + 2, \
+            f"bloom floor band {bandb:.1f} vs {band0:.1f}"
+        checks += 1
+
+        # bloom is deterministic: identical bytes across runs
+        render(lamp_scene, os.path.join(td, "bloom2.png"),
+               ["--elevation", "25", "--bloom", "0.8"])
+        ha = hashlib.md5(open(os.path.join(td, "bloom.png"),
+                              "rb").read())
+        hb = hashlib.md5(open(os.path.join(td, "bloom2.png"),
+                              "rb").read())
+        assert ha.hexdigest() == hb.hexdigest()
+        checks += 1
+
+        # --bloom 0 and a threshold above every pixel are both
+        # byte-identical to the default (opt-in, no-op)
+        for name, extra in (("bloom0", ["--bloom", "0"]),
+                            ("bloomhi", ["--bloom", "0.8",
+                                         "--bloom-threshold",
+                                         "100"])):
+            render(lamp_scene, os.path.join(td, name + ".png"),
+                   ["--elevation", "25"] + extra)
+            hb = hashlib.md5(open(os.path.join(td, name + ".png"),
+                                  "rb").read())
+            ha = hashlib.md5(open(os.path.join(td, "lamp0.png"),
+                                  "rb").read())
+            assert ha.hexdigest() == hb.hexdigest(), name
+            checks += 1
+
+        # invalid bloom parameters: clean error, no traceback
+        r = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "tools", "render.py"),
+             lamp_scene, "--bloom", "0.5", "--bloom-radius", "0"],
+            capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode != 0 and "Traceback" not in r.stderr
+        checks += 1
+
         # missing file: clean error, no traceback
         r = subprocess.run(
             [sys.executable, os.path.join(ROOT, "tools", "render.py"),
@@ -275,7 +322,8 @@ scene {
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
           "geometry materials merged/transparent, emissive, "
-          "gi emissive bounce/deterministic/opt-in")
+          "gi emissive bounce/deterministic/opt-in, "
+          "bloom spill/deterministic/opt-in/no-op")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

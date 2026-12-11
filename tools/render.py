@@ -4,6 +4,7 @@
 Usage: render.py <scene-file> [-o out.png] [--width N] [--height N]
                  [--azimuth DEG] [--elevation DEG] [--distance D]
                  [--fov DEG] [--ss N] [--time T] [--gi N]
+                 [--bloom S [--bloom-threshold T] [--bloom-radius R]]
                  [--no-ground] [--no-shadow]
 
 Unlike the isometric previews, this is a perspective ray tracer with
@@ -44,6 +45,17 @@ up. Shadow behavior is unchanged (opaque emissive parts still
 cast). Elements and faces without
 a material keep shape-name coloring at the default roughness,
 so existing scenes render byte-identically.
+
+Bloom (v0.82, --bloom S, default 0 = off): deterministic
+post-process on the linear HDR image before tone mapping. The
+part of each pixel whose luminance exceeds --bloom-threshold
+(default 1.0) is extracted with its hue preserved, blurred at
+four scales up to --bloom-radius pixels (default 16, the widest
+Gaussian sigma), and added back scaled by S. Emissive parts
+(linear values above 1) and hard speculars glow; ordinary lit
+surfaces stay below the default threshold and do not. Like
+--gi it is opt-in: --bloom 0 renders byte-identically to the
+default, and a threshold above every pixel is a no-op.
 """
 import argparse
 import math
@@ -601,8 +613,113 @@ def indirect_light(points, normals, bvh, opaque_idx, tri_normals,
     return total
 
 
+def _box_blur_axis(img, radius, axis):
+    """Box blur of half-width radius along one axis, edge-clamped,
+    via cumulative sums (O(n) at any radius)."""
+    if radius <= 0:
+        return img
+    pad_width = [(0, 0)] * img.ndim
+    pad_width[axis] = (radius, radius)
+    padded = np.pad(img, pad_width, mode="edge")
+    csum = np.cumsum(padded, axis=axis)
+    zero_width = [(0, 0)] * img.ndim
+    zero_width[axis] = (1, 0)
+    csum = np.pad(csum, zero_width, mode="constant")
+    hi = [slice(None)] * img.ndim
+    lo = [slice(None)] * img.ndim
+    hi[axis] = slice(2 * radius + 1, None)
+    lo[axis] = slice(None, -(2 * radius + 1))
+    return (csum[tuple(hi)] - csum[tuple(lo)]) / (2 * radius + 1)
+
+
+def _gaussian_blur(img, sigma):
+    """Gaussian blur approximated by three box passes (the
+    standard box width for the target sigma), separable."""
+    if sigma <= 0:
+        return img
+    # box width whose threefold convolution has variance sigma^2
+    width = math.sqrt(4.0 * sigma * sigma + 1.0)
+    radius = max(1, int(round((width - 1.0) / 2.0)))
+    out = img
+    for _ in range(3):
+        out = _box_blur_axis(out, radius, 0)
+        out = _box_blur_axis(out, radius, 1)
+    return out
+
+
+def _downsample2(img):
+    """2x2 mean downsample, edge-replicating odd sizes."""
+    h, w = img.shape[:2]
+    if h % 2 or w % 2:
+        img = np.pad(img, ((0, h % 2), (0, w % 2), (0, 0)),
+                     mode="edge")
+    return img.reshape(img.shape[0] // 2, 2,
+                       img.shape[1] // 2, 2, 3).mean(axis=(1, 3))
+
+
+def _upsample_bilinear(img, shape):
+    """Bilinear resize to shape (h, w), align-corners=False
+    (pixel-center) convention."""
+    h, w = shape
+    ih, iw = img.shape[:2]
+    if (ih, iw) == (h, w):
+        return img
+    ys = (np.arange(h) + 0.5) * ih / h - 0.5
+    xs = (np.arange(w) + 0.5) * iw / w - 0.5
+    y0 = np.floor(ys).astype(np.int64)
+    x0 = np.floor(xs).astype(np.int64)
+    fy = (ys - y0)[:, None, None]
+    fx = (xs - x0)[None, :, None]
+    y0c = np.clip(y0, 0, ih - 1)
+    y1c = np.clip(y0 + 1, 0, ih - 1)
+    x0c = np.clip(x0, 0, iw - 1)
+    x1c = np.clip(x0 + 1, 0, iw - 1)
+    top = img[y0c][:, x0c] * (1 - fx) + img[y0c][:, x1c] * fx
+    bot = img[y1c][:, x0c] * (1 - fx) + img[y1c][:, x1c] * fx
+    return top * (1 - fy) + bot * fy
+
+
+def apply_bloom(img, strength, threshold=1.0, radius=16.0):
+    """Add bloom to a linear HDR image (v0.82).
+
+    Bright pass: the luminance excess over threshold, hue
+    preserved (continuous at the threshold, so no hard edge).
+    The excess is blurred at four octaves up to sigma=radius
+    and summed with equal weights, giving a tight core plus a
+    wide faint halo; each blur preserves the mean, so strength
+    is the fraction of the excess energy added back. Wide
+    octaves are computed on a downsampled pyramid level (blur
+    sigma ~4 px there) and upsampled, the standard mip-chain
+    bloom: same look, cost dominated by the tightest octave.
+    Pure function of the image: deterministic, no randomness."""
+    lum = img @ np.array([0.2126, 0.7152, 0.0722])
+    excess = np.maximum(lum - threshold, 0.0)
+    if not excess.any():
+        return img
+    bright = img * (excess / np.maximum(lum, 1e-6))[:, :, None]
+    # accumulate the glow at half resolution and upsample once
+    # at the end (the bilinear upsample adds its own smoothing,
+    # so even the tightest octave starts one level down)
+    half_shape = _downsample2(bright).shape[:2]
+    glow = np.zeros(half_shape + (3,))
+    sigma = radius
+    for _ in range(4):
+        # pyramid level where this octave's sigma is ~4 px
+        level = max(1, int(round(math.log2(sigma / 4.0)))) \
+            if sigma > 4.0 else 1
+        small = bright
+        for _ in range(level):
+            small = _downsample2(small)
+        blurred = _gaussian_blur(small, sigma / (2 ** level))
+        glow += _upsample_bilinear(blurred, half_shape)
+        sigma *= 0.5
+    return img + strength * _upsample_bilinear(glow,
+                                               img.shape[:2]) / 4.0
+
+
 def render(instances, geometries, width, height, ss, azimuth, elevation,
-           distance, fov_deg, use_ground, use_shadow, gi_samples=0):
+           distance, fov_deg, use_ground, use_shadow, gi_samples=0,
+           bloom=0.0, bloom_threshold=1.0, bloom_radius=16.0):
     (tris, tri_normals, tri_colors, tri_opacity,
      tri_roughness, tri_emissive) = build_triangles(instances,
                                                       geometries)
@@ -775,6 +892,8 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
         img, _ = trace(fx.ravel(), fy.ravel())
         img = img.reshape(height, ss, width, ss, 3).mean(axis=(1, 3))
 
+    if bloom > 0:
+        img = apply_bloom(img, bloom, bloom_threshold, bloom_radius)
     # soft tone map + gamma
     img = img / (1.0 + img * 0.55)
     img = np.clip(img, 0.0, 1.0) ** (1.0 / 2.2)
@@ -812,6 +931,19 @@ def main(argv):
                     "hemisphere samples per shading point "
                     "(default 0 = off; 16 is a reasonable start, "
                     "64 for final quality)")
+    ap.add_argument("--bloom", type=float, default=0.0, metavar="S",
+                    help="bloom strength: glow added back from "
+                    "pixels above the luminance threshold "
+                    "(default 0 = off; 0.5 is a reasonable start)")
+    ap.add_argument("--bloom-threshold", type=float, default=1.0,
+                    metavar="T",
+                    help="linear luminance above which pixels "
+                    "bloom (default 1.0; emissive parts exceed "
+                    "it, ordinary lit surfaces do not)")
+    ap.add_argument("--bloom-radius", type=float, default=16.0,
+                    metavar="R",
+                    help="widest bloom blur sigma in pixels "
+                    "(default 16)")
     ap.add_argument("--no-ground", action="store_true",
                     help="do not draw the ground plane")
     ap.add_argument("--no-shadow", action="store_true",
@@ -828,6 +960,11 @@ def main(argv):
     if args.gi < 0:
         print("error: --gi must be >= 0", file=sys.stderr)
         return 2
+    if args.bloom < 0 or args.bloom_threshold < 0 \
+            or args.bloom_radius <= 0:
+        print("error: --bloom/--bloom-threshold must be >= 0 and "
+              "--bloom-radius > 0", file=sys.stderr)
+        return 2
     out = args.output
     if out is None:
         base = os.path.splitext(os.path.basename(args.scene))[0]
@@ -840,7 +977,9 @@ def main(argv):
         img = render(instances, geometries, args.width, args.height,
                      args.ss, args.azimuth, args.elevation, args.distance,
                      args.fov, not args.no_ground, not args.no_shadow,
-                     gi_samples=args.gi)
+                     gi_samples=args.gi, bloom=args.bloom,
+                     bloom_threshold=args.bloom_threshold,
+                     bloom_radius=args.bloom_radius)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

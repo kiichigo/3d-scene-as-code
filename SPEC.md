@@ -2790,6 +2790,13 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 # 出る。有効時は半球環境光項を推定に置き換える。費用は画素数×Nに
 # ほぼ比例（realistic_room 400x300 ss=1 で gi=16 が約49秒）ので
 # 節目の最終画向け。gi=16でも粒状ノイズは残り、64でかなり均る
+# --bloom S（v0.82、既定0＝オフ）でブルーム：トーンマップ前の
+# 線形HDRで輝度が --bloom-threshold（既定1.0）を超えた分を分離し、
+# --bloom-radius（既定16px、最大のぼかしσ）までの4オクターブを
+# ぼかして強度Sで加算する決定的後処理。発光部品と硬いスペキュラ
+# だけが滲み、通常の被照面は既定閾値では滲まない。S=0.5前後が
+# 控えめな出発点。--bloom 0 と全画素より高い閾値は既定と
+# バイト同一。費用は800x600で約0.4秒
 # 既定カメラは azimuth 35度・elevation 24度・fov 40度で、+X/+Z側の
 # 象限からシーン中心を見る（距離は全体が収まるよう自動決定）。
 # 室内シーンでは +X/+Z 側の壁を省くか、--azimuth で視点を回すこと
@@ -2797,7 +2804,7 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 # 反映し、無い要素は形状名パレット＋未知の名前はハッシュ色。
 # 既定出力 build/<シーン名>_render.png、800x600。-o で出力先変更可。
 # --azimuth/--elevation/--distance/--fov/--width/--height/--ss/--time/
-# --gi/--no-ground/--no-shadow で調整。instances（箱）とgeometry（メッシュ、
+# --gi/--bloom/--no-ground/--no-shadow で調整。instances（箱）とgeometry（メッシュ、
 # スムース法線）が対象で、splatsは描かない（preview_splats.py を使う）。
 # 数値出力が正で、レンダはそのビュー
 python3 tools/render.py examples/chair.scene

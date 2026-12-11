@@ -8,11 +8,13 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v0.80、2026-12-11）
+## 現在地（v0.82、2026-12-11）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン80件（v0.1〜v0.80、タグ74件）を積んだ時点。
-直近は節目の整理3（v0.80：ドキュメントのみ）。
+マイルストーン82件（v0.1〜v0.82、タグ76件）を積んだ時点。
+直近はブルームとGI高速化の検討（v0.82：レンダラの
+--bloom オプトイン後処理。GIのデノイズ／高速化は安い手を
+実測して不採用）、その前は布の風と自己摩擦（v0.81）。
 v0.68〜v0.79では、機械式時計のアニメーション（v0.68）、
 丸み付き形状と造形部品ライブラリ（v0.69）、リアルな
 造形の部屋（v0.70）、レンダラの1バウンス間接光（v0.71）、
@@ -61,7 +63,8 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   取り込みは未検証）。
   自前レンダラと各種プレビューは検証用ビュー
   （レンダラは --gi N で1バウンス拡散間接光、v0.71。
-  既定オフで従来とバイト同一）。
+  --bloom S で発光部の滲み、v0.82。どちらも既定オフで
+  従来とバイト同一）。
   Wasm評価（ブラウザ動作）の実現可能性を検証済み
   （`tools/wasm/`、freestanding wasm32、モジュール数十KB、
   三角関数の最終桁を除きネイティブとバイト一致。v0.63）。
@@ -84,7 +87,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
 - 規模：言語テスト271ケース全合格＋ツール検証群18本
   （USD 13＋実USD pxr 11 / glTF 8 / OBJ 4 / PLY 6 /
   テクスチャベイク 35 /
-  レンダラ 15 / 差分 23 / 干渉CLI 7 / collect 7 /
+  レンダラ 20 / 差分 23 / 干渉CLI 7 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド32 /
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約5,700行、
   ツール約8,600行、ランタイムC約6,900行、
@@ -243,7 +246,8 @@ python3 tools/render.py examples/materials.scene
 # 照らす。レンダラは
 # 陰影なし加算、USDは emissiveColor、glTFは emissiveFactor
 # （1超えは KHR_materials_emissive_strength）、OBJ/MTLは Ke
-python3 tools/render.py examples/emissive.scene
+# --bloom S（v0.82、既定0）で発光部の滲み（閾値・半径調整可）
+python3 tools/render.py examples/emissive.scene --bloom 0.6
 
 # 接地の定型（v0.58）: lib/ground.scene の ground_patch が
 # 上面高さ top_y を公開し、grounded(parts, gravel.top_y) で

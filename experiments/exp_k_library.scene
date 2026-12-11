@@ -1,0 +1,617 @@
+// Experiment K: library stacks (mass repetition).
+// Four double-sided bookcase stacks, five shelf levels each,
+// deterministic hash variation for books (size, color, gaps,
+// leaning books, horizontal piles, bookends). Output is the
+// shared representation: `instanced all with table;` with ten
+// prototype bindings; only flat things (floor planks, wall,
+// glass, end/divider panels, drawer, bookend plate) stay boxes.
+
+import "../lib/wall.scene";
+import "../lib/chair.scene";
+import "../lib/desk.scene";
+import "../lib/paint.scene";
+import "../lib/parts.scene";
+import "../lib/procedural.scene";
+
+// ---- book colors: muted library palette picked by hash ----
+compound book_color(h: f32) -> (color: vec3) {
+  return if h < 0.13 { vec3(0.22, 0.07, 0.07) } else {
+  if h < 0.26 { vec3(0.07, 0.10, 0.18) } else {
+  if h < 0.38 { vec3(0.08, 0.15, 0.09) } else {
+  if h < 0.50 { vec3(0.36, 0.26, 0.15) } else {
+  if h < 0.60 { vec3(0.19, 0.12, 0.07) } else {
+  if h < 0.70 { vec3(0.07, 0.17, 0.16) } else {
+  if h < 0.80 { vec3(0.42, 0.28, 0.10) } else {
+  if h < 0.90 { vec3(0.12, 0.12, 0.13) } else {
+    vec3(0.52, 0.47, 0.37) } } } } } } } };
+}
+
+// One shelf segment: one bay, one level, one side of a stack.
+// Local stack frame: length along Z (bays centered at -0.6375
+// and +0.6375), width along X, side = -1 / +1 faces -X / +X,
+// books stand on surface_y with spines near x = side * 0.305.
+compound shelf_books(seed: f32, bay: i32, level: i32,
+                     side: f32, surface_y: f32)
+    -> (parts: instances) {
+  let bay_cz = if bay == 0 { -0.6375 } else { 0.6375 };
+  let seg = seed * 100.0 + f32(bay) * 20.0 + f32(level) * 2.0
+    + (side + 1.0) * 0.5;
+  let seg_h = hash01(vec3(seg, 3.0, 0.0), 41.0);
+  let pile_seg = seg_h < 0.20;
+  let bookend_seg = hash01(vec3(seg, 9.0, 0.0), 43.0) < 0.30;
+  let half_empty = hash01(vec3(seg, 5.0, 0.0), 47.0) < 0.10;
+  let parts = collect slot in range(15) {
+    let sf = f32(slot);
+    let h_gap = hash01(vec3(sf, seg, 0.0), 7.0);
+    let h_next = hash01(vec3(sf + 1.0, seg, 0.0), 7.0);
+    let h_t = hash01(vec3(sf, seg, 1.0), 11.0);
+    let h_h = hash01(vec3(sf, seg, 2.0), 13.0);
+    let h_d = hash01(vec3(sf, seg, 3.0), 17.0);
+    let h_c = hash01(vec3(sf, seg, 4.0), 19.0);
+    let h_j = hash01(vec3(sf, seg, 5.0), 23.0);
+    let thick = 0.038 + 0.030 * h_t;
+    let tall = 0.20 + 0.09 * h_h;
+    let deep = 0.17 + 0.06 * h_d;
+    // shade quantized to 3 steps so book materials stay shared
+    // in the instanced export (unique colors defeat sharing)
+    let shade_step = floor(
+      hash01(vec3(sf, seg, 6.0), 29.0) * 3.0);
+    let color = book_color(h_c).color
+      * (0.88 + 0.12 * shade_step);
+    let slot_z = bay_cz + (sf - 7.0) * 0.083;
+    let in_pile = pile_seg && slot >= 6 && slot <= 8;
+    let is_bookend = bookend_seg && slot == 14;
+    let empty = h_gap < 0.09
+      || (half_empty && slot > 9)
+      || is_bookend;
+    let lean = if !empty && !in_pile && slot < 14
+        && (h_next < 0.09 || (bookend_seg && slot == 13))
+        && h_j < 0.65 { 0.14 } else { 0.0 };
+    if is_bookend {
+      instances_one_material("bookend",
+        mat4_translation(vec3(side * 0.21, surface_y + 0.09,
+                              slot_z))
+          * mat4_scale(vec3(0.19, 0.18, 0.012)),
+        vec3(0.35, 0.26, 0.10), 1.0, 0.35)
+    } else {
+      if empty && !in_pile {
+        instances_empty()
+      } else {
+        if in_pile {
+          // horizontal pile: three books lying flat at slot 7
+          instances_one_material("book",
+            mat4_translation(vec3(
+                side * (0.30 - deep * 0.5),
+                surface_y + thick * 0.5 + (sf - 6.0) * 0.052,
+                bay_cz + (h_j - 0.5) * 0.02))
+              * mat4_rotation_x(pi * 0.5)
+              * mat4_scale(vec3(deep, tall, thick)),
+            color, 1.0, 0.72)
+        } else {
+          instances_one_material("book",
+            mat4_translation(vec3(
+                side * (0.305 - deep * 0.5),
+                surface_y + tall * 0.5 * cos(lean)
+                  + thick * 0.5 * sin(lean),
+                slot_z + (h_j - 0.5) * 0.006
+                  + sin(lean) * tall * 0.5))
+              * mat4_rotation_x(lean)
+              * mat4_scale(vec3(deep, tall, thick)),
+            color, 1.0, 0.72)
+        }
+      }
+    }
+  };
+  return parts;
+}
+
+// One double-sided bookcase stack: 2 bays x 5 levels x 2 sides.
+// Origin floor center, length Z (2.6), width X (0.72), top 2.33.
+compound bookcase(seed: f32) -> (parts: instances, top_y: f32) {
+  let wood = vec3(0.16, 0.09, 0.045);
+  let wood_mid = vec3(0.23, 0.13, 0.07);
+  let posts = collect k in range(8) {
+    let sx = if k % 2 == 0 { -1.0 } else { 1.0 };
+    let pz = -1.26 + f32(k / 2) * 0.84;
+    instances_one("shelf_post",
+      mat4_translation(vec3(sx * 0.33, 1.12, pz))
+        * mat4_scale(vec3(0.07, 2.24, 0.07)))
+  };
+  let boards = collect k in range(5) {
+    let by = if k < 4 { 0.52 + f32(k) * 0.42 } else { 2.22 };
+    instances_one("shelf_board",
+      mat4_translation(vec3(0.0, by, 0.0))
+        * mat4_scale(vec3(0.68, 0.04, 2.56)))
+  };
+  let plinth = instances_one("plinth",
+    mat4_translation(vec3(0.0, 0.06, 0.0))
+      * mat4_scale(vec3(0.70, 0.12, 2.60)));
+  let cornices = collect k in range(2) {
+    let sx = if k == 0 { -1.0 } else { 1.0 };
+    instances_one("cornice",
+      mat4_translation(vec3(sx * 0.33, 2.285, 0.0))
+        * mat4_rotation_y(pi * 0.5)
+        * mat4_scale(vec3(2.62, 0.09, 0.07)))
+  };
+  let panels = collect k in range(2) {
+    let sz = if k == 0 { -1.0 } else { 1.0 };
+    instances_one("end_panel",
+      mat4_translation(vec3(0.0, 1.17, sz * 1.28))
+        * mat4_scale(vec3(0.66, 2.10, 0.04)))
+  } + instances_one("bay_divider",
+        mat4_translation(vec3(0.0, 1.17, 0.0))
+          * mat4_scale(vec3(0.66, 2.10, 0.03)))
+    + instances_one("divider",
+        mat4_translation(vec3(0.0, 1.17, 0.0))
+          * mat4_scale(vec3(0.03, 2.10, 2.56)));
+  // molding trim frame on each end panel face
+  let end_trim = collect k in range(6) {
+    let sz = if k < 3 { -1.0 } else { 1.0 };
+    let part = k % 3;
+    let sx = if part == 0 { -1.0 } else { 1.0 };
+    if part == 2 {
+      instances_one("cornice",
+        mat4_translation(vec3(0.0, 1.92, sz * 1.305))
+          * mat4_scale(vec3(0.56, 0.07, 0.04)))
+    } else {
+      instances_one("cornice",
+        mat4_translation(vec3(sx * 0.26, 1.10, sz * 1.305))
+          * mat4_rotation_z(pi * 0.5)
+          * mat4_scale(vec3(1.72, 0.07, 0.04)))
+    }
+  };
+  let frame_raw = posts + boards + plinth + cornices + panels
+    + end_trim;
+  let frame = paint_shape(
+    paint_shape(
+      paint_shape(
+        paint_shape(
+          paint_shape(
+            paint_shape(
+              paint_shape(frame_raw,
+                "shelf_post", wood, 1.0, 0.5).parts,
+              "shelf_board", wood_mid, 1.0, 0.45).parts,
+            "plinth", wood, 1.0, 0.5).parts,
+          "cornice", wood, 1.0, 0.45).parts,
+        "end_panel", wood_mid, 1.0, 0.55).parts,
+      "bay_divider", wood_mid, 1.0, 0.55).parts,
+    "divider", vec3(0.13, 0.08, 0.04), 1.0, 0.6).parts;
+  let levels = collect level in range(5) {
+    let surface_y = 0.12 + f32(level) * 0.42;
+    let bays = collect bay in range(2) {
+      let sides = collect s in range(2) {
+        let side = if s == 0 { -1.0 } else { 1.0 };
+        instances_prefix(
+          shelf_books(seed, bay, level, side, surface_y).parts,
+          "side", s)
+      };
+      instances_prefix(sides, "bay", bay)
+    };
+    instances_prefix(bays, "level", level)
+  };
+  return (parts: instances_prefix(frame, "frame") + levels,
+          top_y: 2.33);
+}
+
+// Reading table: lib desk + table lamp + a small pile of books.
+// Origin floor center under the top; top surface y = 0.745.
+compound reading_table(seed: f32) -> (parts: instances) {
+  let d = desk(1.8, 0.9, 0.72);
+  let painted = paint_shape(
+    paint_shape(
+      paint_shape(d.parts,
+        "desk_top", vec3(0.25, 0.14, 0.07), 1.0, 0.35).parts,
+      "desk_leg", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts,
+    "desk_drawer", vec3(0.20, 0.11, 0.06), 1.0, 0.5).parts;
+  let lamp = instances_prefix(
+    instances_one_material("lamp_base",
+      mat4_translation(vec3(0.0, 0.76, 0.0))
+        * mat4_scale(vec3(0.16, 0.03, 0.16)),
+      vec3(0.30, 0.22, 0.08), 1.0, 0.3)
+    + instances_one_material("cord",
+        mat4_translation(vec3(0.0, 0.93, 0.0))
+          * mat4_scale(vec3(0.025, 0.34, 0.025)),
+        vec3(0.30, 0.22, 0.08), 1.0, 0.3)
+    + instances_one_material("lamp_shade",
+        mat4_translation(vec3(0.0, 1.12, 0.0))
+          * mat4_scale(vec3(0.32, 0.24, 0.32)),
+        vec3(0.10, 0.25, 0.14), 1.0, 0.4,
+        vec3(0.16, 0.12, 0.05))
+    + instances_one_material("bulb",
+        mat4_translation(vec3(0.0, 1.06, 0.0))
+          * mat4_scale(vec3(0.07, 0.07, 0.07)),
+        vec3(0.05, 0.04, 0.03), 1.0, 0.4,
+        vec3(1.6, 1.15, 0.60)),
+    "lamp");
+  let pile = collect k in range(3) {
+    let kf = f32(k);
+    let h_c = hash01(vec3(kf, seed, 0.0), 31.0);
+    instances_one_material("book",
+      mat4_translation(vec3(-0.55 + kf * 0.012,
+                            0.77 + kf * 0.05, 0.12))
+        * mat4_rotation_y(0.18 * kf - 0.15)
+        * mat4_rotation_x(pi * 0.5)
+        * mat4_scale(vec3(0.20, 0.28, 0.045)),
+      book_color(h_c).color, 1.0, 0.72)
+  };
+  let open_book = instances_one_material("book",
+    mat4_translation(vec3(0.48, 0.765, -0.10))
+      * mat4_rotation_y(-0.35)
+      * mat4_rotation_x(pi * 0.5)
+      * mat4_scale(vec3(0.24, 0.32, 0.035)),
+    vec3(0.62, 0.55, 0.42), 1.0, 0.8);
+  return painted + lamp + pile + open_book;
+}
+
+compound painted_chair() -> (parts: instances) {
+  let c = chair(0.45, 0.45, 0.45, 0.45);
+  let wood = vec3(0.16, 0.09, 0.045);
+  return paint_shape(
+    paint_shape(
+      paint_shape(
+        paint_shape(
+          paint_shape(c.parts,
+            "seat", vec3(0.10, 0.22, 0.12), 1.0, 0.85).parts,
+          "leg", wood, 1.0, 0.5).parts,
+        "back_post", wood, 1.0, 0.5).parts,
+      "back_slat", wood, 1.0, 0.45).parts,
+    "stretcher", vec3(0.30, 0.22, 0.08), 1.0, 0.35).parts;
+}
+
+// Book cart (book truck): two slanted shelves, casters, handle,
+// a row of returned books. Origin floor center, length X.
+compound book_cart() -> (parts: instances) {
+  let brass = vec3(0.35, 0.26, 0.10);
+  let shelves = collect k in range(2) {
+    let sy = 0.32 + f32(k) * 0.42;
+    instances_one_material("shelf_board",
+      mat4_translation(vec3(0.0, sy, 0.0))
+        * mat4_rotation_y(pi * 0.5)
+        * mat4_scale(vec3(0.44, 0.035, 0.92)),
+      vec3(0.23, 0.13, 0.07), 1.0, 0.45)
+  };
+  let posts = collect k in range(4) {
+    let sx = if k % 2 == 0 { -1.0 } else { 1.0 };
+    let sz = if k < 2 { -1.0 } else { 1.0 };
+    instances_one_material("shelf_post",
+      mat4_translation(vec3(sx * 0.43, 0.52, sz * 0.19))
+        * mat4_scale(vec3(0.04, 0.88, 0.04)),
+      brass, 1.0, 0.35)
+  };
+  let wheels = collect k in range(4) {
+    let sx = if k % 2 == 0 { -1.0 } else { 1.0 };
+    let sz = if k < 2 { -1.0 } else { 1.0 };
+    instances_one_material("cart_wheel",
+      mat4_translation(vec3(sx * 0.38, 0.08, sz * 0.19))
+        * mat4_rotation_x(pi * 0.5)
+        * mat4_scale(vec3(0.16, 0.16, 0.16)),
+      vec3(0.08, 0.08, 0.09), 1.0, 0.6)
+  };
+  let handle = instances_one_material("ladder_rung",
+    mat4_translation(vec3(-0.50, 0.96, 0.0))
+      * mat4_rotation_x(pi * 0.5)
+      * mat4_scale(vec3(0.03, 0.44, 0.03)),
+    brass, 1.0, 0.3);
+  let books = collect k in range(9) {
+    let kf = f32(k);
+    let h_c = hash01(vec3(kf, 77.0, 0.0), 37.0);
+    instances_one_material("book",
+      mat4_translation(vec3(-0.32 + kf * 0.075,
+                            0.76 + 0.13, 0.0))
+        * mat4_rotation_y(pi * 0.5)
+        * mat4_scale(vec3(0.19, 0.26, 0.05)),
+      book_color(h_c).color, 1.0, 0.72)
+  };
+  return shelves + posts + wheels + handle + books;
+}
+
+// Rolling ladder leaning on a stack side. Local: bottom of the
+// rails at x = 0, top leaning toward +X, width along Z.
+compound ladder() -> (parts: instances) {
+  let wood = vec3(0.20, 0.11, 0.06);
+  let rails = collect k in range(2) {
+    let sz = if k == 0 { -1.0 } else { 1.0 };
+    instances_one_material("shelf_post",
+      mat4_translation(vec3(0.275, 1.0, sz * 0.25))
+        * mat4_rotation_z(-0.268)
+        * mat4_scale(vec3(0.05, 2.08, 0.05)),
+      wood, 1.0, 0.5)
+  };
+  let rungs = collect k in range(6) {
+    let ry = 0.30 + f32(k) * 0.30;
+    instances_one_material("ladder_rung",
+      mat4_translation(vec3(0.55 * ry / 2.0, ry, 0.0))
+        * mat4_rotation_x(pi * 0.5)
+        * mat4_scale(vec3(0.035, 0.50, 0.035)),
+      vec3(0.35, 0.26, 0.10), 1.0, 0.35)
+  };
+  return rails + rungs;
+}
+
+// Pendant lamp hanging from a ceiling beam (beam bottom 3.16).
+compound pendant(px: f32, pz: f32) -> (parts: instances) {
+  return instances_one_material("cord",
+      mat4_translation(vec3(px, 2.905, pz))
+        * mat4_scale(vec3(0.02, 0.648, 0.02)),
+      vec3(0.08, 0.08, 0.09), 1.0, 0.5)
+    + instances_one_material("lamp_shade",
+        mat4_translation(vec3(px, 2.44, pz))
+          * mat4_scale(vec3(0.44, 0.30, 0.44)),
+        vec3(0.06, 0.18, 0.10), 1.0, 0.35,
+        vec3(0.13, 0.10, 0.04))
+    + instances_one_material("bulb",
+        mat4_translation(vec3(px, 2.36, pz))
+          * mat4_scale(vec3(0.09, 0.09, 0.09)),
+        vec3(0.05, 0.04, 0.03), 1.0, 0.4,
+        vec3(1.8, 1.30, 0.70));
+}
+
+scene {
+  // ---- floor: plank floor, top y = 0 ----
+  let floor = instances_prefix(
+    plank_floor(18, 2, 6, 10.8, 7.2,
+      0.08, vec3(0.24, 0.15, 0.08), vec3(0.36, 0.24, 0.13),
+      0.55, 5.0).parts,
+    "library/floor");
+
+  // ---- back wall with three windows + glass, side wall ----
+  let back = wall(10.8, 3.4, 0.15,
+    [-3.4, 1.8, 0.9, 1.9,
+      0.0, 1.8, 0.9, 1.9,
+      3.4, 1.8, 0.9, 1.9]);
+  let back_painted = paint_shape(
+    paint_shape(back.parts,
+      "wall", vec3(0.55, 0.50, 0.42), 1.0, 0.9).parts,
+    "wall_frame", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts;
+  let walls_back = instances_prefix(
+    mat4_translation(vec3(0.0, 0.0, -3.6)) * back_painted,
+    "library/walls/back");
+  let glass = instances_prefix(
+    collect k in range(3) {
+      let gx = -3.4 + f32(k) * 3.4;
+      instances_one_material("glass",
+        mat4_translation(vec3(gx, 1.85, -3.6))
+          * mat4_scale(vec3(1.64, 1.74, 0.02)),
+        vec3(0.30, 0.42, 0.50), 0.32, 0.05)
+    },
+    "library/walls/glass");
+  let side_wall = instances_prefix(
+    paint_shape(
+      paint_shape(
+        instances_one("wall",
+          mat4_translation(vec3(-5.45, 1.7, 0.0))
+            * mat4_scale(vec3(0.15, 3.4, 7.2)))
+        + instances_one("wainscot",
+            mat4_translation(vec3(-5.34, 0.92, 0.0))
+              * mat4_rotation_y(pi * 0.5)
+              * mat4_scale(vec3(7.2, 0.10, 0.05))),
+        "wall", vec3(0.52, 0.47, 0.40), 1.0, 0.9).parts,
+      "wainscot", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts,
+    "library/walls/left");
+
+  // ---- four stacks ----
+  let stacks = collect i in range(4) {
+    let sx = -3.9 + f32(i) * 2.6;
+    instances_prefix(
+      mat4_translation(vec3(sx, 0.0, -0.9))
+        * bookcase(f32(i) + 1.0).parts,
+      "library/stacks", i)
+  };
+
+  // ---- reading tables + chairs (front zone) ----
+  let tables = collect i in range(2) {
+    let tx = if i == 0 { -2.6 } else { 2.6 };
+    instances_prefix_numbered(
+      mat4_translation(vec3(tx, 0.0, 2.3))
+        * reading_table(f32(i) + 3.0).parts,
+      "library/tables/table", i + 1)
+  };
+  let chairs = collect k in range(8) {
+    let table_i = k / 4;
+    let seat_i = k % 4;
+    let tx = if table_i == 0 { -2.6 } else { 2.6 };
+    let north = seat_i >= 2;
+    let cx = tx + (if seat_i % 2 == 0 { -0.48 } else { 0.48 });
+    let cz = 2.3 + (if north { 0.80 } else { -0.80 });
+    let yaw = if north { pi } else { 0.0 };
+    instances_prefix_numbered(
+      mat4_translation(vec3(cx, 0.0, cz))
+        * mat4_rotation_y(yaw)
+        * painted_chair().parts,
+      "library/chairs/chair", k + 1)
+  };
+
+  // ---- book cart in the center aisle, ladder on stack 4 ----
+  let cart = instances_prefix(
+    mat4_translation(vec3(0.0, 0.0, -0.55))
+      * mat4_rotation_y(0.10)
+      * book_cart().parts,
+    "library/cart");
+  let ladder_placed = instances_prefix(
+    mat4_translation(vec3(2.95, 0.0, -0.35)) * ladder().parts,
+    "library/ladder");
+
+  // ---- ceiling beams + pendants (no slab: open dollhouse) ----
+  let beams = instances_prefix(
+    paint_shape(
+      collect k in range(3) {
+        let bz = if k == 2 { 2.3 } else { -2.7 + f32(k) * 1.8 };
+        instances_one("beam",
+          mat4_translation(vec3(0.0, 3.30, bz))
+            * mat4_scale(vec3(10.8, 0.14, 0.14)))
+      },
+      "beam", vec3(0.16, 0.09, 0.045), 1.0, 0.55).parts,
+    "library/ceiling/beams");
+  let pendants = collect k in range(6) {
+    let px = -2.6 + f32(k % 3) * 2.6;
+    let pz = if k < 3 { -0.9 } else { 2.3 };
+    instances_prefix_numbered(pendant(px, pz).parts,
+      "library/ceiling/pendant", k + 1)
+  };
+
+  let all = floor + walls_back + glass + side_wall + stacks
+    + tables + chairs + cart + ladder_placed + beams + pendants;
+
+  // ---- prototypes (unit-box space) ----
+  // book: pages block, two cover boards, spine band, two
+  // raised spine bands. Local axes: X depth (spine at +X),
+  // Y height, Z thickness.
+  let book_proto =
+    mat4_translation(vec3(-0.03, 0.0, 0.0))
+      * geometry_box(vec3(0.90, 0.94, 0.80))
+    + mat4_translation(vec3(0.0, 0.0, 0.455))
+      * geometry_box(vec3(0.98, 1.0, 0.09))
+    + mat4_translation(vec3(0.0, 0.0, -0.455))
+      * geometry_box(vec3(0.98, 1.0, 0.09))
+    + mat4_translation(vec3(0.46, 0.0, 0.0))
+      * geometry_box(vec3(0.08, 1.0, 1.0))
+    + mat4_translation(vec3(0.49, 0.28, 0.0))
+      * geometry_box(vec3(0.08, 0.07, 0.96))
+    + mat4_translation(vec3(0.49, -0.28, 0.0))
+      * geometry_box(vec3(0.08, 0.07, 0.96));
+  // shelf board / plinth: beveled slab, length along Z
+  let board_proto = mat4_rotation_x(pi * 0.5)
+    * geometry_extrude_profile([
+        vec3(-0.50, 0.0, -0.32), vec3(-0.42, 0.0, -0.50),
+        vec3(0.42, 0.0, -0.50), vec3(0.50, 0.0, -0.32),
+        vec3(0.50, 0.0, 0.32), vec3(0.42, 0.0, 0.50),
+        vec3(-0.42, 0.0, 0.50), vec3(-0.50, 0.0, 0.32)], 1.0);
+  let post_proto = geometry_extrude_polygon(8.0, 0.5, 1.0);
+  let leg_proto = mat4_translation(vec3(0.0, -0.5, 0.0))
+    * turned_leg(1.0, 0.5, 14.0).parts;
+  let molding_proto = mat4_translation(vec3(0.0, 0.0, -0.5))
+    * molding_bar(1.0, 1.0, 1.0).parts;
+  let cushion_proto = geometry_rounded_box(
+    vec3(1.0, 1.0, 1.0), 0.18, 2.0);
+  let shade_proto = geometry_lathe_shell([
+      vec3(0.18, 0.50, 0.0), vec3(0.30, 0.28, 0.0),
+      vec3(0.48, -0.28, 0.0), vec3(0.50, -0.50, 0.0)],
+    20.0, 0.03);
+  let wheel_proto = geometry_torus(0.34, 0.16, 16.0, 8.0);
+  let cylinder_proto = geometry_cylinder(0.5, 1.0, 10.0);
+  let bulb_proto = geometry_sphere(0.5, 12.0, 8.0);
+
+  let table = prototypes_bind(
+    prototypes_bind(
+      prototypes_bind(
+        prototypes_bind(
+          prototypes_bind(
+            prototypes_bind(
+              prototypes_bind(
+                prototypes_bind(
+                  prototypes_bind(
+                    prototypes_bind(
+                      prototypes_bind(
+                        prototypes_bind(prototypes_empty(),
+                          "book", book_proto),
+                        "shelf_board", board_proto),
+                      "plinth", board_proto),
+                    "shelf_post", post_proto),
+                  "back_post", post_proto),
+                "desk_leg", leg_proto),
+              "leg", leg_proto),
+            "seat", cushion_proto),
+          "desk_top", cushion_proto),
+        "back_slat", molding_proto),
+      "cornice", molding_proto),
+    "beam", molding_proto);
+  let table2 = prototypes_bind(
+    prototypes_bind(
+      prototypes_bind(
+        prototypes_bind(
+          prototypes_bind(
+            prototypes_bind(table,
+              "wainscot", molding_proto),
+            "lamp_shade", shade_proto),
+          "cart_wheel", wheel_proto),
+        "ladder_rung", cylinder_proto),
+      "cord", cylinder_proto),
+    "bulb", bulb_proto);
+  // lamp base is a flat disc: cylinder prototype too
+  let table3 = prototypes_bind(table2, "lamp_base",
+    cylinder_proto);
+  let table4 = prototypes_bind(table3, "stretcher",
+    cylinder_proto);
+
+  let baked = instances_to_geometry(all, table4);
+
+  instanced all with table4;
+
+  note "window_side" "the -Z back wall has three windows; stacks run along Z so daylight falls down the aisles";
+  note "stacks" "four double-sided stacks, five levels, two bays each; books vary by deterministic hash";
+  note "library/stacks/0" "role" "westmost stack; level/bay/side paths identify every shelf segment";
+  note "reading_zone" "two reading tables with green-shaded lamps in the front (+Z) zone";
+  note "library/cart" "role" "book truck parked in the center aisle with returned books";
+  note "library/ladder" "role" "rolling ladder leaning on the west face of the eastmost stack";
+  note "lighting" "pendants over aisles and tables; ceiling is beams only so the room stays open to view";
+
+  output instances_count(all);
+  output instances_count_shape(all, "book");
+  output geometry_face_count(baked);
+
+  assert "element count over 500" instances_count(all) > 500.0;
+  assert "book count over 800"
+    instances_count_shape(all, "book") > 800.0;
+  assert "four stacks present"
+    instances_count_path(all, "library/stacks/3") > 200.0;
+  assert "top level of stack 0 populated"
+    instances_count_path(all, "library/stacks/0/level/4")
+      > 40.0;
+  assert "one shelf segment identified by path"
+    instances_count_path(all,
+      "library/stacks/1/level/2/bay/1/side/0") > 8.0;
+  assert "material coverage complete"
+    instances_unmaterialed_count(all) == 0.0;
+  assert "glass panes are transparent"
+    instances_transparent_count(all) == 3.0;
+  assert "min opacity is glass"
+    instances_min_opacity(all) < 0.4;
+  assert "lamps glow" instances_emissive_count(all) >= 14.0;
+  assert "emissive strength over 1"
+    instances_max_emissive(all) > 1.0;
+  assert "wall openings valid" back.valid;
+  assert "eight chairs"
+    instances_count_path(all, "library/chairs") == 104.0;
+  assert "prototype bindings at least 8"
+    prototypes_count(table4) >= 8.0;
+  assert "book bound" prototypes_has(table4, "book");
+  assert "shelf board bound"
+    prototypes_has(table4, "shelf_board");
+  assert "desk leg bound" prototypes_has(table4, "desk_leg");
+  assert "lamp shade bound" prototypes_has(table4, "lamp_shade");
+  assert "baked face budget"
+    geometry_face_count(baked) <= 130000.0;
+  assert "prototypes add detail over boxes"
+    geometry_face_count(baked)
+      > instances_count(all) * 12.0 * 3.0;
+  assert "baked mesh closed" geometry_closed(baked);
+  assert "room width about 10.8"
+    abs((instances_bounds_max(all).x
+      - instances_bounds_min(all).x) - 10.95) < 0.2;
+  assert "stack top height"
+    abs(instances_bounds_max(
+      instances_filter_path(all, "library/stacks/0")).y
+      - 2.33) < 0.02;
+  assert "stacks clear of tables"
+    instances_penetration(
+      instances_filter_path(all, "library/stacks"),
+      instances_filter_path(all, "library/tables")) <= 0.0;
+  assert "chairs clear of tables"
+    instances_penetration(
+      instances_filter_path(all, "library/chairs"),
+      instances_filter_path(all, "library/tables")) <= 0.0;
+  assert "cart clear of stacks"
+    instances_penetration(
+      instances_filter_path(all, "library/cart"),
+      instances_filter_path(all, "library/stacks")) <= 0.0;
+  assert "ladder clear of stacks"
+    instances_penetration(
+      instances_filter_path(all, "library/ladder"),
+      instances_filter_path(all, "library/stacks")) <= 0.0;
+  assert "west aisle probe clear"
+    instances_penetration(
+      instances_one("probe",
+        mat4_translation(vec3(-2.6, 1.0, -0.9))
+          * mat4_scale(vec3(1.2, 2.0, 2.6))),
+      instances_filter_path(all, "library/stacks")) <= 0.0;
+}

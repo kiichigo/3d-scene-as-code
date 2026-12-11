@@ -162,19 +162,21 @@ compound bookcase(seed: f32) -> (parts: instances, top_y: f32) {
   };
   let frame_raw = posts + boards + plinth + cornices + panels
     + end_trim;
-  let frame = paint_shape(
-    paint_shape(
-      paint_shape(
-        paint_shape(
-          paint_shape(
-            paint_shape(
-              paint_shape(frame_raw,
-                "shelf_post", wood, 1.0, 0.5).parts,
-              "shelf_board", wood_mid, 1.0, 0.45).parts,
-            "plinth", wood, 1.0, 0.5).parts,
-          "cornice", wood, 1.0, 0.45).parts,
-        "end_panel", wood_mid, 1.0, 0.55).parts,
-      "bay_divider", wood_mid, 1.0, 0.55).parts,
+  // Paint/bind chains in this file were rewritten in v1.03
+  // from nested calls to sequential rebinding (one step per
+  // line); output is byte-identical.
+  let frame = paint_shape(frame_raw,
+    "shelf_post", wood, 1.0, 0.5).parts;
+  let frame = paint_shape(frame,
+    "shelf_board", wood_mid, 1.0, 0.45).parts;
+  let frame = paint_shape(frame, "plinth", wood, 1.0, 0.5).parts;
+  let frame = paint_shape(frame,
+    "cornice", wood, 1.0, 0.45).parts;
+  let frame = paint_shape(frame,
+    "end_panel", wood_mid, 1.0, 0.55).parts;
+  let frame = paint_shape(frame,
+    "bay_divider", wood_mid, 1.0, 0.55).parts;
+  let frame = paint_shape(frame,
     "divider", vec3(0.13, 0.08, 0.04), 1.0, 0.6).parts;
   let levels = collect level in range(5) {
     let surface_y = 0.12 + f32(level) * 0.42;
@@ -197,11 +199,11 @@ compound bookcase(seed: f32) -> (parts: instances, top_y: f32) {
 // Origin floor center under the top; top surface y = 0.745.
 compound reading_table(seed: f32) -> (parts: instances) {
   let d = desk(1.8, 0.9, 0.72);
-  let painted = paint_shape(
-    paint_shape(
-      paint_shape(d.parts,
-        "desk_top", vec3(0.25, 0.14, 0.07), 1.0, 0.35).parts,
-      "desk_leg", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts,
+  let painted = paint_shape(d.parts,
+    "desk_top", vec3(0.25, 0.14, 0.07), 1.0, 0.35).parts;
+  let painted = paint_shape(painted,
+    "desk_leg", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts;
+  let painted = paint_shape(painted,
     "desk_drawer", vec3(0.20, 0.11, 0.06), 1.0, 0.5).parts;
   let lamp = instances_prefix(
     instances_one_material("lamp_base",
@@ -246,16 +248,16 @@ compound reading_table(seed: f32) -> (parts: instances) {
 compound painted_chair() -> (parts: instances) {
   let c = chair(0.45, 0.45, 0.45, 0.45);
   let wood = vec3(0.16, 0.09, 0.045);
-  return paint_shape(
-    paint_shape(
-      paint_shape(
-        paint_shape(
-          paint_shape(c.parts,
-            "seat", vec3(0.10, 0.22, 0.12), 1.0, 0.85).parts,
-          "leg", wood, 1.0, 0.5).parts,
-        "back_post", wood, 1.0, 0.5).parts,
-      "back_slat", wood, 1.0, 0.45).parts,
+  let parts = paint_shape(c.parts,
+    "seat", vec3(0.10, 0.22, 0.12), 1.0, 0.85).parts;
+  let parts = paint_shape(parts, "leg", wood, 1.0, 0.5).parts;
+  let parts = paint_shape(parts,
+    "back_post", wood, 1.0, 0.5).parts;
+  let parts = paint_shape(parts,
+    "back_slat", wood, 1.0, 0.45).parts;
+  let parts = paint_shape(parts,
     "stretcher", vec3(0.30, 0.22, 0.08), 1.0, 0.35).parts;
+  return parts;
 }
 
 // Book cart (book truck): two slanted shelves, casters, handle,
@@ -362,9 +364,9 @@ scene {
     [-3.4, 1.8, 0.9, 1.9,
       0.0, 1.8, 0.9, 1.9,
       3.4, 1.8, 0.9, 1.9]);
-  let back_painted = paint_shape(
-    paint_shape(back.parts,
-      "wall", vec3(0.55, 0.50, 0.42), 1.0, 0.9).parts,
+  let back_painted = paint_shape(back.parts,
+    "wall", vec3(0.55, 0.50, 0.42), 1.0, 0.9).parts;
+  let back_painted = paint_shape(back_painted,
     "wall_frame", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts;
   let walls_back = instances_prefix(
     mat4_translation(vec3(0.0, 0.0, -3.6)) * back_painted,
@@ -378,18 +380,18 @@ scene {
         vec3(0.30, 0.42, 0.50), 0.32, 0.05)
     },
     "library/walls/glass");
-  let side_wall = instances_prefix(
-    paint_shape(
-      paint_shape(
-        instances_one("wall",
-          mat4_translation(vec3(-5.45, 1.7, 0.0))
-            * mat4_scale(vec3(0.15, 3.4, 7.2)))
-        + instances_one("wainscot",
-            mat4_translation(vec3(-5.34, 0.92, 0.0))
-              * mat4_rotation_y(pi * 0.5)
-              * mat4_scale(vec3(7.2, 0.10, 0.05))),
-        "wall", vec3(0.52, 0.47, 0.40), 1.0, 0.9).parts,
-      "wainscot", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts,
+  let side_parts = instances_one("wall",
+      mat4_translation(vec3(-5.45, 1.7, 0.0))
+        * mat4_scale(vec3(0.15, 3.4, 7.2)))
+    + instances_one("wainscot",
+        mat4_translation(vec3(-5.34, 0.92, 0.0))
+          * mat4_rotation_y(pi * 0.5)
+          * mat4_scale(vec3(7.2, 0.10, 0.05)));
+  let side_parts = paint_shape(side_parts,
+    "wall", vec3(0.52, 0.47, 0.40), 1.0, 0.9).parts;
+  let side_parts = paint_shape(side_parts,
+    "wainscot", vec3(0.16, 0.09, 0.045), 1.0, 0.5).parts;
+  let side_wall = instances_prefix(side_parts,
     "library/walls/left");
 
   // ---- four stacks ----
@@ -494,51 +496,35 @@ scene {
   let cylinder_proto = geometry_cylinder(0.5, 1.0, 10.0);
   let bulb_proto = geometry_sphere(0.5, 12.0, 8.0);
 
-  let table = prototypes_bind(
-    prototypes_bind(
-      prototypes_bind(
-        prototypes_bind(
-          prototypes_bind(
-            prototypes_bind(
-              prototypes_bind(
-                prototypes_bind(
-                  prototypes_bind(
-                    prototypes_bind(
-                      prototypes_bind(
-                        prototypes_bind(prototypes_empty(),
-                          "book", book_proto),
-                        "shelf_board", board_proto),
-                      "plinth", board_proto),
-                    "shelf_post", post_proto),
-                  "back_post", post_proto),
-                "desk_leg", leg_proto),
-              "leg", leg_proto),
-            "seat", cushion_proto),
-          "desk_top", cushion_proto),
-        "back_slat", molding_proto),
-      "cornice", molding_proto),
-    "beam", molding_proto);
-  let table2 = prototypes_bind(
-    prototypes_bind(
-      prototypes_bind(
-        prototypes_bind(
-          prototypes_bind(
-            prototypes_bind(table,
-              "wainscot", molding_proto),
-            "lamp_shade", shade_proto),
-          "cart_wheel", wheel_proto),
-        "ladder_rung", cylinder_proto),
-      "cord", cylinder_proto),
-    "bulb", bulb_proto);
+  let table = prototypes_empty();
+  let table = prototypes_bind(table, "book", book_proto);
+  let table = prototypes_bind(table, "shelf_board", board_proto);
+  let table = prototypes_bind(table, "plinth", board_proto);
+  let table = prototypes_bind(table, "shelf_post", post_proto);
+  let table = prototypes_bind(table, "back_post", post_proto);
+  let table = prototypes_bind(table, "desk_leg", leg_proto);
+  let table = prototypes_bind(table, "leg", leg_proto);
+  let table = prototypes_bind(table, "seat", cushion_proto);
+  let table = prototypes_bind(table, "desk_top", cushion_proto);
+  let table = prototypes_bind(table, "back_slat", molding_proto);
+  let table = prototypes_bind(table, "cornice", molding_proto);
+  let table = prototypes_bind(table, "beam", molding_proto);
+  let table = prototypes_bind(table, "wainscot", molding_proto);
+  let table = prototypes_bind(table, "lamp_shade", shade_proto);
+  let table = prototypes_bind(table, "cart_wheel", wheel_proto);
+  let table = prototypes_bind(table, "ladder_rung",
+    cylinder_proto);
+  let table = prototypes_bind(table, "cord", cylinder_proto);
+  let table = prototypes_bind(table, "bulb", bulb_proto);
   // lamp base is a flat disc: cylinder prototype too
-  let table3 = prototypes_bind(table2, "lamp_base",
+  let table = prototypes_bind(table, "lamp_base",
     cylinder_proto);
-  let table4 = prototypes_bind(table3, "stretcher",
+  let table = prototypes_bind(table, "stretcher",
     cylinder_proto);
 
-  let baked = instances_to_geometry(all, table4);
+  let baked = instances_to_geometry(all, table);
 
-  instanced all with table4;
+  instanced all with table;
 
   note "window_side" "the -Z back wall has three windows; stacks run along Z so daylight falls down the aisles";
   note "stacks" "four double-sided stacks, five levels, two bays each; books vary by deterministic hash";
@@ -576,12 +562,12 @@ scene {
   assert "eight chairs"
     instances_count_path(all, "library/chairs") == 104.0;
   assert "prototype bindings at least 8"
-    prototypes_count(table4) >= 8.0;
-  assert "book bound" prototypes_has(table4, "book");
+    prototypes_count(table) >= 8.0;
+  assert "book bound" prototypes_has(table, "book");
   assert "shelf board bound"
-    prototypes_has(table4, "shelf_board");
-  assert "desk leg bound" prototypes_has(table4, "desk_leg");
-  assert "lamp shade bound" prototypes_has(table4, "lamp_shade");
+    prototypes_has(table, "shelf_board");
+  assert "desk leg bound" prototypes_has(table, "desk_leg");
+  assert "lamp shade bound" prototypes_has(table, "lamp_shade");
   assert "baked face budget"
     geometry_face_count(baked) <= 130000.0;
   assert "prototypes add detail over boxes"

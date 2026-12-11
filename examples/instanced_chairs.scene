@@ -52,11 +52,13 @@ scene {
   let slat = mat4_translation(vec3(0.0, 0.0, -0.5))
     * molding_bar(1.0, 1.0, 1.0).parts;
   let bar = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.5, 2.0);
-  let t = prototypes_bind(prototypes_empty(), "leg", turned);
-  let t2 = prototypes_bind(t, "back_post", turned);
-  let t3 = prototypes_bind(t2, "seat", seat);
-  let t4 = prototypes_bind(t3, "back_slat", slat);
-  let table = prototypes_bind(t4, "stretcher", bar);
+  // Sequential rebinding (v1.03): one binding per line.
+  let table = prototypes_empty();
+  let table = prototypes_bind(table, "leg", turned);
+  let table = prototypes_bind(table, "back_post", turned);
+  let table = prototypes_bind(table, "seat", seat);
+  let table = prototypes_bind(table, "back_slat", slat);
+  let table = prototypes_bind(table, "stretcher", bar);
 
   assert "part count" instances_count(parts) == 313.0;
   assert "five bindings" prototypes_count(table) == 5.0;

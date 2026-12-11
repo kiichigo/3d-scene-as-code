@@ -1,6 +1,9 @@
-
+// A sequential rebinding must keep the same type (v1.03):
+// a name stands for one kind of value for the whole block.
+// Same-type rebinding is the accumulator idiom (case 119);
+// changing the type needs a new name.
 scene {
   let x = 1.0;
-  let x = 2.0;
+  let x = vec3(1.0, 2.0, 3.0);
   output x;
 }

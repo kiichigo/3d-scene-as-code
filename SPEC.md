@@ -95,8 +95,28 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
 
 ### 規則
 
-- **シャドウイング禁止**：既存の名前を let / collect / for 変数で
-  再束縛できない（エラー）。別名を付けること。
+- **シャドウイング禁止と逐次再束縛（v1.03）**：入れ子ブロック
+  （裸ブロック・for 本体・collect / fold 本体）から外側の名前を
+  let で再束縛できない（エラー）。collect / for / fold 変数も
+  既存の名前と衝突できない。例外は**同一ブロック内での同型の
+  逐次再束縛**で、そのブロックで定義された名前（入力ポート・
+  シーン引数を含む）は、型が変わらない限り後の let で束縛し
+  直せる。右辺は前の値を読める。塗りチェーンや束縛表の構築は
+  この形で書く（1行1変換。入れ子や `painted2` のような番号
+  付き名前は不要）：
+
+  ```text
+  let parts = paint_shape(parts, "leg", walnut, 1.0, 0.35).parts;
+  let parts = paint_shape(parts, "seat", walnut, 1.0, 0.35).parts;
+  let table = prototypes_empty();
+  let table = prototypes_bind(table, "leg", turned);
+  let table = prototypes_bind(table, "seat", cushion);
+  ```
+
+  型が変わる再束縛はエラー（名前はブロックを通じて1種類の値を
+  指す。別の値には別名を付けること）。右辺のリテラルは名前が
+  既に指す型で型付けされる（i32 の名前への `let i = 4;` は
+  i32 のまま）。分割束縛 `let (a, b) = ...;` の名前も同じ規則。
 - **if の枝は式のみ**：`if c { expr } else { expr }` の枝の中に
   `let` は書けない（block_body を持つのは collect / fold と
   裸ブロック `{ let x = ...; expr }` だけ）。枝で中間値が要る
@@ -522,6 +542,16 @@ emissive）を持てる。持たない要素は従来通り形状名で色が決
   `instances_filter_path` と合成する：
   `instances_unmaterialed_count(
      instances_filter_path(parts, "cafe/chairs"))`。
+- `instances_pathed_count(a)` /
+  `instances_unpathed_count(a)`（v1.03）：由来パスを持つ要素数／
+  持たない要素数（f32）。材質カバレッジと同型で、和は
+  `instances_count(a)`、空集合はどちらも 0。「全要素が識別
+  されている」のカバレッジ主張は
+  `assert "..." instances_unpathed_count(parts) == 0.0;`
+  の1行（実験9は根の接頭辞1つで全体を覆う前提の代替式で
+  書いていた）。geometry 側の対は
+  `geometry_pathed_face_count` /
+  `geometry_unpathed_face_count`（v0.75）。
 - 材質の値の問い合わせ（v0.76）：集計4本。いずれも f32。
   - `instances_emissive_count(a)`：発光成分のどれかが正の
     要素数。「ランプが光っている」は
@@ -1480,11 +1510,14 @@ geometry を要素トランスフォームの下でベイクし、束縛の無�
 形状は従来通り箱になる。
 
 ```text
-let table = prototypes_bind(
-  prototypes_bind(prototypes_empty(), "leg", leg_proto),
-  "seat", seat_proto);
+let table = prototypes_empty();
+let table = prototypes_bind(table, "leg", leg_proto);
+let table = prototypes_bind(table, "seat", seat_proto);
 let mesh = instances_to_geometry(parts, table);
 ```
+
+表の構築は逐次再束縛（v1.03）で1束縛1行に書くのが定型
+（入れ子にしない。束縛の追加・削除が1行の差分になる）。
 
 - **束縛は値**。全体登録（形状名の意味がシーン全体で
   決まる形）は無い。同じ `"leg"` が場面ごとに違う実体に
@@ -2145,6 +2178,8 @@ instances_emissive(a, emissive: vec3) -> instances
     // 無ければ黒 / 1 / 0.6 の純粋な発光体）
 instances_material_count(a) -> f32     // 明示材質を持つ要素数（v0.49）
 instances_unmaterialed_count(a) -> f32 // 形状名色に落ちる要素数
+instances_pathed_count(a) -> f32       // 由来パスを持つ要素数（v1.03）
+instances_unpathed_count(a) -> f32     // 由来パスなし要素数
 instances_emissive_count(a) -> f32     // 発光する要素数（v0.76）
 instances_transparent_count(a) -> f32  // 不透明度1未満の要素数
 instances_max_emissive(a) -> f32       // 発光成分の最大値（無ければ0）
@@ -3545,7 +3580,12 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   `'require' is a compound statement ... use 'assert' ...`、
   bool でない式は
   `require in compound 'f' expects a bool precondition, got f32`
-- シャドウイング：`collect variable 'i' shadows an existing name` 等
+- シャドウイング：`collect variable 'i' shadows an existing name`、
+  入れ子ブロックからの再束縛
+  `'x' is already defined in an outer scope (shadowing is not
+  allowed)`、型が変わる逐次再束縛
+  `rebinding 'x' changes its type from f32 to vec3; ...`（v1.03。
+  同一ブロック内の同型の逐次再束縛は許可）
 - 循環：コンパウンド呼び出し循環・import循環は経路付きで報告される
 - 名前付き引数：未知ポート
   `compound 'chair' has no input port 'seat_width' (did you mean

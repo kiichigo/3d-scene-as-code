@@ -446,32 +446,23 @@ scene {
   let star_proto = geometry_extrude_star(5.0, 0.5, 0.24, 1.0);
   let torus_proto = geometry_torus(0.38, 0.12, 24.0, 10.0);
 
-  let table = prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(
-    prototypes_bind(prototypes_empty(),
-      "turned_leg", leg_proto),
-      "knob", knob_proto),
-      "cushion", cushion_proto),
-      "book", book_proto),
-      "rug", rug_proto),
-      "block", block_proto),
-      "ball", ball_proto),
-      "round_post", post_proto),
-      "lathe_shade", shade_proto),
-      "cup", cup_proto),
-      "cone", cone_proto),
-      "star_block", star_proto),
-      "torus_ring", torus_proto);
+  // Rewritten in v1.03 from the experiment's 13-deep
+  // prototypes_bind nesting to sequential rebinding (one
+  // binding per line); output is byte-identical.
+  let table = prototypes_empty();
+  let table = prototypes_bind(table, "turned_leg", leg_proto);
+  let table = prototypes_bind(table, "knob", knob_proto);
+  let table = prototypes_bind(table, "cushion", cushion_proto);
+  let table = prototypes_bind(table, "book", book_proto);
+  let table = prototypes_bind(table, "rug", rug_proto);
+  let table = prototypes_bind(table, "block", block_proto);
+  let table = prototypes_bind(table, "ball", ball_proto);
+  let table = prototypes_bind(table, "round_post", post_proto);
+  let table = prototypes_bind(table, "lathe_shade", shade_proto);
+  let table = prototypes_bind(table, "cup", cup_proto);
+  let table = prototypes_bind(table, "cone", cone_proto);
+  let table = prototypes_bind(table, "star_block", star_proto);
+  let table = prototypes_bind(table, "torus_ring", torus_proto);
 
   let baked = instances_to_geometry(parts, table);
 

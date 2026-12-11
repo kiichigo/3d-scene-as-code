@@ -1,0 +1,39 @@
+// Provenance coverage queries (v1.03): instances_pathed_count /
+// instances_unpathed_count count elements carrying an
+// author-assigned provenance path vs none -- the instances
+// mirror of geometry_pathed_face_count /
+// geometry_unpathed_face_count (v0.75), same coverage shape as
+// the material pair (v0.49). Experiment 9 wanted "every
+// element is identified" as an in-scene assert and substituted
+// instances_count_path(parts, "room") == instances_count(parts),
+// which needs one root prefix covering the whole set. The sum
+// is instances_count; the empty set is 0 / 0; per-group
+// coverage composes with instances_filter_path.
+scene {
+  let bare = instances_one("leg", mat4_identity())
+    + instances_one("seat", mat4_identity());
+  let placed = instances_prefix(bare, "room/chair1")
+    + instances_one("rug", mat4_identity())
+    + instances_prefix(instances_one("lamp", mat4_identity()),
+                       "room");
+  assert "bare set has no paths"
+    instances_pathed_count(bare) == 0.0
+      && instances_unpathed_count(bare) == 2.0;
+  assert "mixed set"
+    instances_pathed_count(placed) == 3.0
+      && instances_unpathed_count(placed) == 1.0;
+  assert "sum is the total"
+    instances_pathed_count(placed)
+      + instances_unpathed_count(placed)
+      == instances_count(placed);
+  assert "empty set is 0 / 0"
+    instances_pathed_count(instances_empty()) == 0.0
+      && instances_unpathed_count(instances_empty()) == 0.0;
+  assert "per-group coverage composes with filter_path"
+    instances_unpathed_count(
+      instances_filter_path(placed, "room")) == 0.0
+      && instances_pathed_count(
+           instances_filter_path(placed, "room/chair1")) == 2.0;
+  output instances_pathed_count(placed);
+  output instances_unpathed_count(placed);
+}

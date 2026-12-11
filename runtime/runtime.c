@@ -1378,6 +1378,27 @@ float rt_instances_unmaterialed_count(RtInstances *a) {
     return (float)n;
 }
 
+/* Provenance coverage queries (v1.03), the instances mirror of
+ * the geometry pathed/unpathed face counts (v0.75): elements
+ * carrying an author-assigned provenance path vs none, so
+ * "every element is identified" is an in-scene assert
+ * (instances_unpathed_count(parts) == 0) instead of the
+ * experiment-9 substitute of comparing one root prefix count
+ * against the total. Sum is instances_count; empty is 0 / 0. */
+float rt_instances_pathed_count(RtInstances *a) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (a->items[i].path) n++;
+    return (float)n;
+}
+
+float rt_instances_unpathed_count(RtInstances *a) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (!a->items[i].path) n++;
+    return (float)n;
+}
+
 /* Material value queries (v0.76). Experiment 7 could assert
  * material coverage (v0.49) but not that a lamp actually glows
  * or how strongly, nor that glass stayed transparent: the

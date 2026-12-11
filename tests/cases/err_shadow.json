@@ -1,3 +1,1 @@
-{
- "error_contains": "shadowing is not allowed"
-}
+{"error_contains":"rebinding 'x' changes its type from f32 to vec3"}

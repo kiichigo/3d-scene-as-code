@@ -28,11 +28,13 @@ compound accent_name(warm: bool) -> (name: shape) {
 scene {
   let chair_parts = chair(0.45, 0.45, 0.45, 0.45).parts;
   let walnut = vec3(0.23, 0.13, 0.07);
+  // Sequential rebinding (v1.03): one paint step per line,
+  // the name always holds the current part set.
   let painted = paint_shape(chair_parts, "leg", walnut, 1.0, 0.35).parts;
-  let painted2 = paint_shape(painted, "seat", walnut, 1.0, 0.35).parts;
-  let painted3 = tint_shape(painted2, accent_name(false).name,
-                            vec3(0.07, 0.35, 0.10)).parts;
-  let renamed = instances_rename(painted3, "stretcher", "rail");
+  let painted = paint_shape(painted, "seat", walnut, 1.0, 0.35).parts;
+  let painted = tint_shape(painted, accent_name(false).name,
+                           vec3(0.07, 0.35, 0.10)).parts;
+  let renamed = instances_rename(painted, "stretcher", "rail");
   let rail = "rail";
   assert "rails renamed" instances_count_shape(renamed, rail) == 3.0;
   assert "shape equality" rail == "rail" && rail != "leg";

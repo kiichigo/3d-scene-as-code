@@ -30,13 +30,16 @@ compound dining_prototypes() -> (table: prototypes) {
     * molding_bar(1.0, 1.0, 1.0).parts;
   let bar = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.5, 2.0);
   let top = geometry_rounded_box(vec3(1.0, 1.0, 1.0), 0.15, 3.0);
-  let t = prototypes_bind(prototypes_empty(), "leg", turned);
-  let t2 = prototypes_bind(t, "back_post", turned);
-  let t3 = prototypes_bind(t2, "desk_leg", turned);
-  let t4 = prototypes_bind(t3, "seat", seat);
-  let t5 = prototypes_bind(t4, "back_slat", slat);
-  let t6 = prototypes_bind(t5, "stretcher", bar);
-  return prototypes_bind(t6, "desk_top", top);
+  // Sequential rebinding (v1.03): one binding per line.
+  let table = prototypes_empty();
+  let table = prototypes_bind(table, "leg", turned);
+  let table = prototypes_bind(table, "back_post", turned);
+  let table = prototypes_bind(table, "desk_leg", turned);
+  let table = prototypes_bind(table, "seat", seat);
+  let table = prototypes_bind(table, "back_slat", slat);
+  let table = prototypes_bind(table, "stretcher", bar);
+  let table = prototypes_bind(table, "desk_top", top);
+  return (table: table);
 }
 
 scene {

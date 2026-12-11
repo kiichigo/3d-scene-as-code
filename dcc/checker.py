@@ -218,6 +218,18 @@ BUILTINS = {
     # instances_filter_path for a per-group check.
     "instances_material_count": [(["instances"], "f32")],
     "instances_unmaterialed_count": [(["instances"], "f32")],
+    # Provenance coverage queries (v1.03): how many elements carry
+    # an author-assigned provenance path vs none, the instances
+    # mirror of geometry_pathed_face_count /
+    # geometry_unpathed_face_count (v0.75) and the same coverage
+    # shape as the material pair above. Experiment 9 wanted
+    # "every element is identified" as an in-scene assert and
+    # had to substitute instances_count_path(parts, "room") ==
+    # instances_count(parts), which only works when one root
+    # prefix covers the whole set. Sum is instances_count; the
+    # empty set is 0 / 0.
+    "instances_pathed_count": [(["instances"], "f32")],
+    "instances_unpathed_count": [(["instances"], "f32")],
     # Material value queries (v0.76): aggregates over explicit
     # material values, so "the lamp glows" / "the glass is
     # transparent" are in-scene asserts (experiment 7 could
@@ -704,11 +716,14 @@ class Checker:
                 raise
         # Scene parameters (v0.64) -- the evaluation time and any
         # typed host inputs -- are ordinary typed inputs in scope
-        # for the whole scene block (shadowing them is an error,
-        # like any other name).
+        # for the whole scene block. Like compound inputs they
+        # belong to the block's local names, so a same-type
+        # sequential rebinding of one is allowed (v1.03) while
+        # shadowing from a nested block stays an error.
         env = {p.name: p.ty for p in self.program.scene_params}
         try:
-            self._check_scene(self.program.scene, env)
+            self._check_scene(self.program.scene, env,
+                              set(env))
         except CompileError as e:
             if e.file is None and self.program.scene_file:
                 e.file = self.program.scene_file
@@ -786,6 +801,7 @@ class Checker:
     # ---- bodies ----
     def _check_compound(self, c):
         env = {p.name: p.ty for p in c.inputs}
+        locals_ = set(env)
         returns = [s for s in c.body if isinstance(s, A.Return)]
         if len(returns) != 1 or not c.body or not isinstance(c.body[-1], A.Return):
             raise CompileError(
@@ -793,7 +809,7 @@ class Checker:
                 c.line, c.col)
         for stmt in c.body:
             if isinstance(stmt, A.Let):
-                self._check_let(stmt, env)
+                self._check_let(stmt, env, locals_)
             elif isinstance(stmt, A.Require):
                 ty = self._check_expr(stmt.expr, env)
                 if ty != "bool":
@@ -872,15 +888,54 @@ class Checker:
                 stmt.line, stmt.col)
         return [bound[p.name] for p in c.outputs]
 
-    def _check_let(self, stmt, env):
+    def _check_let(self, stmt, env, locals_):
+        """Bind one name (or destructured port names) in a block.
+
+        Shadowing stays prohibited (v0.1): a nested block may not
+        reuse an outer name, and collect/for/fold variables may
+        not reuse any visible name. What v1.03 adds is the
+        sequential rebinding of a name defined in this same
+        block (input ports and scene parameters count as defined
+        here), provided the type does not change:
+
+            let table = prototypes_empty();
+            let table = prototypes_bind(table, "leg", turned);
+            let parts = paint_shape(parts, "leg", c, 1.0, 0.5).parts;
+
+        Experiments 9/10 wrote these accumulator chains as
+        13-deep nesting or numbered names (painted, painted2,
+        painted3) because rebinding was an error; the linear
+        form keeps one transformation per line, so inserting or
+        deleting a step is a local edit and the diff shows
+        exactly the step that changed. The right-hand side is
+        checked against the previous binding, so it may read the
+        old value. A type change is still an error -- a name
+        stands for one kind of value for the whole block -- and
+        codegen needs no change: each let already produces a
+        fresh SSA value and overwrites the environment entry.
+        """
+        seen = set()
         for name in stmt.names:
-            if name in env:
+            if name in seen:
                 raise CompileError(
-                    f"'{name}' is already defined in this scope "
-                    "(shadowing is not allowed)", stmt.line, stmt.col)
-        ty = self._check_expr(stmt.expr, env)
+                    f"name '{name}' is given twice in one let",
+                    stmt.line, stmt.col)
+            seen.add(name)
+            if name in env and name not in locals_:
+                raise CompileError(
+                    f"'{name}' is already defined in an outer scope "
+                    "(shadowing is not allowed); use a new name",
+                    stmt.line, stmt.col)
+        expected = None
+        if not stmt.destructure and stmt.names[0] in locals_:
+            # Rebinding: type literals on the right-hand side
+            # against the type the name already stands for, so
+            # `let i = 2;` after an i32 binding stays i32.
+            expected = env[stmt.names[0]]
+        ty = self._check_expr(stmt.expr, env, expected=expected)
         if not stmt.destructure:
-            env[stmt.names[0]] = ty
+            name = stmt.names[0]
+            self._bind_name(stmt, env, locals_, name, ty)
             return
         if not is_struct(ty):
             raise CompileError(
@@ -895,7 +950,18 @@ class Checker:
                 f"but {len(stmt.names)} names were given",
                 stmt.line, stmt.col)
         for name, port in zip(stmt.names, comp.outputs):
-            env[name] = port.ty
+            self._bind_name(stmt, env, locals_, name, port.ty)
+
+    def _bind_name(self, stmt, env, locals_, name, ty):
+        if name in locals_ and env[name] != ty:
+            raise CompileError(
+                f"rebinding '{name}' changes its type from "
+                f"{type_name(env[name])} to {type_name(ty)}; a "
+                "sequential rebinding must keep the same type -- "
+                "use a new name for a different value",
+                stmt.line, stmt.col)
+        env[name] = ty
+        locals_.add(name)
 
     def _check_note(self, stmt):
         """note "key" "text"; / note "target" "key" "text"; (v0.39).
@@ -936,10 +1002,10 @@ class Checker:
                 stmt.line, stmt.col)
         self._note_keys.add(pair)
 
-    def _check_scene(self, stmts, env):
+    def _check_scene(self, stmts, env, locals_):
         for stmt in stmts:
             if isinstance(stmt, A.Let):
-                self._check_let(stmt, env)
+                self._check_let(stmt, env, locals_)
             elif isinstance(stmt, A.Instance):
                 ty = self._check_expr(stmt.expr, env)
                 if stmt.kind == "instanced":
@@ -1132,7 +1198,11 @@ class Checker:
                         stmt.line, stmt.col)
                 inner = dict(env)
                 inner[stmt.var] = ty
-                self._check_scene(stmt.body, inner)
+                # The loop body is a nested block: its own lets
+                # may rebind each other sequentially, but outer
+                # names (and the loop variable) may not be
+                # shadowed or rebound here.
+                self._check_scene(stmt.body, inner, set())
 
     # ---- expressions ----
     def _check_expr(self, expr, env, expected=None):
@@ -1365,8 +1435,9 @@ class Checker:
             return obj_ty[1]
         if isinstance(expr, A.Block):
             inner = dict(env)
+            block_locals = set()
             for stmt in expr.stmts:
-                self._check_let(stmt, inner)
+                self._check_let(stmt, inner, block_locals)
             return self._check_expr(expr.expr, inner, expected=expected)
         raise AssertionError(f"unknown node {expr!r}")
 

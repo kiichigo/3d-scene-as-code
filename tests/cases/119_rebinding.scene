@@ -1,0 +1,71 @@
+// Sequential same-type let rebinding (v1.03): a name defined
+// in the current block (input ports and scene parameters
+// included) may be rebound by a later let in the same block
+// when the type does not change, and the right-hand side
+// reads the previous value. This is the accumulator idiom
+// experiments 9/10 had to write as deep nesting
+// (prototypes_bind x13) or numbered names (painted, painted2,
+// painted3): one transformation per line, so inserting or
+// deleting a step is a local edit. Shadowing is still an
+// error: a nested block may not reuse an outer name
+// (err_shadow_inner), loop variables may not reuse any
+// visible name, and a rebinding that changes the type is an
+// error (err_shadow).
+import "../../lib/paint.scene";
+
+compound paint_two(parts: instances) -> (parts: instances) {
+  // Input-port rebinding: parts is the current value at
+  // each step.
+  let parts = paint_shape(parts, "leg",
+                          vec3(1.0, 0.0, 0.0), 1.0, 0.5).parts;
+  let parts = paint_shape(parts, "seat",
+                          vec3(0.0, 1.0, 0.0), 1.0, 0.5).parts;
+  return (parts: parts);
+}
+
+compound pair(x: f32) -> (a: f32, b: f32) {
+  return (a: x, b: x * 2.0);
+}
+
+scene(t: f32) {
+  let parts = instances_one("leg", mat4_identity())
+    + instances_one("seat", mat4_identity());
+  let parts = paint_two(parts).parts;
+  assert "paint chain kept both parts, all materialed"
+    instances_count(parts) == 2.0
+      && instances_unmaterialed_count(parts) == 0.0;
+
+  let table = prototypes_empty();
+  let table = prototypes_bind(table, "leg",
+                              geometry_box(vec3(1.0, 1.0, 1.0)));
+  let table = prototypes_bind(table, "seat",
+                              geometry_box(vec3(1.0, 1.0, 1.0)));
+  assert "bind chain" prototypes_count(table) == 2.0;
+
+  let x = 1.0;
+  let x = x + 2.0;
+  let x = x * 10.0;
+  output x;
+
+  // Literals on the right-hand side are typed against the
+  // type the name already stands for.
+  let i = i32(3.0);
+  let i = 4;
+  output i;
+
+  // Destructured names rebind under the same rule.
+  let (a, b) = pair(1.0);
+  let (a, b) = pair(a + b);
+  output a;
+  output b;
+
+  // Block-local names rebind within the block; the outer
+  // name is untouched.
+  let y = { let v = 2.0; let v = v * 3.0; v };
+  output y;
+
+  // The scene parameter (evaluation time) is a local name of
+  // the scene block.
+  let t = t + 1.0;
+  output t;
+}

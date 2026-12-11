@@ -1,0 +1,8 @@
+// Shadowing is still prohibited (v1.03): a nested block may
+// not reuse an outer name, even with the same type. Only a
+// sequential rebinding in the block that defined the name is
+// allowed (case 119).
+scene {
+  let x = 1.0;
+  output { let x = 2.0; x };
+}

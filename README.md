@@ -8,11 +8,19 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.02、2026-12-12）
+## 現在地（v1.03、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン102件（v0.1〜v1.02、タグ96件）を積んだ時点。
-直近の積み上げは要素材質の部分塗り
+マイルストーン103件（v0.1〜v1.03、タグ97件）を積んだ時点。
+直近の積み上げはパス付き要素数クエリと逐次再束縛
+（v1.03：`instances_pathed_count` /
+`instances_unpathed_count` で「全要素が識別されている」を
+1行のカバレッジ assert に。同一ブロック内・同型の逐次
+let 再束縛を許可し、塗りチェーンと束縛表構築の入れ子を
+1行1変換の線形形式にした。シャドウイング禁止の核
+（入れ子からの外側再束縛・型変更）は維持。摩擦の発生
+箇所6シーンを書き換えて出力バイト一致を確認）、
+要素材質の部分塗り
 （v1.02：`prototypes_bind_paint(table, "book", proto,
 "cover")` で要素材質をプロトタイプ内部パスの範囲にだけ
 適用し、残りはプロトタイプ面材質を保持。本の表紙色だけ
@@ -103,7 +111,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/
   `prototypes`（形状名→geometry束縛表、v0.94）/
-  配列（`f32[]` 等）。組み込み187本（全一覧は SPEC.md）。
+  配列（`f32[]` 等）。組み込み189本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -168,10 +176,10 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   並行制作2＝玄関＋ダイニング、プロトタイプ束縛を使った
   新規制作＝子供部屋、大量反復シーン＝図書館の書架列）。
   記録は EXPERIMENTS.md。
-- 規模：言語テスト287ケース全合格＋ツール検証群18本
-  （USD 14＋実USD pxr 13 / glTF 9 / OBJ 4 / PLY 6 /
+- 規模：言語テスト292ケース全合格＋ツール検証群18本
+  （USD 15＋実USD pxr 14 / glTF 11 / OBJ 4 / PLY 6 /
   テクスチャベイク 134 /
-  レンダラ 38 / 差分 23 / 干渉CLI 11 / collect 7 /
+  レンダラ 39 / 差分 23 / 干渉CLI 11 / collect 7 /
   プレビュー系 / キャッシュ / Wasm / プレイグラウンド32 /
   LTO／field加速）。コンパイラ（`dcc/`＋`dcc.py`）約6,100行、
   ツール約10,200行（プレイグラウンドのテンプレートと
@@ -558,7 +566,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全187本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全189本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

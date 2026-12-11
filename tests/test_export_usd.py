@@ -656,6 +656,30 @@ def test_instanced():
           "variants ok")
 
 
+def test_book_paint():
+    """Partial paint (v1.02): the book prototype variants split
+    by cover colour only (6 palette + default = 7 prims, as a
+    full override would); each variant mesh carries cover /
+    pages / band material subsets, the pages subset binding
+    the one shared cream material in every variant."""
+    frames = export_usd.run_scene(
+        os.path.join(ROOT, "examples", "book_paint.scene"),
+        1, None, 0.0)
+    text = export_usd.build_usda(frames)
+    assert text.count('def Mesh "mesh"') == 7, \
+        text.count('def Mesh "mesh"')
+    assert text.count("instanceable = true") == 72
+    assert text.count('def Material "mat_') == 10, \
+        text.count('def Material "mat_')
+    # path subsets for the three internal regions, per variant
+    for region in ("cover", "pages", "band"):
+        assert text.count(
+            f'custom string llvm_dcc:path = "{region}"') == 7, \
+            region
+    print("  book paint: 7 cover variants, 10 materials, "
+          "cover/pages/band subsets per variant ok")
+
+
 def main():
     tests = [test_static_examples, test_pendulum_frames,
              test_materials, test_geometry_materials,
@@ -664,7 +688,7 @@ def main():
              test_pendulum_single_time, test_sanitize,
              test_weird_shape_names, test_empty_scene, test_errors,
              test_collision, test_geometry_paths,
-             test_instanced]
+             test_instanced, test_book_paint]
     passed = failed = 0
     for test in tests:
         try:

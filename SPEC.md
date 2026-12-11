@@ -1507,6 +1507,22 @@ let mesh = instances_to_geometry(parts, table);
 - **材質**：要素の明示材質はプロトタイプの全面を上書き
   する（形状名で塗る定型がそのまま効く）。材質なし要素は
   プロトタイプ自身の面材質を保持する。
+- **部分塗り（v1.02）**：
+  `prototypes_bind_paint(table, "book", proto, "cover")` は
+  要素材質をプロトタイプ内部パスの `"cover"` 以下
+  （セグメント境界接頭辞）の面にだけ適用し、残りは
+  プロトタイプ自身の面材質を保持する。本の表紙色だけ
+  要素ごとに変え、ページと帯は固定、という形。複数領域を
+  同じ色で塗る場合は `"paint/cover"`・`"paint/band"` の
+  ように共通接頭辞の下に置いて `"paint"` を指定する。
+  塗れる色は要素材質の1色だけ。塗り範囲に一致する面が
+  無ければ要素材質は使われず、内部パスを持たない面は
+  決して塗られない。要素に材質が無ければ全面
+  プロトタイプ材質。再束縛は塗り範囲も含めて置き換える。
+  塗り範囲は束縛ごとに固定されるため、共有表現の
+  バリアント数（プロトタイプ×要素材質）は全面上書きと
+  同じ。実例は `examples/book_paint.scene`（本72冊・
+  表紙6色＋既定色、ページ／真鍮帯は固定）。
 - **由来パス**：要素の完全名が面グループパスになり、
   プロトタイプ内部のパスはその下に入る
   （`room/chair1/leg/outer`）。UV は保持され、使われた
@@ -1543,7 +1559,8 @@ let mesh = instances_to_geometry(parts, table);
   共有表現のまま出力する（ベイクの対になる出口）。
   意味論はベイクと同一：使われた束縛だけが表の順に出て、
   要素に無い形状名への束縛は出ず、空の束縛は要素を抑制し、
-  未束縛は箱、要素の明示材質が全面を上書きし、材質なしは
+  未束縛は箱、要素の明示材質が全面を上書きし（部分塗り
+  束縛では塗り範囲の面だけ、v1.02）、材質なしは
   プロトタイプ面材質を保持し、内部パスは要素名の下に入る。
   要素の完全名（由来パス）と一般 mat4 はそのまま渡る。
   数値出力では `instanced` ブロック（下記出力形式）になり、
@@ -2139,6 +2156,10 @@ instances_to_geometry(a, table: prototypes) -> geometry
 prototypes_empty() -> prototypes       // 空の束縛表（v0.94）
 prototypes_bind(table, name: shape, proto: geometry) -> prototypes
     // 形状名に実体を束縛（再束縛は置き換え、後が勝つ）
+prototypes_bind_paint(table, name: shape, proto: geometry,
+                      paint: path) -> prototypes
+    // 部分塗り束縛（v1.02）。要素材質は内部パス paint 以下の
+    // 面にだけ適用され、残りはプロトタイプ面材質を保持
 prototypes_count(table) -> f32         // 束縛の個数
 prototypes_has(table, name: shape) -> bool  // 束縛があるか
 instances_merge(a, b) -> instances
@@ -3323,6 +3344,9 @@ instanced <prototype_count> <element_count>
                                 // プロトタイプ定義と element_count
                                 // 個の要素行
 prototype <shape> <vertex_count> <face_count>
+prototype_paint <path>          // 部分塗り束縛のみ（v1.02）。
+                                // 要素材質はこの内部パス以下の
+                                // 面にだけ適用される
 prototype_material <r> <g> <b> <opacity> <roughness> [<er> <eg> <eb>]
 prototype_path <path>           // 内部パス表（材質表の後）
 prototype_vertex <x> <y> <z> [<u> <v>]

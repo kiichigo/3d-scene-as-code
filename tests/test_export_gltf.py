@@ -672,6 +672,38 @@ def test_palette_quantization():
           f"GLB {size} bytes")
 
 
+def test_book_paint():
+    # v1.02 partial paint: the book prototype's cover faces
+    # take each element's colour, pages/band keep the
+    # prototype's materials. The paint path is fixed per
+    # binding, so variants stay one mesh per distinct cover
+    # colour (6 palette + default) plus the frame box mesh --
+    # the same count a full override would produce.
+    scene = os.path.join(ROOT, "examples", "book_paint.scene")
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "books.glb")
+        export(scene, out)
+        g = Gltf(out)
+    assert len(g.json["meshes"]) == 8, len(g.json["meshes"])
+    assert len(g.json["materials"]) == 10, \
+        len(g.json["materials"])
+    by_path = {}
+    for mesh in g.json["meshes"]:
+        for prim in mesh["primitives"]:
+            path = prim.get("extras", {}).get("llvm_dcc_path")
+            if path:
+                by_path.setdefault(path, set()).add(
+                    prim["material"])
+    # cover: 7 distinct materials; pages and band: one each,
+    # shared by every variant
+    assert len(by_path["cover"]) == 7, by_path
+    assert len(by_path["pages"]) == 1, by_path
+    assert len(by_path["band"]) == 1, by_path
+    assert not (by_path["pages"] & by_path["cover"])
+    print("  book paint: 8 meshes, 10 materials, cover 7 "
+          "materials vs pages/band 1 each ok")
+
+
 def main():
     tests = [test_instances_and_materials,
              test_geometry_materials, test_animation,
@@ -679,7 +711,8 @@ def main():
              test_collision_extras, test_emissive,
              test_geometry_paths,
              test_instanced,
-             test_palette_quantization]
+             test_palette_quantization,
+             test_book_paint]
     passed = failed = 0
     for test in tests:
         try:

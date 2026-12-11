@@ -238,6 +238,7 @@ class Codegen:
             "declare ptr @rt_instances_to_geometry_bound(ptr, ptr)",
             "declare ptr @rt_prototypes_empty()",
             "declare ptr @rt_prototypes_bind(ptr, ptr, ptr)",
+            "declare ptr @rt_prototypes_bind_paint(ptr, ptr, ptr, ptr)",
             "declare float @rt_prototypes_count(ptr)",
             "declare i32 @rt_prototypes_has(ptr, ptr)",
             "declare ptr @rt_instances_filter(ptr, ptr)",
@@ -1589,7 +1590,9 @@ class Codegen:
                 fb.emit(f"{t} = call float @rt_instances_count_shape"
                         f"(ptr {parts}, ptr {gname})")
             return t
-        if expr.name in ("prototypes_bind", "prototypes_has"):
+        if expr.name in ("prototypes_bind",
+                         "prototypes_bind_paint",
+                         "prototypes_has"):
             table = self.gen_expr(fb, expr.args[0], env)
             gname = self.gen_expr(fb, expr.args[1], env)
             if expr.name == "prototypes_has":
@@ -1601,8 +1604,15 @@ class Codegen:
                 return b
             geom = self.gen_expr(fb, expr.args[2], env)
             t = fb.fresh("prototypes")
-            fb.emit(f"{t} = call ptr @rt_prototypes_bind"
-                    f"(ptr {table}, ptr {gname}, ptr {geom})")
+            if expr.name == "prototypes_bind_paint":
+                paint = self.gen_expr(fb, expr.args[3], env)
+                fb.emit(f"{t} = call ptr "
+                        f"@rt_prototypes_bind_paint"
+                        f"(ptr {table}, ptr {gname}, ptr {geom}, "
+                        f"ptr {paint})")
+            else:
+                fb.emit(f"{t} = call ptr @rt_prototypes_bind"
+                        f"(ptr {table}, ptr {gname}, ptr {geom})")
             return t
         args = [self.gen_expr(fb, a, env) for a in expr.args]
         name = expr.name

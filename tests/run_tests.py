@@ -157,8 +157,15 @@ def parse_output(text):
                         "faces": int(hp[3]), "vertex_lines": 0,
                         "face_lines": 0, "materials": [],
                         "face_materials": [], "uvs": [],
-                        "paths": [], "face_paths": []}
+                        "paths": [], "face_paths": [],
+                        "paint": None}
                 group["prototypes"][hp[1]] = pgeo
+                if li < len(lines) and \
+                        lines[li].split()[:1] == \
+                        ["prototype_paint"]:
+                    # partial-paint internal path (v1.02)
+                    pgeo["paint"] = lines[li].split()[1]
+                    li += 1
                 while li < len(lines) and lines[li].split()[:1] in (
                         ["prototype_material"], ["prototype_path"]):
                     pp = lines[li].split(); li += 1
@@ -512,6 +519,10 @@ def check_case(name, src, expected, workdir):
                         assert close(g, e)
             if "paths" in exp_p:
                 assert got_p["paths"] == exp_p["paths"]
+            if "paint" in exp_p:
+                assert got_p["paint"] == exp_p["paint"], \
+                    f"prototype {shape} paint {got_p['paint']} " \
+                    f"!= {exp_p['paint']}"
         assert len(got_g["elements"]) == len(exp_g["elements"]), \
             f"instanced element count " \
             f"{len(got_g['elements'])} != {len(exp_g['elements'])}"

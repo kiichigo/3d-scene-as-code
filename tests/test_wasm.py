@@ -70,7 +70,10 @@ def main():
                 # exact mesh distance/intersection (v0.97):
                 # double arithmetic + BVH traversal must agree
                 ("examples/mesh_gap.scene", []),
-                ("examples/instanced_chairs.scene", [])]:
+                ("examples/instanced_chairs.scene", []),
+                # partial paint (v1.02): prototype_paint line
+                # and scoped override must agree byte for byte
+                ("examples/book_paint.scene", [])]:
             native, wasm, wasm_err, size = run_both(
                 os.path.join(ROOT, scene), args, tmp)
             check(f"{scene} stdout byte-identical",

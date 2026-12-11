@@ -5538,6 +5538,16 @@ RtGeometry *rt_geometry_rounded_box(float sx, float sy, float sz,
 typedef struct {
     const char *shape;
     RtGeometry *geom;
+    /* Partial paint (v1.02): when non-NULL, an element's
+     * explicit material overrides only the prototype faces
+     * whose internal provenance path is under this path
+     * (segment-boundary prefix, as in geometry_filter_path);
+     * the other faces keep the prototype's own materials.
+     * NULL is the v0.94 full override. The paint region is
+     * part of the binding value, fixed per shape, so the
+     * shared-export variant key stays (prototype x element
+     * material) -- partial paint adds no variants. */
+    const char *paint_path;
 } RtPrototype;
 
 typedef struct {
@@ -5566,9 +5576,10 @@ static int prototypes_find(RtPrototypes *t, const char *shape) {
     return -1;
 }
 
-RtPrototypes *rt_prototypes_bind(RtPrototypes *t,
-                                 const char *shape,
-                                 RtGeometry *geom) {
+static RtPrototypes *prototypes_bind_impl(RtPrototypes *t,
+                                          const char *shape,
+                                          RtGeometry *geom,
+                                          const char *paint_path) {
     int at = prototypes_find(t, shape);
     RtPrototypes *r =
         prototypes_alloc(t->count + (at < 0 ? 1 : 0));
@@ -5579,7 +5590,36 @@ RtPrototypes *rt_prototypes_bind(RtPrototypes *t,
         at = t->count;
     r->items[at].shape = shape;
     r->items[at].geom = geom;
+    r->items[at].paint_path = paint_path;
     return r;
+}
+
+RtPrototypes *rt_prototypes_bind(RtPrototypes *t,
+                                 const char *shape,
+                                 RtGeometry *geom) {
+    return prototypes_bind_impl(t, shape, geom, NULL);
+}
+
+/* prototypes_bind_paint(table, shape, proto, "cover") (v1.02):
+ * like prototypes_bind, but the element's explicit material
+ * paints only the prototype faces under the internal path
+ * "cover" (segment-boundary prefix); the rest keep the
+ * prototype's own face materials. This is the book case from
+ * experiment 10: the cover colour varies per element while
+ * the pages stay the prototype's cream. Grouping several
+ * regions under one paint prefix ("paint/cover",
+ * "paint/band", paint path "paint") paints them together;
+ * two independently varying colours would need the element
+ * to carry two materials, which it does not. A paint path
+ * matching no face paints nothing (the element material is
+ * simply unused, as with a binding no element carries);
+ * faces with no internal path are never painted. Rebinding
+ * replaces the paint path along with the geometry. */
+RtPrototypes *rt_prototypes_bind_paint(RtPrototypes *t,
+                                       const char *shape,
+                                       RtGeometry *geom,
+                                       const char *paint_path) {
+    return prototypes_bind_impl(t, shape, geom, paint_path);
 }
 
 float rt_prototypes_count(RtPrototypes *t) {
@@ -5626,8 +5666,10 @@ int rt_prototypes_has(RtPrototypes *t, const char *shape) {
  * interference remain the box proxy either way (the baked
  * geometry's bounds are the exact ones). An explicit element
  * material overrides every prototype face (paint-by-shape
- * keeps working); an unmaterialed element keeps the
- * prototype's own face materials. The element's full name is
+ * keeps working), or only the faces under the binding's
+ * paint path when bound with prototypes_bind_paint (v1.02);
+ * an unmaterialed element keeps the prototype's own face
+ * materials either way. The element's full name is
  * the face-group path, with the prototype's internal paths
  * nested under it ("room/chair1/leg/outer"). UVs are carried
  * through; if any used prototype has UVs the result has the
@@ -5735,7 +5777,14 @@ static RtGeometry *instances_bake(RtInstances *a,
                     vbase + (det < 0 ? z : y);
                 g->faces[3 * (fbase + i) + 2] =
                     vbase + (det < 0 ? y : z);
-                if (it->has_material) {
+                const char *paint = table->items[at].paint_path;
+                if (it->has_material &&
+                    (!paint ||
+                     geometry_path_matches(
+                         proto->face_path[i] >= 0
+                             ? proto->paths[proto->face_path[i]]
+                             : NULL,
+                         paint))) {
                     g->face_mat[fbase + i] = slot;
                 } else if (proto->face_mat[i] >= 0) {
                     g->face_mat[fbase + i] = geometry_add_material(
@@ -6578,14 +6627,17 @@ void rt_geometry_emit(RtGeometry *a, const char *name) {
  * block). Format:
  *   instanced <prototype_count> <element_count>
  *   prototype <shape> <verts> <faces>   (per used binding,
- *     table order; body lines prototype_material/_path/_vertex/
- *     _face, same layout as a geometry block)
+ *     table order; an optional prototype_paint <path> line
+ *     follows for a partial-paint binding (v1.02), then body
+ *     lines prototype_material/_path/_vertex/_face, same
+ *     layout as a geometry block)
  *   instance <path/shape> <16 floats>   (per element, order
  *     preserved; material line follows as usual)
  * Semantics mirror the bake: an unbound shape stays a unit box,
  * an empty-geometry binding suppresses its elements (they are
  * not emitted), a binding no element carries is not emitted,
- * an element's explicit material overrides the whole prototype,
+ * an element's explicit material overrides the whole prototype
+ * (or only the faces under the binding's paint path, v1.02),
  * and prototype-internal provenance paths nest under the element
  * name at the exit. Element identity (full provenance name) and
  * the general mat4 (shear included) cross over unchanged --
@@ -6625,6 +6677,9 @@ void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
         if (!used) continue;
         printf("prototype %s %d %d\n", table->items[i].shape,
                g->vcount, g->fcount);
+        if (table->items[i].paint_path)
+            printf("prototype_paint %s\n",
+                   table->items[i].paint_path);
         print_geometry_body(g, "prototype");
         emitted_instanced_prototypes++;
     }

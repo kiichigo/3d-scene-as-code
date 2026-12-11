@@ -591,9 +591,13 @@ BUILTINS = {
 #       (face-group provenance paths, v0.75; same naming and
 #        segment-boundary selection semantics as instances)
 #   prototypes_bind(table, "shape", geometry) -> prototypes
+#   prototypes_bind_paint(table, "shape", geometry, "cover")
+#       -> prototypes
 #   prototypes_has(table, "shape") -> bool
 #       (prototype binding table, v0.94; rebinding a shape
-#        replaces the earlier entry, last wins)
+#        replaces the earlier entry, last wins; the _paint form
+#        (v1.02) scopes the element material to the prototype
+#        faces under the given internal path)
 SPECIAL_BUILTINS = {"array_len", "instances_one",
                     "instances_one_material", "instances_filter",
                     "instances_without", "instances_rename",
@@ -604,7 +608,8 @@ SPECIAL_BUILTINS = {"array_len", "instances_one",
                     "geometry_prefix", "geometry_prefix_numbered",
                     "geometry_filter_path", "geometry_without_path",
                     "geometry_count_path",
-                    "prototypes_bind", "prototypes_has"}
+                    "prototypes_bind", "prototypes_bind_paint",
+                    "prototypes_has"}
 ALL_BUILTIN_NAMES = set(BUILTINS) | SPECIAL_BUILTINS
 
 # Shape names appear in machine-readable output lines, so they must not
@@ -1784,13 +1789,20 @@ class Checker:
             self._check_shape_arg(expr.name, shape_arg, env)
             return "f32" if expr.name == "instances_count_shape" \
                 else "instances"
-        if expr.name in ("prototypes_bind", "prototypes_has"):
-            want = 3 if expr.name == "prototypes_bind" else 2
+        if expr.name in ("prototypes_bind",
+                         "prototypes_bind_paint",
+                         "prototypes_has"):
+            want = {"prototypes_bind": 3,
+                    "prototypes_bind_paint": 4,
+                    "prototypes_has": 2}[expr.name]
             if len(expr.args) != want:
                 raise CompileError(
                     f"{expr.name} takes {want} arguments "
                     + ("(table, \"shape_name\", geometry)"
-                       if want == 3 else "(table, \"shape_name\")")
+                       if want == 3 else
+                       "(table, \"shape_name\", geometry, "
+                       "\"paint_path\")"
+                       if want == 4 else "(table, \"shape_name\")")
                     + f", got {len(expr.args)}",
                     expr.line, expr.col)
             table_ty = self._check_expr(expr.args[0], env)
@@ -1802,15 +1814,22 @@ class Checker:
                     f"prototypes_empty() and prototypes_bind(...)",
                     expr.args[0].line, expr.args[0].col)
             self._check_shape_arg(expr.name, expr.args[1], env)
-            if want == 3:
+            if want >= 3:
                 geom_ty = self._check_expr(expr.args[2], env)
                 if geom_ty != "geometry":
                     raise CompileError(
-                        f"prototypes_bind expects a geometry "
+                        f"{expr.name} expects a geometry "
                         f"prototype (modelled in unit-box space, "
                         f"-0.5..0.5) as its third argument, got "
                         f"{type_name(geom_ty)}",
                         expr.args[2].line, expr.args[2].col)
+                if want == 4:
+                    # The paint region is a prototype-internal
+                    # provenance path (v1.02): faces under it
+                    # take the element material, the rest keep
+                    # the prototype's own materials.
+                    self._check_path_arg(expr.name, expr.args[3],
+                                         env)
                 return "prototypes"
             return "bool"
         if expr.name in self.compounds:

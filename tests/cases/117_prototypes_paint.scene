@@ -1,0 +1,114 @@
+// prototypes_bind_paint (v1.02): partial paint. The element's
+// explicit material overrides only the prototype faces under
+// the binding's internal paint path (segment-boundary prefix);
+// the rest keep the prototype's own materials. The book case:
+// cover colour per element, pages stay cream.
+scene {
+  // prototype: four boxes, 12 faces each.
+  //   cover  (blue,  path "cover")
+  //   cover2 (green, path "cover2" -- segment boundary: paint
+  //           path "cover" must not paint it)
+  //   pages  (cream, path "pages")
+  //   plain  (no material, no path -- never painted)
+  let proto =
+    geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(-0.3, 0.0, 0.0))
+          * geometry_box(vec3(0.4, 0.8, 0.8)),
+        vec3(0.1, 0.2, 0.8), 1.0, 0.5),
+      "cover")
+    + geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(0.3, 0.0, 0.0))
+          * geometry_box(vec3(0.4, 0.8, 0.8)),
+        vec3(0.1, 0.7, 0.2), 1.0, 0.5),
+      "cover2")
+    + geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(0.0, 0.35, 0.0))
+          * geometry_box(vec3(0.8, 0.2, 0.8)),
+        vec3(0.72, 0.64, 0.47), 1.0, 0.9),
+      "pages")
+    + mat4_translation(vec3(0.0, -0.35, 0.0))
+        * geometry_box(vec3(0.8, 0.2, 0.8));
+
+  let red = instances_one_material("book", mat4_identity(),
+    vec3(0.8, 0.2, 0.1), 1.0, 0.3);
+  let bare = instances_one("book",
+    mat4_translation(vec3(2.0, 0.0, 0.0)));
+
+  let table = prototypes_bind_paint(prototypes_empty(),
+    "book", proto, "cover");
+  let mesh = instances_to_geometry(red, table);
+  // cover red (element), cover2 green + pages cream (kept),
+  // plain unmaterialed
+  output geometry_material_face_count(mesh);    // 36
+  output geometry_unmaterialed_face_count(mesh); // 12
+  output geometry_count_path(mesh, "book/cover");  // 12
+  output geometry_count_path(mesh, "book/pages");  // 12
+
+  // an unmaterialed element keeps the prototype's cover too
+  let mesh_bare = instances_to_geometry(bare, table);
+  output geometry_material_face_count(mesh_bare); // 36
+
+  // a paint path matching no face paints nothing: the element
+  // material is unused, cover stays blue (materialed count is
+  // the same 36 either way; the geometry block below pins the
+  // colours of the main bake)
+  let table_none = prototypes_bind_paint(prototypes_empty(),
+    "book", proto, "spine");
+  output geometry_material_face_count(
+    instances_to_geometry(red, table_none));     // 36
+
+  // grouping: regions under one paint prefix paint together
+  let proto2 =
+    geometry_prefix(
+      geometry_material(geometry_box(vec3(0.4, 0.8, 0.8)),
+        vec3(0.1, 0.2, 0.8), 1.0, 0.5),
+      "paint/cover")
+    + geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(0.5, 0.0, 0.0))
+          * geometry_box(vec3(0.4, 0.8, 0.8)),
+        vec3(0.45, 0.32, 0.10), 1.0, 0.35),
+      "paint/band")
+    + geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(0.0, 0.5, 0.0))
+          * geometry_box(vec3(0.8, 0.2, 0.8)),
+        vec3(0.72, 0.64, 0.47), 1.0, 0.9),
+      "pages");
+  let mesh_group = instances_to_geometry(red,
+    prototypes_bind_paint(prototypes_empty(), "book", proto2,
+      "paint"));
+  output geometry_material_face_count(mesh_group); // 36 = all
+  output geometry_unmaterialed_face_count(mesh_group); // 0
+
+  // rebinding replaces the paint path with the geometry:
+  // paint then plain bind is a full override again (even the
+  // unpathed faces take the element material)
+  let table_full = prototypes_bind(table, "book", proto);
+  output geometry_unmaterialed_face_count(
+    instances_to_geometry(red, table_full));     // 0
+  // and plain then paint is partial again
+  let table_partial = prototypes_bind_paint(table_full,
+    "book", proto, "pages");
+  output geometry_unmaterialed_face_count(
+    instances_to_geometry(red, table_partial));  // 12
+
+  // the paint path is a path value, not only a literal
+  // (multi-segment, so the let binding is a path -- v0.52)
+  let cover_path = "paint/cover";
+  let table_val = prototypes_bind_paint(prototypes_empty(),
+    "book", proto2, cover_path);
+  output prototypes_count(table_val);            // 1
+  output geometry_unmaterialed_face_count(
+    instances_to_geometry(red, table_val));      // 0
+
+  // shared form: the block carries prototype_paint, elements
+  // keep their materials
+  instanced red + bare with table;
+
+  geometry "mesh" mesh;
+  geometry "mesh_bare" mesh_bare;
+}

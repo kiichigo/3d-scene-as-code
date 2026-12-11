@@ -587,6 +587,36 @@ scene {
         assert face_mats.tolist() == [0]
         checks += 1
 
+        # partial paint (v1.02): the element material paints
+        # only the faces under prototype_paint's path; the
+        # other face keeps the prototype's material
+        text = (
+            "instanced 1 1\n"
+            "prototype book 6 2\n"
+            "prototype_paint cover\n"
+            "prototype_material 0 0 1 1 0.5\n"
+            "prototype_material 0.72 0.64 0.47 1 0.9\n"
+            "prototype_path cover\n"
+            "prototype_path pages\n"
+            "prototype_vertex -0.5 0 0\n"
+            "prototype_vertex 0.5 0 0\n"
+            "prototype_vertex 0 1 0\n"
+            "prototype_vertex 1.5 0 0\n"
+            "prototype_vertex 2.5 0 0\n"
+            "prototype_vertex 2 1 0\n"
+            "prototype_face 0 1 2 0 0\n"
+            "prototype_face 3 4 5 1 1\n"
+            "instance shelf/book 1 0 0 0 0 1 0 0 0 0 1 0 "
+            "0 0 0 1\n"
+            "material 1 0 0 1 0.3\n")
+        insts, geos = dcc_render.parse_output(text)
+        assert len(geos) == 1 and not insts
+        _name, _verts, _faces, mats, face_mats = geos[0][:5]
+        eff = [mats[s][:3] for s in face_mats]
+        assert eff == [(1.0, 0.0, 0.0),
+                       (0.72, 0.64, 0.47)], eff
+        checks += 1
+
     print(f"  render: shadow {shadow_px}px, deterministic, "
           "material color/transparent blend/no glass shadow, "
           "geometry materials merged/transparent, emissive, "
@@ -594,7 +624,7 @@ scene {
           "emissive direct sampling MIS units + gi4 warmth, "
           "bloom spill/deterministic/opt-in/no-op, "
           "texture sampling units + baked GLB vs face render, "
-          "instanced expansion")
+          "instanced expansion + partial paint")
     print(f"\n{checks} passed, 0 failed")
     return 0
 

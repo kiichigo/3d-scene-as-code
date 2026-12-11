@@ -126,7 +126,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from preview_iso import CORNERS, FACES, shape_color  # noqa: E402
-from export_usd import parse_instanced_block  # noqa: E402
+from export_usd import (parse_instanced_block,  # noqa: E402
+                        prototype_face_materials)
 
 # fixed lighting (world space): direction TO the light
 LIGHT_DIR = np.array([-0.45, 0.85, 0.35], dtype=np.float64)
@@ -292,7 +293,9 @@ def parse_output(text):
             # elements expand to geometry tuples here (prototype
             # verts under the element matrix, winding flipped on
             # mirror, element material overriding all faces --
-            # bake semantics); unbound elements stay instances.
+            # or only the paint-path faces for a partial-paint
+            # binding, v1.02 -- bake semantics); unbound
+            # elements stay instances.
             group, i = parse_instanced_block(lines, i - 1)
             for name, m, mat in group["elements"]:
                 kind = name.rsplit("/", 1)[-1] if name else None
@@ -308,9 +311,23 @@ def parse_output(text):
                 faces = np.array(geo[2], dtype=np.int64)
                 if np.linalg.det(mat4[:3, :3]) < 0:
                     faces = faces[:, ::-1]
-                if mat is not None:
+                if mat is not None and not (
+                        len(geo) > 8 and geo[8]):
                     materials = [mat]
                     face_mats = np.zeros(len(faces), dtype=np.int64)
+                elif mat is not None:
+                    # partial paint (v1.02): resolve per face,
+                    # deduplicating into a small material table
+                    materials = []
+                    face_mats = np.full(len(faces), -1,
+                                        dtype=np.int64)
+                    for fi, eff in enumerate(
+                            prototype_face_materials(geo, mat)):
+                        if eff is None:
+                            continue
+                        if eff not in materials:
+                            materials.append(eff)
+                        face_mats[fi] = materials.index(eff)
                 else:
                     materials = geo[3]
                     face_mats = np.array(

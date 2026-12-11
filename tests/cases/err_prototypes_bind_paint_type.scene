@@ -1,0 +1,7 @@
+scene {
+  // a shape value is not a paint path (the two types do not mix)
+  let cover = "cover";
+  let table = prototypes_bind_paint(prototypes_empty(), "book",
+    geometry_empty(), cover);
+  output prototypes_count(table);
+}

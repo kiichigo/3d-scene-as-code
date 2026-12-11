@@ -263,8 +263,10 @@ def parse_instanced_block(lines, i):
     (the "instanced <nproto> <nelem>" header). Returns
     (group, next_i) where group is {"prototypes": {shape: geo},
     "elements": [(name, m16, material|None)]} and geo is the
-    same tuple shape as a geometries entry: (shape, verts,
-    faces, materials, face_materials, uvs, paths, face_paths).
+    same tuple shape as a geometries entry plus a ninth entry:
+    (shape, verts, faces, materials, face_materials, uvs, paths,
+    face_paths, paint_path) where paint_path is the partial-
+    paint internal path (v1.02) or None for a full override.
     Shared by the USD and glTF exporters so the block means the
     same thing at both exits."""
     parts = lines[i].split()
@@ -274,7 +276,11 @@ def parse_instanced_block(lines, i):
     for _ in range(nproto):
         parts = lines[i].split(); i += 1
         shape, nv, nf = parts[1], int(parts[2]), int(parts[3])
-        geo = (shape, [], [], [], [], [], [], [])
+        paint = None
+        if i < len(lines) and \
+                lines[i].split()[:1] == ["prototype_paint"]:
+            paint = lines[i].split()[1]; i += 1
+        geo = (shape, [], [], [], [], [], [], [], paint)
         while i < len(lines) and \
                 lines[i].split()[:1] == ["prototype_material"]:
             p = lines[i].split(); i += 1
@@ -312,15 +318,54 @@ def parse_instanced_block(lines, i):
     return {"prototypes": prototypes, "elements": elements}, i
 
 
+def path_under(path, query):
+    """Segment-boundary prefix match, mirroring the runtime's
+    geometry_path_matches: "cover" matches "cover" and
+    "cover/band" but not "cover2"; a pathless face (None)
+    never matches."""
+    return path is not None and (
+        path == query or path.startswith(query + "/"))
+
+
+def prototype_face_materials(geo, override):
+    """Effective per-face materials of an instanced prototype
+    under an element material (bake semantics): the override
+    replaces every face, or only the faces under the binding's
+    paint path when the prototype carries one (v1.02 partial
+    paint -- the book cover takes the element colour, the
+    pages keep the prototype's). No override keeps the
+    prototype's own face materials. Shared by the USD, glTF
+    and render exits so partial paint means one thing."""
+    faces = geo[2]
+    table = geo[3] if len(geo) > 3 else []
+    face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
+    paths = geo[6] if len(geo) > 6 else []
+    face_paths = geo[7] if len(geo) > 7 else [-1] * len(faces)
+    paint = geo[8] if len(geo) > 8 else None
+    out = []
+    for slot, pslot in zip(face_mats, face_paths):
+        own = table[slot] if 0 <= slot < len(table) else None
+        if override is not None and (
+                paint is None or path_under(
+                    paths[pslot]
+                    if 0 <= pslot < len(paths) else None, paint)):
+            out.append(override)
+        else:
+            out.append(own)
+    return out
+
+
 def emit_mesh_prim(lines, indent, prim, geo, color_name, collide,
                    collision_approx, material_index, override=None,
                    animated_points=None):
     """Append one Mesh prim (geometry value or instanced
     prototype, v0.98) at the given indent. override is an
     element material replacing every face material (bake
-    semantics); animated_points, when given, is the per-frame
-    vertex list for points.timeSamples. color_name picks the
-    shape-name fallback color for material-free faces."""
+    semantics; scoped to the paint path for a partial-paint
+    prototype, v1.02); animated_points, when given, is the
+    per-frame vertex list for points.timeSamples. color_name
+    picks the shape-name fallback color for material-free
+    faces."""
     name, verts, faces = geo[0], geo[1], geo[2]
     table = geo[3] if len(geo) > 3 else []
     face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
@@ -371,9 +416,11 @@ def emit_mesh_prim(lines, indent, prim, geo, color_name, collide,
     # per-face materials (v0.38): uniform displayColor when
     # faces differ, GeomSubset bindings per distinct material;
     # a single material over all faces binds directly. An
-    # element override (v0.98) makes every face that material.
-    if override is not None:
-        face_mat = [override] * len(faces)
+    # element override (v0.98) makes every face that material,
+    # or only the paint-path faces for a partial-paint
+    # prototype (v1.02).
+    if override is not None or (len(geo) > 8 and geo[8]):
+        face_mat = prototype_face_materials(geo, override)
     else:
         face_mat = [table[slot] if 0 <= slot < len(table) else None
                     for slot in face_mats]

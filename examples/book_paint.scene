@@ -1,0 +1,152 @@
+// Partial paint (v1.02): one book prototype, many cover
+// colours. The prototype carries three internal regions --
+// "pages" (cream), "cover" (boards + spine, default grey) and
+// "band" (brass spine bands) -- each with its own material.
+// Binding with prototypes_bind_paint(table, "book", proto,
+// "cover") scopes each element's explicit material to the
+// cover faces only: the cover colour varies per book while
+// the pages and bands keep the prototype's materials. With a
+// plain prototypes_bind the element colour would override
+// every face, pages included -- the experiment 10 friction
+// this removes (the library's books could not split page and
+// cover colour). The paint path is fixed per binding, so the
+// shared-export variant count stays one mesh per distinct
+// cover colour, exactly as with a full override; the pages
+// and band materials are shared by every variant.
+//
+// One book (row 1, last) carries no element material and
+// keeps the prototype's default cover. Output is the shared
+// form (`instanced ... with ...`); the bake is asserted below
+// to carry the same face count and full material coverage.
+
+scene {
+  note "book_paint"
+    "cover colour varies per element; pages and brass bands keep the prototype materials (prototypes_bind_paint)";
+
+  let wood = vec3(0.16, 0.09, 0.045);
+  let cream = vec3(0.72, 0.64, 0.47);
+  let brass = vec3(0.45, 0.32, 0.10);
+  let default_cover = vec3(0.30, 0.28, 0.26);
+
+  // ---- book prototype, unit-box space ----
+  // Local axes: X thickness, Y height, Z depth, spine at +Z.
+  let pages = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, 0.0, -0.03))
+        * geometry_box(vec3(0.80, 0.94, 0.90)),
+      cream, 1.0, 0.9),
+    "pages");
+  let cover = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.455, 0.0, 0.0))
+          * geometry_box(vec3(0.09, 1.0, 0.98))
+        + mat4_translation(vec3(-0.455, 0.0, 0.0))
+          * geometry_box(vec3(0.09, 1.0, 0.98))
+        + mat4_translation(vec3(0.0, 0.0, 0.46))
+          * geometry_box(vec3(1.0, 1.0, 0.08)),
+      default_cover, 1.0, 0.65),
+    "cover");
+  let band = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, 0.28, 0.49))
+          * geometry_box(vec3(0.96, 0.07, 0.08))
+        + mat4_translation(vec3(0.0, -0.28, 0.49))
+          * geometry_box(vec3(0.96, 0.07, 0.08)),
+      brass, 1.0, 0.35),
+    "band");
+  let book_proto = pages + cover + band;
+
+  // ---- shelf frame (unbound boxes, wood) ----
+  // 1.44 wide, three rows; boards at y = 0.02 / 0.42 / 0.82,
+  // top at 1.22. Books stand on each board.
+  let frame = instances_prefix(
+    instances_material(
+      instances_one("shelf_side",
+          mat4_translation(vec3(-0.72, 0.62, 0.0))
+            * mat4_scale(vec3(0.04, 1.24, 0.30)))
+        + instances_one("shelf_side",
+            mat4_translation(vec3(0.72, 0.62, 0.0))
+              * mat4_scale(vec3(0.04, 1.24, 0.30)))
+        + collect r in range(4.0) {
+            instances_one("shelf_board",
+              mat4_translation(vec3(0.0, 0.02 + r * 0.40, 0.0))
+                * mat4_scale(vec3(1.48, 0.04, 0.30)))
+          }
+        + instances_one("shelf_back",
+            mat4_translation(vec3(0.0, 0.62, -0.14))
+              * mat4_scale(vec3(1.48, 1.24, 0.03))),
+      wood, 1.0, 0.7),
+    "shelf/frame");
+
+  // ---- books: 3 rows x 24, cover colour from a 6-colour
+  // palette (quantized, so the shared export stays shared) ----
+  let books = collect r in range(3.0) {
+    collect i in range(24.0) {
+      let thick = 0.036 + 0.006 * mod(i * 7.0 + r * 3.0, 4.0);
+      let height = 0.30 + 0.012 * mod(i * 5.0 + r, 4.0);
+      let x = -0.60 + i * 0.052 + thick * 0.5;
+      let y = 0.04 + r * 0.40 + height * 0.5;
+      let m = mat4_translation(vec3(x, y, 0.01))
+        * mat4_scale(vec3(thick, height, 0.24));
+      let c = mod(i + r * 2.0, 6.0);
+      let color = if c == 0.0 { vec3(0.35, 0.08, 0.06) }
+        else { if c == 1.0 { vec3(0.07, 0.16, 0.30) }
+        else { if c == 2.0 { vec3(0.08, 0.24, 0.12) }
+        else { if c == 3.0 { vec3(0.42, 0.28, 0.10) }
+        else { if c == 4.0 { vec3(0.24, 0.12, 0.30) }
+        else { vec3(0.45, 0.36, 0.24) } } } } };
+      // the last book of the middle row is unmaterialed: it
+      // keeps the prototype's default cover
+      let one = if r == 1.0 && i == 23.0 {
+          instances_one("book", m)
+        } else {
+          instances_one_material("book", m, color, 1.0, 0.65)
+        };
+      instances_prefix_numbered(one, "shelf/row/book",
+        r * 24.0 + i + 1.0)
+    }
+  };
+
+  let parts = frame + books;
+  let table = prototypes_bind_paint(prototypes_empty(),
+    "book", book_proto, "cover");
+  let baked = instances_to_geometry(parts, table);
+  // the same part set under a plain (full-override) binding:
+  // same faces, different page colour
+  let baked_full = instances_to_geometry(parts,
+    prototypes_bind(prototypes_empty(), "book", book_proto));
+
+  instanced parts with table;
+
+  output instances_count_shape(parts, "book");
+  output geometry_face_count(baked);
+
+  assert "72 books" instances_count_shape(parts, "book") == 72.0;
+  assert "one binding" prototypes_count(table) == 1.0;
+  // per book: pages 12 + cover 36 + band 24 = 72 faces;
+  // frame: 7 boxes = 84 faces
+  assert "baked face count"
+    geometry_face_count(baked) == 72.0 * 72.0 + 84.0;
+  assert "partial and full bake agree on faces"
+    geometry_face_count(baked)
+      == geometry_face_count(baked_full);
+  assert "every baked face materialed"
+    geometry_unmaterialed_face_count(baked) == 0.0;
+  // one book's regions, selected by provenance path
+  let book1 = geometry_filter_path(baked, "shelf/row/book1/book");
+  assert "book1 cover faces"
+    geometry_count_path(book1, "shelf/row/book1/book/cover")
+      == 36.0;
+  assert "book1 pages faces"
+    geometry_count_path(book1, "shelf/row/book1/book/pages")
+      == 12.0;
+  assert "book1 band faces"
+    geometry_count_path(book1, "shelf/row/book1/book/band")
+      == 24.0;
+  assert "book1 fully materialed"
+    geometry_unmaterialed_face_count(book1) == 0.0;
+  assert "books do not interpenetrate the frame"
+    instances_penetration(
+      instances_filter_path(parts, "shelf/row"),
+      instances_filter_path(parts, "shelf/frame")) <= 0.000001;
+}

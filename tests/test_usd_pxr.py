@@ -669,6 +669,39 @@ def test_instanced():
           "world bound ok")
 
 
+def test_book_paint():
+    # v1.02 partial paint through real pxr: 72 book instances
+    # referencing 7 cover-colour variants; each variant mesh
+    # has three material subsets (pages, cover, band in
+    # prototype face order) of which only the cover binding
+    # varies across variants -- pages and band bind the same
+    # shared materials everywhere.
+    path = os.path.join(ROOT, "examples", "book_paint.scene")
+    with tempfile.TemporaryDirectory() as td:
+        stage = export(path, td)
+        scope = stage.GetPrimAtPath("/World/Prototypes")
+        variants = list(scope.GetChildren())
+        assert len(variants) == 7, len(variants)
+        instances = [p for p in stage.Traverse()
+                     if p.IsInstance()]
+        assert len(instances) == 72, len(instances)
+        bindings = []
+        for variant in variants:
+            mesh = variant.GetChildren()[0]
+            subs = [s for s in mesh.GetChildren()
+                    if s.GetName().startswith("subset_")]
+            assert len(subs) == 3, subs
+            bindings.append(tuple(
+                str(s.GetRelationship("material:binding")
+                    .GetTargets()[0]) for s in subs))
+        # pages (0) and band (2) constant, cover (1) distinct
+        assert len({b[0] for b in bindings}) == 1, bindings
+        assert len({b[2] for b in bindings}) == 1, bindings
+        assert len({b[1] for b in bindings}) == 7, bindings
+    print("  book paint: pxr 72 instances -> 7 variants, "
+          "only cover subset binding varies ok")
+
+
 def main():
     print(f"pxr version: {Usd.GetVersion()}")
     tests = [test_static_examples, test_provenance_hierarchy,
@@ -676,7 +709,8 @@ def main():
              test_pendulum_time_samples, test_geometry_meshes,
              test_animated_geometry_and_empty, test_world_bbox,
              test_collision, test_uv_primvar, test_geometry_paths,
-             test_baked_texture_usd, test_instanced]
+             test_baked_texture_usd, test_instanced,
+             test_book_paint]
     passed = failed = 0
     for test in tests:
         try:

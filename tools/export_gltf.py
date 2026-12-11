@@ -116,7 +116,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 from export_obj import vertex_normals  # noqa: E402
 from export_usd import (COLLISION_APPROXIMATIONS,  # noqa: E402
                         collision_excluded, parse_instanced_block,
-                        shape_color)
+                        prototype_face_materials, shape_color)
 
 # Unit box, 24 vertices (flat normals), outward CCW winding.
 _BOX_FACES = [
@@ -408,8 +408,6 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
             return proto_mesh_by_key[key]
         geo = frames[0]["instanced"][group_idx]["prototypes"][shape]
         name, verts, faces = geo[0], geo[1], geo[2]
-        table = geo[3] if len(geo) > 3 else []
-        face_mats = geo[4] if len(geo) > 4 else [-1] * len(faces)
         uvs = geo[5] if len(geo) > 5 else None
         paths = geo[6] if len(geo) > 6 else []
         face_paths = geo[7] if len(geo) > 7 else [-1] * len(faces)
@@ -423,11 +421,15 @@ def build_gltf(frames, dt=None, source_name=None, collision=False,
                 buf.add_vecs(uvs, "VEC2", target=ARRAY_BUFFER)
                 if uvs else None)
         pos_acc, nor_acc, uv_acc = proto_accessors[acc_key]
+        # Effective face materials: the element override
+        # replaces every face, or only the paint-path faces
+        # for a partial-paint binding (v1.02). The variant key
+        # stays (shape, override) -- the paint path is fixed
+        # per binding, so partial paint adds no variants.
+        eff_mats = prototype_face_materials(geo, override)
         groups = []
         group_pos = {}
-        for face, slot, pslot in zip(faces, face_mats, face_paths):
-            eff = override if override is not None else (
-                table[slot] if 0 <= slot < len(table) else None)
+        for face, eff, pslot in zip(faces, eff_mats, face_paths):
             gkey = (eff, pslot if paths else -1)
             if gkey not in group_pos:
                 group_pos[gkey] = len(groups)

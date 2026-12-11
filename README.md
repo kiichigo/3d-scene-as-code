@@ -8,11 +8,19 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
 
-## 現在地（v1.01、2026-12-12）
+## 現在地（v1.02、2026-12-12）
 
 2026-12-10夜に着手し、制作課題駆動の検証・改善ループで
-マイルストーン101件（v0.1〜v1.01、タグ95件）を積んだ時点。
-直近の積み上げはプロシージャル材質のパレット量子化
+マイルストーン102件（v0.1〜v1.02、タグ96件）を積んだ時点。
+直近の積み上げは要素材質の部分塗り
+（v1.02：`prototypes_bind_paint(table, "book", proto,
+"cover")` で要素材質をプロトタイプ内部パスの範囲にだけ
+適用し、残りはプロトタイプ面材質を保持。本の表紙色だけ
+要素ごとに変えてページ・帯は固定、という実験10の摩擦を
+解消。塗り範囲は束縛ごとに固定されるため共有出口の
+バリアント数は全面上書きと同じ（本72冊の実例で
+メッシュ8・材質10と同数、GLB差4バイト））、
+プロシージャル材質のパレット量子化
 （v1.01：生成面3種 `checker_floor` / `plank_floor` /
 `panel_wall` に `palette` 引数を追加し、色を駆動する
 スカラー係数を段数に量子化。0 = 連続で従来とビット同一。
@@ -95,7 +103,7 @@ UVとテクスチャベイク（v0.72）、field評価の加速（v0.73）、
   `splats` / `geometry` / `field` / `shape`（形状名の値、v0.51）/
   `path`（由来パスの値、v0.52）/
   `prototypes`（形状名→geometry束縛表、v0.94）/
-  配列（`f32[]` 等）。組み込み186本（全一覧は SPEC.md）。
+  配列（`f32[]` 等）。組み込み187本（全一覧は SPEC.md）。
 - 機能：import、名前付き引数・return、collect / fold
   （checkpointキャッシュ付き）、時間入力 `scene(t)` と
   型付きシーン引数（既定値・範囲付き、`--param` /
@@ -550,7 +558,7 @@ scene {
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
   から寸法・高さを検証できる）
-- 組み込み（全186本の一覧と署名は SPEC.md「組み込み関数」）：
+- 組み込み（全187本の一覧と署名は SPEC.md「組み込み関数」）：
   vec3/dot/cross/length/normalize、mat4_identity/translation/scale/
   rotation_x/y/z/basis/look_at/facing/align/transpose/inverse、
   transform_point/dir、translation_of、

@@ -582,6 +582,29 @@ compound double_pendulum_energy(theta1: f32, omega1: f32,
 compound pendulum(t: f32, length: f32, amplitude: f32, phase: f32,
                   pivot: vec3)
     -> (parts: instances, bob: vec3, angle: f32)
+
+// lib/ik.scene — 逆運動学（v0.14）。ソルバは純粋コンパウンドで、
+// 反復は fold の中。長さはすべて > 0 前提。スキニング
+// （頂点ウェイト）は無い（部品は剛体のセグメント箱）
+compound ik_two_bone(root: vec3, target: vec3,
+                     len1: f32, len2: f32, pole: vec3)
+    -> (elbow: vec3, tip: vec3, err: f32)
+    // 解析的2ボーンIK（余弦定理）。肘は pole 側に曲がる。
+    // 到達不能な目標は root->target 方向にクランプされ err > 0
+compound ik_arm(root: vec3, target: vec3,
+                len1: f32, len2: f32, pole: vec3, thickness: f32)
+    -> (parts: instances, elbow: vec3, tip: vec3, err: f32)
+    // ik_two_bone ＋ upper_arm/forearm/joint の部品集合（5部品）
+compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
+                   max_bend: f32, iterations: f32,
+                   init_dir: vec3, thickness: f32)
+    -> (parts: instances, tip: vec3, err: f32, bend_max: f32)
+    // 6セグメントチェーンのFABRIK（fold反復）。関節制限は
+    // 隣り合うセグメント方向の偏差 <= max_bend（無制限は pi）。
+    // 初期姿勢は root から init_dir 方向の直線で、固定反復回数・
+    // 決定的。parts は chain 6個＋joint 7個。err は反復後の
+    // 先端と目標の距離、bend_max は最終姿勢の最大の曲がり角。
+    // チェーン長は6固定（配列型が無いため。関節位置はポートの束）
 ```
 
 ## 最小の実例
@@ -658,6 +681,9 @@ python3 tools/export_obj.py examples/geometry.scene
 # 3DGS形式PLYエクスポート（既定 build/<シーン名>.ply、--ascii も可）
 python3 tools/preview_splats.py examples/splats.scene
 python3 tools/export_ply.py examples/splats.scene
+
+# IK：2ボーンの腕と6セグメントチェーンが動く目標を追う
+python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 ```
 
 出力形式（機械可読な行形式）：
@@ -759,4 +785,6 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
   （配列型が無いため）、頂点属性（色・UV・保持法線）、
   生の頂点列リテラル
 - 乱数（決定的評価）
+- スキニング（頂点ウェイトによるメッシュ変形）。IK は関節位置の
+  解決までで、部品は剛体のセグメント箱として置く（lib/ik.scene）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）

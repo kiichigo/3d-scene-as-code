@@ -1,0 +1,218 @@
+// Library: inverse kinematics (v0.14).
+//
+// Two solvers, both pure compounds (the graph stays acyclic; the
+// iteration is a fold inside the compound):
+//
+// - ik_two_bone: analytic two-bone IK (law of cosines). The pole
+//   point chooses which way the elbow bends. Targets outside the
+//   reach annulus [|len1-len2|, len1+len2] are clamped along the
+//   root->target direction and reported through `err` (> 0).
+// - ik_chain6: a 6-segment chain solved by FABRIK (forward and
+//   backward reaching) iterated with fold. Joint limits are a cone
+//   clamp: each segment direction may deviate from the previous
+//   segment direction by at most max_bend radians (pass pi for no
+//   limit). The clamp is applied while placing joints, so the final
+//   pose satisfies the limit by construction; segment lengths are
+//   exact by construction too. Fixed iteration count and a fixed
+//   initial pose (straight along init_dir) keep it deterministic.
+//
+// The chain length is fixed at 6 segments because the language has
+// no array type: the joint positions are a bundle of output ports
+// (p0..p6), so another length needs a variant compound. Segment
+// lengths must be > 0 (argument validity is the caller's job, as
+// elsewhere in lib/). Skinning (vertex weights) is out of scope:
+// parts are rigid segment boxes, as with the pendulum rods.
+import "segment.scene";
+
+// Unit direction of v, or `fallback` (assumed unit) when v is ~zero.
+// normalize(0) would be NaN, and IK placements can hit coincident
+// points (target exactly on a joint, pole on the root axis, ...).
+compound ik_dir_or(v: vec3, fallback: vec3) -> (dir: vec3) {
+  return if length(v) > 0.000001 { normalize(v) } else { fallback };
+}
+
+// Rotate unit direction d toward unit direction prev so the angle
+// between them is at most max_bend (cone clamp for joint limits).
+// Rodrigues rotation around cross(prev, d); when d is (anti)parallel
+// to prev the axis falls back to a deterministic perpendicular.
+compound ik_clamp_dir(d: vec3, prev: vec3, max_bend: f32)
+    -> (dir: vec3) {
+  let ang = acos(clamp(dot(d, prev), -1.0, 1.0));
+  let axis_raw = cross(prev, d);
+  let helper = if abs(prev.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let axis = normalize(if length(axis_raw) > 0.000001 { axis_raw }
+                       else { cross(prev, helper) });
+  let phi = ang - max_bend;
+  let rotated = d * cos(phi) - cross(axis, d) * sin(phi)
+              + axis * (dot(axis, d) * (1.0 - cos(phi)));
+  return if ang > max_bend { rotated } else { d };
+}
+
+// Bend angle at joint b of the chain a -> b -> c (0 = straight).
+compound ik_bend_angle(a: vec3, b: vec3, c: vec3) -> (angle: f32) {
+  let d1 = ik_dir_or(b - a, vec3(0.0, 1.0, 0.0)).dir;
+  let d2 = ik_dir_or(c - b, d1).dir;
+  return acos(clamp(dot(d1, d2), -1.0, 1.0));
+}
+
+// Analytic two-bone IK. elbow/tip are joint positions; err is the
+// distance from tip to the requested target (0 when reachable).
+// The elbow bends toward the pole point: it lies in the plane
+// through root, target and pole, on the pole side. A pole on the
+// root->target axis (or at the root) falls back to a deterministic
+// perpendicular, as does a target at the root itself.
+compound ik_two_bone(root: vec3, target: vec3,
+                     len1: f32, len2: f32, pole: vec3)
+    -> (elbow: vec3, tip: vec3, err: f32) {
+  let to_target = target - root;
+  let dist = length(to_target);
+  let dist_c = clamp(dist, abs(len1 - len2), len1 + len2);
+  let pole_dir = pole - root;
+  let u = if dist > 0.000001 { to_target / dist }
+          else { ik_dir_or(pole_dir, vec3(1.0, 0.0, 0.0)).dir };
+  let w_raw = pole_dir - u * dot(pole_dir, u);
+  let helper = if abs(u.y) > 0.9 { vec3(1.0, 0.0, 0.0) }
+               else { vec3(0.0, 1.0, 0.0) };
+  let w = normalize(if length(w_raw) > 0.000001 { w_raw }
+                    else { helper - u * dot(helper, u) });
+  let dc = max(dist_c, 0.000001);
+  let cos_a = clamp((len1 * len1 + dc * dc - len2 * len2)
+                    / (2.0 * len1 * dc), -1.0, 1.0);
+  let ang = acos(cos_a);
+  let elbow = root + (u * cos(ang) + w * sin(ang)) * len1;
+  let tip = root + u * dist_c;
+  return (elbow, tip, length(target - tip));
+}
+
+// Two-bone arm with renderable parts: upper_arm / forearm segment
+// boxes plus joint boxes at root, elbow and tip.
+compound ik_arm(root: vec3, target: vec3,
+                len1: f32, len2: f32, pole: vec3, thickness: f32)
+    -> (parts: instances, elbow: vec3, tip: vec3, err: f32) {
+  let sol = ik_two_bone(root, target, len1, len2, pole);
+  let upper = segment(root, sol.elbow, thickness, thickness, thickness);
+  let fore = segment(sol.elbow, sol.tip, thickness, thickness, thickness);
+  let joint_size = thickness * 1.7;
+  let parts = instances_one("upper_arm", upper.m)
+    + instances_one("forearm", fore.m)
+    + instances_one("joint", mat4_translation(root)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(sol.elbow)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(sol.tip)
+                      * mat4_scale(vec3(joint_size)));
+  return (parts, sol.elbow, sol.tip, sol.err);
+}
+
+// Chain state bundle: joint positions p0 (root) .. p6 (tip).
+compound ik_chain6_state(p0: vec3, p1: vec3, p2: vec3, p3: vec3,
+                         p4: vec3, p5: vec3, p6: vec3)
+    -> (p0: vec3, p1: vec3, p2: vec3, p3: vec3,
+        p4: vec3, p5: vec3, p6: vec3) {
+  return (p0, p1, p2, p3, p4, p5, p6);
+}
+
+// One FABRIK iteration: backward reaching from the target, then
+// forward reaching from the root. Cone-clamping each placement
+// direction against the previous segment direction enforces the
+// joint limit in both passes (consecutive backward directions
+// deviate by the same bend angle as the forward ones), so the
+// returned pose satisfies max_bend at every inner joint. The root
+// joint itself is unconstrained (no parent segment to bend from).
+compound ik_chain6_step(p0: vec3, p1: vec3, p2: vec3, p3: vec3,
+                        p4: vec3, p5: vec3, p6: vec3,
+                        root: vec3, target: vec3,
+                        seg_len: f32, max_bend: f32)
+    -> (p0: vec3, p1: vec3, p2: vec3, p3: vec3,
+        p4: vec3, p5: vec3, p6: vec3) {
+  // backward: q6 is the target, place q5..q1 toward the old joints
+  let q6 = target;
+  let bd5 = ik_dir_or(p5 - q6, vec3(0.0, -1.0, 0.0)).dir;
+  let q5 = q6 + bd5 * seg_len;
+  let bd4 = ik_clamp_dir(ik_dir_or(p4 - q5, bd5).dir, bd5, max_bend).dir;
+  let q4 = q5 + bd4 * seg_len;
+  let bd3 = ik_clamp_dir(ik_dir_or(p3 - q4, bd4).dir, bd4, max_bend).dir;
+  let q3 = q4 + bd3 * seg_len;
+  let bd2 = ik_clamp_dir(ik_dir_or(p2 - q3, bd3).dir, bd3, max_bend).dir;
+  let q2 = q3 + bd2 * seg_len;
+  let bd1 = ik_clamp_dir(ik_dir_or(p1 - q2, bd2).dir, bd2, max_bend).dir;
+  let q1 = q2 + bd1 * seg_len;
+  // forward: r0 is the root, place r1..r6 toward the backward pose
+  let r0 = root;
+  let fd1 = ik_dir_or(q1 - r0, vec3(0.0, 1.0, 0.0)).dir;
+  let r1 = r0 + fd1 * seg_len;
+  let fd2 = ik_clamp_dir(ik_dir_or(q2 - r1, fd1).dir, fd1, max_bend).dir;
+  let r2 = r1 + fd2 * seg_len;
+  let fd3 = ik_clamp_dir(ik_dir_or(q3 - r2, fd2).dir, fd2, max_bend).dir;
+  let r3 = r2 + fd3 * seg_len;
+  let fd4 = ik_clamp_dir(ik_dir_or(q4 - r3, fd3).dir, fd3, max_bend).dir;
+  let r4 = r3 + fd4 * seg_len;
+  let fd5 = ik_clamp_dir(ik_dir_or(q5 - r4, fd4).dir, fd4, max_bend).dir;
+  let r5 = r4 + fd5 * seg_len;
+  let fd6 = ik_clamp_dir(ik_dir_or(q6 - r5, fd5).dir, fd5, max_bend).dir;
+  let r6 = r5 + fd6 * seg_len;
+  return (r0, r1, r2, r3, r4, r5, r6);
+}
+
+// 6-segment chain IK. Initial pose is straight along init_dir from
+// the root; `iterations` FABRIK iterations run as a fold (no
+// checkpoint: the count is small and the target usually moves, so
+// there is no long state history to cache). parts are "chain"
+// segment boxes plus "joint" boxes at every joint. err is the tip
+// distance to the target after the fixed iteration count (small
+// when reachable within the joint limit, larger when the target is
+// out of reach or the limit prevents reaching it); bend_max is the
+// largest inner-joint bend angle of the final pose.
+compound ik_chain6(root: vec3, target: vec3, seg_len: f32,
+                   max_bend: f32, iterations: f32,
+                   init_dir: vec3, thickness: f32)
+    -> (parts: instances, tip: vec3, err: f32, bend_max: f32) {
+  let up = ik_dir_or(init_dir, vec3(0.0, 1.0, 0.0)).dir;
+  let s = fold i in range(iterations)
+      from ik_chain6_state(root,
+                           root + up * seg_len,
+                           root + up * (seg_len * 2.0),
+                           root + up * (seg_len * 3.0),
+                           root + up * (seg_len * 4.0),
+                           root + up * (seg_len * 5.0),
+                           root + up * (seg_len * 6.0))
+      as state {
+    ik_chain6_step(state.p0, state.p1, state.p2, state.p3,
+                   state.p4, state.p5, state.p6,
+                   root, target, seg_len, max_bend)
+  };
+  let seg0 = segment(s.p0, s.p1, thickness, thickness, thickness);
+  let seg1 = segment(s.p1, s.p2, thickness, thickness, thickness);
+  let seg2 = segment(s.p2, s.p3, thickness, thickness, thickness);
+  let seg3 = segment(s.p3, s.p4, thickness, thickness, thickness);
+  let seg4 = segment(s.p4, s.p5, thickness, thickness, thickness);
+  let seg5 = segment(s.p5, s.p6, thickness, thickness, thickness);
+  let joint_size = thickness * 1.7;
+  let parts = instances_one("chain", seg0.m)
+    + instances_one("chain", seg1.m)
+    + instances_one("chain", seg2.m)
+    + instances_one("chain", seg3.m)
+    + instances_one("chain", seg4.m)
+    + instances_one("chain", seg5.m)
+    + instances_one("joint", mat4_translation(s.p0)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(s.p1)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(s.p2)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(s.p3)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(s.p4)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(s.p5)
+                      * mat4_scale(vec3(joint_size)))
+    + instances_one("joint", mat4_translation(s.p6)
+                      * mat4_scale(vec3(joint_size)));
+  let bend_max = max(ik_bend_angle(s.p0, s.p1, s.p2).angle,
+                 max(ik_bend_angle(s.p1, s.p2, s.p3).angle,
+                 max(ik_bend_angle(s.p2, s.p3, s.p4).angle,
+                 max(ik_bend_angle(s.p3, s.p4, s.p5).angle,
+                     ik_bend_angle(s.p4, s.p5, s.p6).angle))));
+  return (parts, s.p6, length(target - s.p6), bend_max);
+}

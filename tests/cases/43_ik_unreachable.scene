@@ -1,0 +1,30 @@
+// Two-bone IK with unreachable targets: too far (tip clamped at
+// full extension), too close (tip clamped at |len1-len2|), and
+// target at the root (elbow perpendicular, err 0 when len1==len2).
+import "../../lib/ik.scene";
+scene {
+  let far = ik_two_bone(vec3(0.0, 0.0, 0.0), vec3(3.0, 0.0, 0.0),
+                        0.7, 0.65, vec3(0.0, -1.0, 0.0));
+  assert "far err" abs(far.err - 1.65) < 0.0001;
+  assert "far tip at full extension"
+    abs(length(far.tip) - 1.35) < 0.0001;
+  assert "far elbow collinear" abs(far.elbow.y) < 0.0001
+                             && abs(far.elbow.x - 0.7) < 0.0001;
+  let close = ik_two_bone(vec3(0.0, 0.0, 0.0), vec3(0.1, 0.0, 0.0),
+                          0.9, 0.3, vec3(0.0, -1.0, 0.0));
+  assert "close err" abs(close.err - 0.5) < 0.0001;
+  assert "close tip clamped" abs(close.tip.x - 0.6) < 0.0001;
+  assert "close segment lengths"
+    abs(length(close.elbow) - 0.9) < 0.0001
+    && abs(length(close.tip - close.elbow) - 0.3) < 0.0001;
+  let at_root = ik_two_bone(vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 0.0),
+                            0.7, 0.7, vec3(0.0, -1.0, 0.0));
+  assert "at root err" at_root.err < 0.0001;
+  assert "at root elbow perpendicular"
+    abs(length(at_root.elbow) - 0.7) < 0.0001
+    && abs(at_root.elbow.y) < 0.0001;
+  output far.tip;
+  output far.err;
+  output close.tip;
+  output close.err;
+}

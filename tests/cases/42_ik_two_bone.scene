@@ -1,0 +1,20 @@
+// Analytic two-bone IK: reachable target, elbow on the pole side,
+// segment lengths exact, deterministic.
+import "../../lib/ik.scene";
+scene {
+  let root = vec3(0.0, 1.4, 0.0);
+  let target = vec3(0.9, 0.9, 0.3);
+  let sol = ik_two_bone(root, target, 0.7, 0.65, vec3(0.0, 0.2, -1.0));
+  assert "reaches target" sol.err < 0.0001;
+  assert "upper length" abs(length(sol.elbow - root) - 0.7) < 0.0001;
+  assert "fore length" abs(length(sol.tip - sol.elbow) - 0.65) < 0.0001;
+  assert "elbow on pole side" sol.elbow.z < 0.0;
+  let again = ik_two_bone(root, target, 0.7, 0.65, vec3(0.0, 0.2, -1.0));
+  assert "deterministic" sol.elbow.x == again.elbow.x
+                       && sol.elbow.y == again.elbow.y
+                       && sol.elbow.z == again.elbow.z
+                       && sol.err == again.err;
+  output sol.elbow;
+  output sol.tip;
+  output sol.err;
+}

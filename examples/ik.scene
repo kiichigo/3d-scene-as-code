@@ -1,0 +1,69 @@
+// Inverse kinematics (v0.14): a two-bone arm and a 6-segment
+// tentacle chain, both chasing moving targets. The solvers are
+// pure compounds in lib/ik.scene -- analytic law-of-cosines for
+// the arm, FABRIK iterated with fold for the chain -- so the
+// scene graph stays acyclic and every frame is a deterministic
+// function of t (fixed iteration count, fixed initial pose).
+//
+// Animated preview: python3 tools/preview_gif.py examples/ik.scene
+//   --frames 120 --dt 0.0416667
+import "../lib/ik.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  // ground slab and the arm's support post
+  let ground = instances_one("frame",
+    mat4_translation(vec3(0.0, -0.03, 0.0))
+      * mat4_scale(vec3(4.2, 0.06, 2.4)));
+  let post = instances_one("frame",
+    mat4_translation(vec3(-1.1, 0.675, 0.0))
+      * mat4_scale(vec3(0.08, 1.35, 0.08)));
+  instance ground + post;
+
+  // two-bone arm: shoulder on the post, target on a Lissajous path
+  // that stays inside the reach annulus, pole below/behind so the
+  // elbow points down and back like a human arm
+  let shoulder = vec3(-1.1, 1.35, 0.0);
+  let arm_target = vec3(-0.35 + 0.45 * cos(1.9 * t),
+                        1.0 + 0.4 * sin(2.6 * t),
+                        0.35 * sin(1.3 * t));
+  let arm = ik_arm(shoulder, arm_target, 0.75, 0.7,
+                   vec3(-1.1, 0.2, -1.0), 0.09);
+  instance arm.parts;
+  instance "target" mat4_translation(arm_target)
+    * mat4_scale(vec3(0.09));
+  assert "arm reaches target" arm.err < 0.0001;
+  assert "upper arm length"
+    abs(length(arm.elbow - shoulder) - 0.75) < 0.0001;
+  assert "forearm length"
+    abs(length(arm.tip - arm.elbow) - 0.7) < 0.0001;
+
+  // tentacle: 6 segments of 0.32 from the ground, joint limit
+  // 1.0 rad, 16 FABRIK iterations from a straight-up initial pose
+  let base = vec3(1.15, 0.0, 0.0);
+  let chain_target = vec3(1.15 + 0.9 * cos(1.7 * t),
+                          1.1 + 0.45 * sin(2.3 * t),
+                          0.9 * sin(1.7 * t));
+  let chain = ik_chain6(base, chain_target, 0.32, 1.0, 16.0,
+                        vec3(0.0, 1.0, 0.0), 0.07);
+  instance chain.parts;
+  instance "target" mat4_translation(chain_target)
+    * mat4_scale(vec3(0.09));
+  assert "chain reaches target" chain.err < 0.01;
+  assert "joint limit respected" chain.bend_max <= 1.0001;
+
+  // determinism: solving again from the same inputs reproduces
+  // the pose exactly (no hidden state between evaluations)
+  let chain_again = ik_chain6(base, chain_target, 0.32, 1.0, 16.0,
+                              vec3(0.0, 1.0, 0.0), 0.07);
+  assert "deterministic chain" chain.tip.x == chain_again.tip.x
+                             && chain.tip.y == chain_again.tip.y
+                             && chain.tip.z == chain_again.tip.z
+                             && chain.err == chain_again.err;
+
+  assert "part count"
+    instances_count(arm.parts + chain.parts) == 18.0;
+  output arm.err;
+  output chain.err;
+  output chain.bend_max;
+}

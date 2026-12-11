@@ -67,6 +67,9 @@ python3 tests/test_preview_geometry.py
 python3 tools/preview_geometry.py examples/field.scene -o build/field_mesh.png
 python3 tools/export_obj.py examples/field.scene
 
+# IK（v0.14）: 2ボーンの腕とFABRIKチェーンが動く目標を追う
+python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply
@@ -144,7 +147,10 @@ scene {
 - 出力は機械可読な行形式（`instance [name] <16 floats>` 等）で、
   数値アサーションで検証できる。フレーム列評価では
   `frame <i> t=<t>` 行が各フレームの前に出る
-- 実例：`examples/field.scene`（メタボール生物3種・繰り返し
+- 実例：`examples/ik.scene`（2ボーンの腕と6セグメントの
+  触手チェーンが動く目標を追うIKアニメーション。到達誤差・
+  関節制限・決定性を assert）、
+  `examples/field.scene`（メタボール生物3種・繰り返し
   格子ブロック・CSG穴あきブロック。場の式で書き、抽出メッシュの
   閉判定・体積・bounds と距離値を assert）、
   `examples/geometry.scene`（回転体の花瓶3種・螺旋手すり
@@ -173,7 +179,7 @@ scene {
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
   landing_stairs / chair / desk / pendulum / splats /
-  double_pendulum / geometry / field）。importして使う
+  double_pendulum / geometry / field / ik）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース

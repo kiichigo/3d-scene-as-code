@@ -1,0 +1,3 @@
+scene {
+  output instances_material_count(geometry_empty());
+}

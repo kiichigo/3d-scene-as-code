@@ -182,6 +182,8 @@ class Codegen:
             "declare ptr @rt_instances_collect_append(ptr, ptr)",
             "declare ptr @rt_instances_transform(ptr, ptr)",
             "declare float @rt_instances_count(ptr)",
+            "declare float @rt_instances_material_count(ptr)",
+            "declare float @rt_instances_unmaterialed_count(ptr)",
             "declare ptr @rt_instances_filter(ptr, ptr)",
             "declare ptr @rt_instances_without(ptr, ptr)",
             "declare ptr @rt_instances_rename(ptr, ptr, ptr)",
@@ -209,6 +211,8 @@ class Codegen:
             "declare ptr @rt_geometry_transform(ptr, ptr)",
             "declare float @rt_geometry_vertex_count(ptr)",
             "declare float @rt_geometry_face_count(ptr)",
+            "declare float @rt_geometry_material_face_count(ptr)",
+            "declare float @rt_geometry_unmaterialed_face_count(ptr)",
             "declare void @rt_geometry_bounds(ptr, ptr, ptr)",
             "declare float @rt_geometry_volume(ptr)",
             "declare ptr @rt_geometry_material(ptr, float, float, "
@@ -1740,7 +1744,11 @@ class Codegen:
                     f"ptr {args[1]})")
             return t
         if name in ("instances_count", "splats_count",
+                    "instances_material_count",
+                    "instances_unmaterialed_count",
                     "geometry_vertex_count", "geometry_face_count",
+                    "geometry_material_face_count",
+                    "geometry_unmaterialed_face_count",
                     "geometry_volume"):
             t = fb.fresh("count")
             fb.emit(f"{t} = call float @rt_{name}(ptr {args[0]})")

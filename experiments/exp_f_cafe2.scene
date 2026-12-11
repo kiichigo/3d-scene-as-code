@@ -22,6 +22,11 @@
 // lib wall_one.  Local compounds: counter, cafe_table,
 // back_wall_extras, side_wall_extras, menu_board, pendant, plant,
 // plus paint_* material compounds.
+//
+// Post-experiment addition (v0.49): the material-coverage asserts
+// near the end.  During experiment 5 this could only be checked by
+// counting material lines in the output externally; the scene
+// itself is otherwise unchanged from the experiment record.
 
 import "../lib/chair.scene";
 import "../lib/room.scene";
@@ -666,6 +671,15 @@ scene {
               - instances_bounds_min(glass_parts).y) - 1.06) < 0.001;
   assert "total parts (262 in D + 4 glass panes)"
     instances_count(cafe) == 266.0;
+  // material coverage (v0.49, post-experiment): no shape-name
+  // hash colours remain anywhere, checked inside the scene
+  assert "every part carries an explicit material"
+    instances_unmaterialed_count(cafe) == 0.0;
+  assert "material count = total parts"
+    instances_material_count(cafe) == instances_count(cafe);
+  assert "chairs fully materialed (per-group coverage)"
+    instances_unmaterialed_count(
+      instances_filter_path(cafe, "cafe/chairs")) == 0.0;
   assert "window opening 2.0 x 1.2"
     abs(back.opening_w - 2.0) < 0.0001
       && abs(back.opening_h - 1.2) < 0.0001;

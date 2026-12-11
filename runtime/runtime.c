@@ -753,6 +753,28 @@ RtInstances *rt_instances_transform(const float *m, RtInstances *a) {
 
 float rt_instances_count(RtInstances *a) { return (float)a->count; }
 
+/* Material coverage queries (v0.49). Experiment 5 wanted to assert
+ * "every element carries an explicit material" inside the scene
+ * but could only count material lines in the output externally.
+ * Both directions are counts, not a bool, so a failing coverage
+ * assert reports how many elements are missing material (the
+ * labeled-assert value display). Their sum is instances_count;
+ * the empty set is 0 / 0. Per-group coverage composes with
+ * instances_filter_path, so no path-taking variant is needed. */
+float rt_instances_material_count(RtInstances *a) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (a->items[i].has_material) n++;
+    return (float)n;
+}
+
+float rt_instances_unmaterialed_count(RtInstances *a) {
+    int n = 0;
+    for (int i = 0; i < a->count; i++)
+        if (!a->items[i].has_material) n++;
+    return (float)n;
+}
+
 void rt_instances_emit(RtInstances *a) {
     for (int i = 0; i < a->count; i++) {
         const RtInst *it = &a->items[i];
@@ -2226,6 +2248,24 @@ RtGeometry *rt_geometry_transform(const float *m, RtGeometry *a) {
 
 float rt_geometry_vertex_count(RtGeometry *a) { return (float)a->vcount; }
 float rt_geometry_face_count(RtGeometry *a) { return (float)a->fcount; }
+
+/* Material coverage queries (v0.49): the face-level mirror of the
+ * instances counts. A face counts as materialed iff its slot is
+ * not -1; the two counts sum to geometry_face_count, and the
+ * empty mesh is 0 / 0. */
+float rt_geometry_material_face_count(RtGeometry *a) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_mat[i] >= 0) n++;
+    return (float)n;
+}
+
+float rt_geometry_unmaterialed_face_count(RtGeometry *a) {
+    int n = 0;
+    for (int i = 0; i < a->fcount; i++)
+        if (a->face_mat[i] < 0) n++;
+    return (float)n;
+}
 
 void rt_geometry_bounds(RtGeometry *a, float *mn, float *mx) {
     bounds_init(mn, mx);

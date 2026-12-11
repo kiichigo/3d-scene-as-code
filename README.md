@@ -120,6 +120,13 @@ python3 tools/preview_geometry.py examples/geometry_materials.scene
 python3 tools/export_usd.py examples/geometry_materials.scene
 python3 tools/export_obj.py examples/geometry_materials.scene
 
+# 材質の問い合わせ（v0.49）: instances_material_count /
+# instances_unmaterialed_count（要素）と
+# geometry_material_face_count / geometry_unmaterialed_face_count
+# （面）でカバレッジを assert できる（ハッシュ色ゼロの主張は
+# unmaterialed == 0.0）。実験5カフェに実例あり
+python3 dcc.py run experiments/exp_f_cafe2.scene --summary
+
 # 意味的注釈（v0.39）: note "key" "text"; / note "対象パス" "key" "text";
 # で検証不能な意図（窓側・来客用椅子・店員通路）を機械可読に残す。
 # --summary 末尾に再掲され、diff_scenes は注釈変更を報告する
@@ -275,12 +282,14 @@ scene {
   mod/floor/ceil/round、定数 pi/tau、
   instances_empty/merge/transform/count/filter/count_shape/bounds_min/bounds_max/
   one_material/material/color（色・不透明度・粗さ、v0.37）、
+  material_count/unmaterialed_count（材質カバレッジ、v0.49）、
   overlap/penetration/overlap_depth（部品ペアAABB干渉、接触は除く）、
   splats_empty/one/merge/transform/count/bounds_min/bounds_max
   （`splats_one(pos, scale, rot, opacity, color)`、出力は `splats` 文）、
   geometry_empty/merge/transform/weld/vertex_count/face_count/
   bounds_min/bounds_max/volume/closed/material/color
-  （面ごとの色・不透明度・粗さ、v0.38）と生成操作
+  （面ごとの色・不透明度・粗さ、v0.38）、
+  material_face_count/unmaterialed_face_count（v0.49）と生成操作
   geometry_box/sphere/cylinder/lathe_band/disc/torus/helix_tube/
   extrude_polygon/extrude_star（出力は `geometry "名前" 式;` 文。
   回転体はプロファイル式を collect で帯に積み、weld で溶接）、

@@ -116,6 +116,13 @@ BUILTINS = {
     "instances_material": [(["instances", "vec3", "f32", "f32"],
                             "instances")],
     "instances_color": [(["instances", "vec3"], "instances")],
+    # Material coverage queries (v0.49): how many elements carry
+    # an explicit material vs fall back to shape-name coloring.
+    # Counts (not a bool) so a coverage assert failure shows how
+    # many elements are missing material; compose with
+    # instances_filter_path for a per-group check.
+    "instances_material_count": [(["instances"], "f32")],
+    "instances_unmaterialed_count": [(["instances"], "f32")],
     # Queries over a part set (v0.7): axis-aligned bounds of the
     # transformed unit boxes. Empty set: min = +inf, max = -inf.
     "instances_bounds_min": [(["instances"], "vec3")],
@@ -173,6 +180,11 @@ BUILTINS = {
     "geometry_material": [(["geometry", "vec3", "f32", "f32"],
                            "geometry")],
     "geometry_color": [(["geometry", "vec3"], "geometry")],
+    # Material coverage queries (v0.49), the face-level mirror of
+    # instances_material_count / instances_unmaterialed_count:
+    # faces with a material slot vs slot -1 (name coloring).
+    "geometry_material_face_count": [(["geometry"], "f32")],
+    "geometry_unmaterialed_face_count": [(["geometry"], "f32")],
     "geometry_weld": [(["geometry", "f32"], "geometry")],
     #   merge vertices closer than eps (quantized), drop degenerate
     #   faces. Collect-built lathes need this before geometry_closed:

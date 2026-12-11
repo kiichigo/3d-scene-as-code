@@ -379,6 +379,16 @@ vs `_smooth` でキーごとに止まるゴースト。キー通過・速度連�
   が目安）。
 - `instances_color(a, color)`：色だけを設定。不透明度・粗さは
   既存の材質があれば保持、無ければ既定（1 / 0.6）になる。
+- `instances_material_count(a)` /
+  `instances_unmaterialed_count(a)`（v0.49）：明示材質を持つ
+  要素数／形状名色に落ちる要素数（f32）。和は
+  `instances_count(a)`、空集合はどちらも 0。「ハッシュ色ゼロ」
+  のカバレッジ主張は
+  `assert "..." instances_unmaterialed_count(parts) == 0.0;`
+  の1行で、失敗時は不足数が値として出る。グループ単位は
+  `instances_filter_path` と合成する：
+  `instances_unmaterialed_count(
+     instances_filter_path(parts, "cafe/chairs"))`。
 
 出力では材質を持つ要素の instance 行の直後に
 `material <r> <g> <b> <opacity> <roughness>` 行が出る（下記
@@ -731,6 +741,12 @@ geometry 名で色が決まる。値は [0, 1] クランプ。マージ・collec
   f32（0=光沢、1=マット）。
 - `geometry_color(g, color)`：色だけを設定。不透明度・粗さは
   面ごとに既存の材質があれば保持、無ければ既定（1 / 0.6）。
+- `geometry_material_face_count(g)` /
+  `geometry_unmaterialed_face_count(g)`（v0.49）：材質スロットを
+  持つ面数／持たない（-1、geometry 名色）面数（f32）。和は
+  `geometry_face_count(g)`、空メッシュはどちらも 0。全面材質の
+  カバレッジ主張は
+  `geometry_unmaterialed_face_count(g) == 0.0`。
 - 異なる材質のメッシュ同士のマージ（`+` / collect）は両方の
   材質を保持する：テーブルは連結され（完全一致する材質は
   重複排除）、面スロットは付け替えられる。片方が勝つ・黙って
@@ -1127,6 +1143,8 @@ instances_material(a, color: vec3, opacity: f32,
     // 全要素に材質を一括設定（置き換え）
 instances_color(a, color: vec3) -> instances
     // 色だけ設定（不透明度・粗さは保持、無ければ 1 / 0.6）
+instances_material_count(a) -> f32     // 明示材質を持つ要素数（v0.49）
+instances_unmaterialed_count(a) -> f32 // 形状名色に落ちる要素数
 instances_merge(a, b) -> instances
 instances_transform(m, a) -> instances
 instances_count(a) -> f32
@@ -1162,6 +1180,8 @@ geometry_material(g, color: vec3, opacity, roughness) -> geometry
     // 全面に材質を設定（v0.38）
 geometry_color(g, color: vec3) -> geometry
     // 色だけ設定（不透明度・粗さは保持、既定 1 / 0.6）
+geometry_material_face_count(g) -> f32     // 材質スロットを持つ面数（v0.49）
+geometry_unmaterialed_face_count(g) -> f32 // スロット -1 の面数
 geometry_weld(g, eps) -> geometry              // 位置量子化の溶接
 geometry_vertex_count(g) -> f32
 geometry_face_count(g) -> f32

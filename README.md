@@ -62,6 +62,10 @@ python3 tools/diff_scenes.py examples/override_base.scene \
   examples/override.scene
 python3 tools/diff_scenes.py examples/override_base.scene \
   examples/override.scene --by-name
+# 実験2（他人のシーンの部分修正）: 本棚の段数変更＋椅子移動の
+# 成果物との差分。変更が意図した2箇所に限定されることを確認できる
+python3 tools/diff_scenes.py examples/room.scene \
+  experiments/exp_c_room_edit.scene --by-name
 
 # クランク機構（v0.22）: スライダクランクを閉形式で解き、拘束を
 # 全フレームでassert検証。部品は由来パス付き

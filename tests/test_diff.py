@@ -166,6 +166,15 @@ def cli_checks():
     assert r.returncode == 2 and "no such scene file" in r.stderr
     assert "Traceback" not in r.stderr
     checks += 1
+
+    # --help is a clean usage print; invalid --eps is not a traceback
+    r = cli("--help")
+    assert r.returncode == 0 and "usage: diff_scenes.py" in r.stdout
+    r = cli("examples/override.scene", "examples/override.scene",
+            "--eps", "wide")
+    assert r.returncode == 2 and "invalid --eps value" in r.stderr
+    assert "Traceback" not in r.stderr
+    checks += 1
     return checks
 
 

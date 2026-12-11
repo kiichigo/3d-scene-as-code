@@ -241,8 +241,16 @@ def report(before_name, after_name, before, after, other_b, other_a,
     return lines, n_diff
 
 
+USAGE = ("usage: diff_scenes.py <before.scene> <after.scene> "
+         "[--eps <eps>] [--time <t>] [--show-unchanged] "
+         "[--by-name]")
+
+
 def main(argv):
     args = argv[1:]
+    if any(a in ("--help", "-h") for a in args):
+        print(USAGE)
+        return 0
     eps = 1e-6
     time_t = None
     show_unchanged = "--show-unchanged" in args
@@ -254,7 +262,12 @@ def main(argv):
         if a in ("--show-unchanged", "--by-name"):
             i += 1
         elif a == "--eps" and i + 1 < len(args):
-            eps = float(args[i + 1])
+            try:
+                eps = float(args[i + 1])
+            except ValueError:
+                print(f"invalid --eps value: {args[i + 1]}",
+                      file=sys.stderr)
+                return 2
             i += 2
         elif a == "--time" and i + 1 < len(args):
             time_t = args[i + 1]
@@ -266,9 +279,7 @@ def main(argv):
             scenes.append(a)
             i += 1
     if len(scenes) != 2:
-        print("usage: diff_scenes.py <before.scene> <after.scene> "
-              "[--eps <eps>] [--time <t>] [--show-unchanged] "
-              "[--by-name]", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
     for scene in scenes:
         if not os.path.exists(scene):

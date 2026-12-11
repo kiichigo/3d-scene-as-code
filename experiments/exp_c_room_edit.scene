@@ -1,0 +1,76 @@
+// Experiment C: partial edit of examples/room.scene by import +
+// override (the original example and lib/ are unchanged).
+//
+// Edits:
+// 1. Bookshelf rows 4 -> 5. The row count is not a room() parameter
+//    (it is fixed inside lib/room.scene), so the shelf set is
+//    removed by provenance path and replaced with a bookshelf(...)
+//    of the same outer size (1.2 x 0.32 x 1.8) and 5 rows, placed
+//    with the same transform the room used (against the -X wall,
+//    front facing +X).
+// 2. Chair1 moved toward the window side. The room has walls only
+//    at -Z (back wall, behind the desk) and -X (side wall, behind
+//    the bookshelf); no window is modelled. The wall-less sides are
+//    therefore +Z and +X, and +Z (opposite the back wall / away
+//    from the desk) is taken as the window side here. room()'s
+//    chair1_shift parameter moves chair1 in +Z, so +1.0 m takes it
+//    from z = -0.75 to z = +0.25, clear of the desk, chair2 and the
+//    bookshelf, still facing the desk.
+//
+// The interference asserts from examples/room.scene are kept
+// verbatim, except that the bookshelf set is the replacement set.
+// Extra asserts pin down that the two edits actually happened.
+
+import "../lib/room.scene";
+
+scene {
+  // chair1 shifted +1.0 m in +Z (window side, opposite the -Z wall)
+  let r = room(1.0);
+
+  // replacement bookshelf: same placement/size as in lib/room.scene,
+  // rows 4.0 -> 5.0
+  let shelf_c = bookshelf(1.2, 0.32, 1.8, 5.0);
+  let shelf_parts = instances_prefix(
+    mat4_translation(vec3(-2.3, 0.0, 0.6))
+      * mat4_rotation_y(pi * 0.5) * shelf_c.parts,
+    "shelf");
+
+  let parts = instances_without_path(r.parts, "shelf") + shelf_parts;
+  instance parts;
+
+  // --- original asserts from examples/room.scene ---
+  assert "desk vs chairs: no interference"
+    instances_penetration(r.desk_parts, r.chair_parts) <= 0.0;
+  assert "desk vs bookshelf: no interference"
+    instances_penetration(r.desk_parts, shelf_parts) <= 0.0;
+  assert "chairs vs bookshelf: no interference"
+    instances_penetration(r.chair_parts, shelf_parts) <= 0.0;
+  assert "furniture vs walls: no interference"
+    instances_penetration(
+      r.desk_parts + r.chair_parts + shelf_parts, r.walls) <= 0.0;
+  assert "furniture vs floor/rug: contact only"
+    instances_penetration(
+      r.desk_parts + r.chair_parts + shelf_parts, r.floor)
+      <= 0.011;
+  assert "no overlap flag desk/chairs"
+    !instances_overlap(r.desk_parts, r.chair_parts);
+
+  // --- asserts that the edits took effect ---
+  // 5 rows => 6 boards (bottom of each row + top) and 5*6 books
+  assert "bookshelf has 5 rows (boards)"
+    instances_count_shape(shelf_parts, "shelf_board") == 6.0;
+  assert "bookshelf has 5 rows (books)"
+    instances_count_shape(shelf_parts, "book") == 30.0;
+  assert "bookshelf outer height unchanged"
+    abs(instances_bounds_max(shelf_parts).y - 1.8) < 0.0001;
+  // chair1 still exists as a whole chair and now sits on the +Z
+  // (window) side of the room centre; originally its max z was
+  // -0.525, now its min z is +0.025
+  assert "chair1 intact"
+    instances_count_path(r.chair_parts, "chairs/chair1") == 13.0;
+  assert "chair1 moved to window side (+Z)"
+    instances_bounds_min(
+      instances_filter_path(r.chair_parts, "chairs/chair1")).z > 0.0;
+
+  output instances_count(parts);
+}

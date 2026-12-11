@@ -27,7 +27,7 @@ class Token:
 KEYWORDS = {
     "compound", "scene", "let", "return", "if", "else",
     "true", "false", "instance", "output", "assert", "for", "in", "range",
-    "collect", "import", "splats",
+    "collect", "import", "splats", "fold",
 }
 
 MULTI_SYMS = ["->", "<=", ">=", "==", "!=", "&&", "||"]

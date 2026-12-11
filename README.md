@@ -50,6 +50,12 @@ python3 tools/export_usd.py examples/pendulum.scene --frames 96 --dt 0.0416667
 # USDエクスポートの検証（生成USDAと数値出力の一致。実レンダラ確認ではない）
 python3 tests/test_export_usd.py
 
+# 状態を持つシミュレーション（v0.11）: fold＋チェックポイントキャッシュ
+python3 dcc.py run examples/double_pendulum.scene --time 10 --sim-stats
+python3 dcc.py run examples/double_pendulum.scene --frames 192 --dt 0.0416667
+python3 tools/preview_gif.py examples/double_pendulum.scene --frames 192 --dt 0.0416667
+python3 tests/test_sim_cache.py
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply
@@ -88,6 +94,11 @@ scene {
 - `instances_one("leg", m)` で単一、`a + b` でマージ、
   `mat4 * instances` で全体変換、`collect i in range(n) { ... }` で
   繰り返し配置をマージ、`instances_count(x)` で個数。
+  状態遷移は `fold i in range(steps) from 初期状態 as state
+  checkpoint 240 { 次状態 }`（v0.11）：状態はコンパウンド出力
+  ポートの束で持ち、stepコンパウンドが S(t)→S(t+dt) の純粋関数。
+  チェックポイント間隔ごとに状態をキャッシュし、任意時刻の評価や
+  フレーム連続評価で開始から再計算しない
   問い合わせ：`instances_filter(x, "leg")`（形状名で絞った部分集合）、
   `instances_count_shape(x, "leg")`（形状名ごとの個数）、
   `instances_bounds_min/max(x)`（AABBの両コーナー。生成形状そのもの
@@ -109,7 +120,9 @@ scene {
 - 出力は機械可読な行形式（`instance [name] <16 floats>` 等）で、
   数値アサーションで検証できる。フレーム列評価では
   `frame <i> t=<t>` 行が各フレームの前に出る
-- 実例：`examples/splats.scene`（色勾配球・木・雲・暖色球の
+- 実例：`examples/double_pendulum.scene`（二重振り子の数値積分。
+  初期値が0.001違う2基のカオス的発散、エネルギー保存と決定性を
+  assert）、`examples/splats.scene`（色勾配球・木・雲・暖色球の
   手続き的ガウシアン。プレビューPNGと3DGS形式PLYへ出せる）、
   `examples/pendulum.scene`（振り子列の波。時間入力と
   アニメーションGIF）、
@@ -129,7 +142,8 @@ scene {
 - `dcc.py` — ドライバ（IR生成→opt→llc→clang、ビルドキャッシュ付き）
 - `runtime/runtime.c` — 実行時出力
 - `lib/` — 共通部品ライブラリ（segment / stairs / spiral_stairs /
-  landing_stairs / chair / desk / pendulum / splats）。importして使う
+  landing_stairs / chair / desk / pendulum / splats /
+  double_pendulum）。importして使う
 - `examples/` — サンプルシーン（lib/ の部品を合成する側）
 - `experiments/` — 記述しやすさ実験の成果物（本棚、椅子への追加）
 - `tests/` — テストハーネスとケース

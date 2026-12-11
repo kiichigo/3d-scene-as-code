@@ -1,0 +1,21 @@
+// fold: pure state transition. Scalar accumulator, a state bundle
+// (compound output ports, checkpointed), and an instances accumulator.
+compound state2(x: f32, v: f32) -> (x: f32, v: f32) { return (x, v); }
+compound step2(x: f32, v: f32) -> (x: f32, v: f32) {
+  return (x + v, v + 1.0);
+}
+scene {
+  let total = fold i in range(10.0) from 0.0 as acc { acc + i };
+  output total;
+  let s = fold i in range(4.0) from state2(1.0, 2.0) as state checkpoint 2 {
+    step2(state.x, state.v)
+  };
+  output s.x;
+  output s.v;
+  let parts = fold i in range(3.0) from instances_empty() as acc {
+    acc + instances_one("cell", mat4_translation(vec3(i, 0.0, 0.0)))
+  };
+  output instances_count(parts);
+  let none = fold i in range(0.0) from 7.0 as acc { acc + 1.0 };
+  assert "zero steps keep initial state" none == 7.0;
+}

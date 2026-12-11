@@ -1,0 +1,63 @@
+// Double pendulum by numerical integration (v0.11): the state
+// transition S(t + dt) = step(S(t), dt) is a pure compound, applied
+// with `fold` from the initial state. There is no closed form, so
+// unlike examples/pendulum.scene the motion really is integrated
+// (fixed-step RK4, dt = 1/240, checkpoint cache every 240 steps).
+//
+// Two pendulums whose initial theta2 differs by 0.001 rad start
+// together and diverge chaotically. Evaluating frame after frame
+// reuses cached states instead of re-integrating from t = 0;
+// try:  python3 dcc.py run examples/double_pendulum.scene \
+//         --frames 192 --dt 0.0416667 --sim-stats
+// Animated preview: python3 tools/preview_gif.py \
+//         examples/double_pendulum.scene --frames 192 --dt 0.0416667
+import "../lib/double_pendulum.scene";
+import "../lib/segment.scene";
+
+scene(t: f32) {
+  let pivot_h = 2.3;
+  let l1 = 0.9;
+  let l2 = 0.9;
+  let m1 = 1.0;
+  let m2 = 1.0;
+  let theta10 = 2.2;
+  let theta20 = 2.8;
+
+  // support frame
+  let post_l = instances_one("frame",
+    mat4_translation(vec3(-2.3, pivot_h * 0.5, 0.0))
+      * mat4_scale(vec3(0.06, pivot_h, 0.06)));
+  let post_r = instances_one("frame",
+    mat4_translation(vec3(2.3, pivot_h * 0.5, 0.0))
+      * mat4_scale(vec3(0.06, pivot_h, 0.06)));
+  let bar = segment(vec3(-2.3, pivot_h, 0.0),
+                    vec3(2.3, pivot_h, 0.0), 0.05, 0.05, 0.0);
+  instance post_l + post_r + instances_one("frame", bar.m);
+
+  let a = double_pendulum_at(t, l1, l2, m1, m2,
+                             theta10, 0.0, theta20, 0.0,
+                             vec3(-1.15, pivot_h, 0.0));
+  let b = double_pendulum_at(t, l1, l2, m1, m2,
+                             theta10, 0.0, theta20 + 0.001, 0.0,
+                             vec3(1.15, pivot_h, 0.0));
+  instance a.parts + b.parts;
+
+  // determinism: the same evaluation again (served from the
+  // checkpoint cache) must reproduce the state exactly
+  let a_again = double_pendulum_at(t, l1, l2, m1, m2,
+                                   theta10, 0.0, theta20, 0.0,
+                                   vec3(-1.15, pivot_h, 0.0));
+  assert "deterministic state" a.theta1 == a_again.theta1
+                             && a.theta2 == a_again.theta2
+                             && a.omega1 == a_again.omega1
+                             && a.omega2 == a_again.omega2;
+
+  // RK4 at dt = 1/240 keeps total energy nearly constant
+  let e0 = double_pendulum_energy(theta10, 0.0, theta20, 0.0,
+                                  l1, l2, m1, m2);
+  assert "energy conserved (a)" abs(a.energy - e0.energy) < 0.01;
+  assert "part count" instances_count(a.parts + b.parts) == 8.0;
+  output a.theta1;
+  output a.theta2;
+  output a.energy;
+}

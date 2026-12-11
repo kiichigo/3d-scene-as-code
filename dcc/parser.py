@@ -33,6 +33,12 @@ Grammar (v0.6):
               | '(' expr ')'
               | 'if' expr '{' expr '}' 'else' '{' expr '}'
               | 'collect' IDENT 'in' 'range' '(' expr ')' '{' block_body '}'
+              | 'fold' IDENT 'in' 'range' '(' expr ')' 'from' expr
+                'as' IDENT ('checkpoint' NUMBER)? '{' block_body '}'
+                -- state transition fold (v0.11): body maps the
+                   accumulator `state` (and step index) to the next
+                   state; optional checkpoint interval (in steps)
+                   enables the runtime state cache
               | '{' block_body '}'
               | STRING   (only as shape name in instances_one("leg", m))
   block_body := ('let' ... ';')* expr
@@ -77,6 +83,16 @@ class Parser:
         t = self.next()
         if t.kind != "ident" or t.text != kw:
             self.error(f"expected '{kw}', got '{t.text or 'end of file'}'", t)
+        return t
+
+    def expect_word(self, word):
+        # Contextual keyword (from / as / checkpoint): not reserved
+        # globally, so existing code may still use them as names.
+        t = self.next()
+        if t.kind != "ident" or t.text != word:
+            self.error(
+                f"expected '{word}' in fold expression, "
+                f"got '{t.text or 'end of file'}'", t)
         return t
 
     def expect_ident(self, what="identifier"):
@@ -355,6 +371,32 @@ class Parser:
                 body = self.parse_block_body(t)
                 self.expect_sym("}")
                 return A.Collect(t.line, t.col, None, var.text, count, body)
+            if t.text == "fold":
+                var = self.expect_ident("loop variable")
+                self.expect_keyword("in")
+                self.expect_keyword("range")
+                self.expect_sym("(")
+                count = self.parse_expr()
+                self.expect_sym(")")
+                self.expect_word("from")
+                initial = self.parse_expr()
+                self.expect_word("as")
+                state_var = self.expect_ident("state variable")
+                checkpoint = None
+                if (self.peek().kind == "ident"
+                        and self.peek().text == "checkpoint"):
+                    self.next()
+                    num = self.next()
+                    if num.kind != "number":
+                        self.error(
+                            "expected a step interval number after "
+                            f"'checkpoint', got '{num.text}'", num)
+                    checkpoint = float(num.text)
+                self.expect_sym("{")
+                body = self.parse_block_body(t)
+                self.expect_sym("}")
+                return A.Fold(t.line, t.col, None, var.text, count,
+                              initial, state_var.text, checkpoint, body)
             if t.text in KEYWORDS:
                 self.error(f"unexpected keyword '{t.text}' in expression", t)
             if self.peek().kind == "sym" and self.peek().text == "(":

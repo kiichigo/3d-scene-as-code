@@ -1,0 +1,14 @@
+// Single pendulum by RK4 integration vs the closed-form compound:
+// small amplitude, so they must agree closely; energy must not drift.
+import "../../lib/double_pendulum.scene";
+import "../../lib/pendulum.scene";
+scene {
+  let num = pendulum_numeric_at(2.0, 1.0, 0.2, 0.0, vec3(0.0, 1.6, 0.0));
+  let closed = pendulum(2.0, 1.0, 0.2, 0.0, vec3(0.0, 1.6, 0.0));
+  assert "numeric matches closed form"
+    abs(num.theta - closed.angle) < 0.001;
+  let e0 = 0.0 - 9.81 * cos(0.2);
+  assert "energy conserved" abs(num.energy - e0) < 0.0001;
+  output num.theta;
+  output instances_count(num.parts);
+}

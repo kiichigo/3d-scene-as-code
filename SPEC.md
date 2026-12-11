@@ -47,6 +47,8 @@ primary    := NUMBER | 'true' | 'false'
               | '(' expr ')'
               | 'if' expr '{' expr '}' 'else' '{' expr '}'
               | 'collect' IDENT 'in' 'range' '(' expr ')' '{' block_body '}'
+              | 'fold' IDENT 'in' 'range' '(' expr ')' 'from' expr
+                'as' IDENT ('checkpoint' NUMBER)? '{' block_body '}'
               | '{' block_body '}'
               | STRING   // instances_one の形状名としてのみ
 block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし）
@@ -80,6 +82,21 @@ block_body := ('let' ... ';')* expr      // 最後に式（セミコロンなし
   （assert は scene 専用）。呼び出し側の責任で、必要なら scene 側で
   assert するか、出力ポートに検証用の値を返して確認する。
 - `for i in range(n) { ... }` は scene 専用文で、本体に scene 文を書く。
+- `fold i in range(n) from 初期値 as state { 次の値 }`：状態遷移の
+  畳み込み（v0.11）。本体は現在の状態 `state` とステップ番号 `i`
+  から次の状態を返す式（let束縛を前置できる）で、型は初期値と
+  同じでなければならない。状態の束はコンパウンドの出力ポートで
+  表す（初期状態用とstep用で別コンパウンドでも、出力ポートの
+  名前・型・順序が一致すればよい）。`collect` が「各反復の値を
+  マージする写像」なのに対し、fold は「状態を次へ渡す遷移」。
+  n の意味論は collect と同じ（i < n の間、非整数は切り上げ回数）。
+  `checkpoint K`（K は正の整数ステップ数）を付けると、K ステップ
+  ごとに状態がランタイムのチェックポイントキャッシュに保存され、
+  同じ初期状態・パラメータでより大きい n を評価するとき、最も
+  近いキャッシュ状態から再開して残りだけ計算する。キャッシュ
+  できる状態と、本体が捕捉するパラメータは数値型
+  （f32/bool/vec3/mat4 とその束）のみ。結果はキャッシュの有無で
+  ビット単位まで一致する。
 
 ### 型と演算
 
@@ -198,6 +215,34 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
 コンパウンドへは通常の f32 引数として渡す。静的シーン
 （`scene { ... }`）は時刻指定を受けても無視する。
 
+閉形式で書けない運動は、固定刻み dt の状態遷移を fold で回す：
+
+```text
+compound double_pendulum_at(t: f32, ...) -> (...) {
+  let dt = 0.004166667;
+  let steps = max(0.0, floor(t / dt + 0.001));
+  let s = fold i in range(steps)
+      from double_pendulum_state(theta10, 0.0, theta20, 0.0)
+      as state checkpoint 240 {
+    double_pendulum_step(state.theta1, state.omega1,
+                         state.theta2, state.omega2, dt, ...)
+  };
+  // s が時刻 floor(t/dt)*dt の状態（ステップ間の補間はしない）
+}
+```
+
+任意時刻の評価は素朴には開始から steps 回の遷移が要るが、
+`checkpoint` 付き fold は途中状態をキャッシュする：同じプロセス内
+では直前評価の最終状態も保持されるため、フレームを順に評価すると
+各フレームは新しいステップだけ計算する。別プロセスでも
+チェックポイント間隔ごとの状態がディスクキャッシュ
+（環境変数 `DCC_SIM_CACHE_DIR`、既定 `build/sim-cache`）から
+再利用される。キャッシュキーはプログラム内容・初期状態・本体が
+捕捉するパラメータ値（dt 等）を含むので、プログラムやパラメータを
+変えると自動で無効化される。`--sim-stats` で再計算ステップ数を
+stderr に表示、`--no-sim-cache`（または環境変数
+`DCC_SIM_CACHE=off`）でキャッシュを切って比較できる。
+
 ## 組み込み関数
 
 ```text
@@ -311,6 +356,27 @@ compound splat_tree(height: f32, foliage_count: f32, seed: f32)
     -> (parts: splats, top_y: f32)
     // 幹＋葉blob3つの様式化した木。基部が原点
 
+// lib/double_pendulum.scene — 数値積分の振り子（RK4、dt=1/240、
+// checkpoint 240）。状態は出力ポートの束、step は純粋関数。
+// 時刻 t の状態は floor(t/dt) ステップ後の状態（補間なし、t>=0）
+compound pendulum_numeric_at(t: f32, length: f32, theta0: f32,
+                             omega0: f32, pivot: vec3)
+    -> (parts: instances, bob: vec3, theta: f32, omega: f32,
+        energy: f32)
+    // 単振り子の数値積分。energy は単位質量あたり
+compound double_pendulum_at(t: f32, l1: f32, l2: f32,
+                            m1: f32, m2: f32,
+                            theta10: f32, omega10: f32,
+                            theta20: f32, omega20: f32, pivot: vec3)
+    -> (parts: instances, theta1: f32, omega1: f32,
+        theta2: f32, omega2: f32, energy: f32,
+        bob1: vec3, bob2: vec3)
+    // 二重振り子。parts は rod1/bob1/rod2/bob2
+compound double_pendulum_energy(theta1: f32, omega1: f32,
+                                theta2: f32, omega2: f32,
+                                l1: f32, l2: f32, m1: f32, m2: f32)
+    -> (energy: f32)
+
 // lib/pendulum.scene — 振り子（閉形式）。揺れ面は X-Y、pivot は吊り点。
 // angle = amplitude * cos(sqrt(9.81/length) * t + phase)
 compound pendulum(t: f32, length: f32, amplitude: f32, phase: f32,
@@ -373,6 +439,11 @@ python3 tools/preview_iso.py examples/chair.scene -o build/chair_iso.png
 
 # アニメーションGIFプレビュー
 python3 tools/preview_gif.py examples/pendulum.scene
+
+# シミュレーション（二重振り子）: 任意時刻評価とキャッシュ統計
+python3 dcc.py run examples/double_pendulum.scene --time 10 --sim-stats
+python3 dcc.py run examples/double_pendulum.scene --time 10.5 --sim-stats
+python3 tools/preview_gif.py examples/double_pendulum.scene --frames 192 --dt 0.0416667
 
 # USD（USDAテキスト）エクスポート。既定の出力先は build/<シーン名>.usda
 python3 tools/export_usd.py examples/stairs.scene
@@ -458,6 +529,7 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 
 - 整数型、文字列型（形状名リテラル以外）、配列型
 - ミューテーション（再代入）、while ループ、再帰
+  （状態遷移は fold で書く。履歴全体を返す scan は無い）
 - ジオメトリ（頂点）操作。部品は形状名＋トランスフォームのみ
 - 乱数（決定的評価）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）

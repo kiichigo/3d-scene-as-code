@@ -1,0 +1,4 @@
+scene {
+  let x = fold i in range(3.0) from 0.0 as acc checkpoint 0 { acc + i };
+  output x;
+}

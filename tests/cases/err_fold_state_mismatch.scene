@@ -1,0 +1,8 @@
+compound state_a(x: f32, v: f32) -> (x: f32, v: f32) { return (x, v); }
+compound state_b(x: f32, w: f32) -> (x: f32, w: f32) { return (x, w); }
+scene {
+  let s = fold i in range(3.0) from state_a(0.0, 0.0) as state {
+    state_b(state.x, state.v)
+  };
+  output s.x;
+}

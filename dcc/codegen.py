@@ -143,6 +143,18 @@ class Codegen:
             "declare float @rt_splats_count(ptr)",
             "declare void @rt_splats_bounds(ptr, ptr, ptr)",
             "declare void @rt_splats_emit(ptr)",
+            # simulation checkpoint cache (v0.11): lookup fills the
+            # state buffer with the nearest cached state at or before
+            # the target step and returns that step (0 = start over);
+            # store_maybe records interval checkpoints; remember keeps
+            # the exact final state in memory for continuous evaluation.
+            "declare i64 @rt_sim_cache_lookup(ptr, ptr, i64, ptr, ptr, "
+            "i64, float, i64)",
+            "declare void @rt_sim_cache_store_maybe(ptr, ptr, i64, ptr, "
+            "ptr, i64, float, i64)",
+            "declare void @rt_sim_cache_remember(ptr, ptr, i64, ptr, "
+            "ptr, i64, float)",
+            "declare void @rt_sim_record_steps(float, i64)",
             "",
         ]
         for name, text in self.string_globals:
@@ -382,6 +394,8 @@ class Codegen:
             return self.gen_if(fb, expr, env)
         if isinstance(expr, A.Collect):
             return self.gen_collect(fb, expr, env)
+        if isinstance(expr, A.Fold):
+            return self.gen_fold(fb, expr, env)
         if isinstance(expr, A.Block):
             inner = dict(env)
             for stmt in expr.stmts:
@@ -461,6 +475,205 @@ class Codegen:
             f"  br i1 {cmpv}, label %{body_label}, label %{exit_label}")
         result = fb.fresh("collect")
         fb.emit(f"{result} = load ptr, ptr {acc_slot}")
+        return result
+
+    # ---- fold / simulation checkpoints (v0.11) ----
+    def ir_type_of(self, ty):
+        if isinstance(ty, tuple):
+            return self.struct_ir_type(self.compounds[ty[1]])
+        return IR_TYPE[ty]
+
+    def state_size(self, ty):
+        """Serialized size of a cacheable (numeric) value, in bytes."""
+        if ty in ("f32", "bool"):
+            return 4
+        if ty == "vec3":
+            return 12
+        if ty == "mat4":
+            return 64
+        if isinstance(ty, tuple):
+            comp = self.compounds[ty[1]]
+            return sum(self.state_size(p.ty) for p in comp.outputs)
+        raise AssertionError(f"not cacheable: {ty}")
+
+    def serialize(self, fb, value, ty, buf, offset):
+        """Store a numeric value into buf+offset; returns next offset."""
+        def slot_ptr(off):
+            p = fb.fresh("sp")
+            fb.emit(f"{p} = getelementptr i8, ptr {buf}, i64 {off}")
+            return p
+
+        if ty == "f32":
+            fb.emit(f"store float {value}, ptr {slot_ptr(offset)}")
+            return offset + 4
+        if ty == "bool":
+            t = fb.fresh("b")
+            fb.emit(f"{t} = zext i1 {value} to i32")
+            fb.emit(f"store i32 {t}, ptr {slot_ptr(offset)}")
+            return offset + 4
+        if ty in ("vec3", "mat4"):
+            n = 3 if ty == "vec3" else 16
+            for i in range(n):
+                e = self.extract_n(fb, value, i, n)
+                fb.emit(f"store float {e}, ptr {slot_ptr(offset)}")
+                offset += 4
+            return offset
+        if isinstance(ty, tuple):
+            comp = self.compounds[ty[1]]
+            for i, port in enumerate(comp.outputs):
+                t = fb.fresh("port")
+                fb.emit(f"{t} = extractvalue "
+                        f"{self.struct_ir_type(comp)} {value}, {i}")
+                offset = self.serialize(fb, t, port.ty, buf, offset)
+            return offset
+        raise AssertionError(f"not cacheable: {ty}")
+
+    def deserialize(self, fb, ty, buf, offset):
+        """Load a numeric value from buf+offset; returns (value, offset)."""
+        def slot_ptr(off):
+            p = fb.fresh("sp")
+            fb.emit(f"{p} = getelementptr i8, ptr {buf}, i64 {off}")
+            return p
+
+        if ty == "f32":
+            t = fb.fresh("ld")
+            fb.emit(f"{t} = load float, ptr {slot_ptr(offset)}")
+            return t, offset + 4
+        if ty == "bool":
+            t = fb.fresh("ld")
+            fb.emit(f"{t} = load i32, ptr {slot_ptr(offset)}")
+            b = fb.fresh("b")
+            fb.emit(f"{b} = icmp ne i32 {t}, 0")
+            return b, offset + 4
+        if ty in ("vec3", "mat4"):
+            n = 3 if ty == "vec3" else 16
+            comps = []
+            for _ in range(n):
+                t = fb.fresh("ld")
+                fb.emit(f"{t} = load float, ptr {slot_ptr(offset)}")
+                comps.append(t)
+                offset += 4
+            if ty == "vec3":
+                return self.build_vec3(fb, comps), offset
+            return self.build_mat4(fb, comps), offset
+        if isinstance(ty, tuple):
+            comp = self.compounds[ty[1]]
+            agg = "poison"
+            for i, port in enumerate(comp.outputs):
+                v, offset = self.deserialize(fb, port.ty, buf, offset)
+                t = fb.fresh("ret")
+                fb.emit(f"{t} = insertvalue {self.struct_ir_type(comp)} "
+                        f"{agg}, {IR_TYPE[port.ty]} {v}, {i}")
+                agg = t
+            return agg, offset
+        raise AssertionError(f"not cacheable: {ty}")
+
+    def gen_fold(self, fb, expr, env):
+        """fold i in range(n) from initial as state [checkpoint K] { body }
+
+        Pure state transition: the accumulator slot holds S(i), each
+        iteration replaces it with body(S(i), i). With a checkpoint
+        interval, the runtime cache is consulted before the loop: the
+        nearest cached state at or before the target step (keyed by
+        program hash + fold site + initial state + captured parameter
+        values) becomes the starting point, interval states are stored
+        along the way, and the exact final state is remembered in
+        memory so continuous evaluation (frame after frame) only
+        computes the new steps. Resuming is bitwise identical to
+        computing from step 0: the same f32 operations in the same
+        order, just fewer of them.
+        """
+        count = self.gen_expr(fb, expr.count, env)
+        initial = self.gen_expr(fb, expr.initial, env)
+        state_ty = expr.ty
+        acc_slot = fb.alloca(self.ir_type_of(state_ty), "fold_acc")
+        slot = fb.alloca("float", "loopvar")
+        checkpoint = expr.checkpoint
+        key_id = key_buf = key_len = init_buf = state_buf = None
+        state_len = 0
+        start_slot = None
+        if checkpoint is not None:
+            state_len = self.state_size(state_ty)
+            state_buf = fb.alloca(f"[{state_len} x i8]", "sim_state")
+            init_buf = fb.alloca(f"[{state_len} x i8]", "sim_initial")
+            self.serialize(fb, initial, state_ty, init_buf, 0)
+            self.serialize(fb, initial, state_ty, state_buf, 0)
+            key_len = sum(self.state_size(ty)
+                          for _, ty in expr.captured)
+            key_buf = fb.alloca(f"[{max(key_len, 1)} x i8]", "sim_key")
+            offset = 0
+            for name, ty in expr.captured:
+                offset = self.serialize(fb, env[name], ty, key_buf, offset)
+            sig = ",".join(
+                f"{p.name}:{p.ty}"
+                for p in self.compounds[state_ty[1]].outputs) \
+                if isinstance(state_ty, tuple) else state_ty
+            key_id = self.string_global(
+                f"sim:{self.program.cache_key}:{expr.line}:{expr.col}:"
+                f"{sig}:{checkpoint}")
+            start_slot = fb.alloca("i64", "sim_start")
+            start = fb.fresh("simstart")
+            fb.emit(
+                f"{start} = call i64 @rt_sim_cache_lookup(ptr {key_id}, "
+                f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
+                f"ptr {state_buf}, i64 {state_len}, float {count}, "
+                f"i64 {checkpoint})")
+            fb.emit(f"store i64 {start}, ptr {start_slot}")
+            start_f = fb.fresh("simstartf")
+            fb.emit(f"{start_f} = sitofp i64 {start} to float")
+            fb.emit(f"store float {start_f}, ptr {slot}")
+            resumed, _ = self.deserialize(fb, state_ty, state_buf, 0)
+            fb.emit(f"store {self.ir_type_of(state_ty)} {resumed}, "
+                    f"ptr {acc_slot}")
+        else:
+            fb.emit(f"store {self.ir_type_of(state_ty)} {initial}, "
+                    f"ptr {acc_slot}")
+            fb.emit(f"store float 0.0, ptr {slot}")
+        cond_label = fb.start_block()
+        fb.blocks[-2][1].append(f"  br label %{cond_label}")
+        cur = fb.fresh("i")
+        fb.emit(f"{cur} = load float, ptr {slot}")
+        cmpv = fb.fresh("cmp")
+        fb.emit(f"{cmpv} = fcmp olt float {cur}, {count}")
+        body_label = fb.start_block()
+        cond_block = fb.blocks[-2]
+        acc = fb.fresh("state")
+        fb.emit(f"{acc} = load {self.ir_type_of(state_ty)}, ptr {acc_slot}")
+        inner = dict(env)
+        inner[expr.var] = cur
+        inner[expr.state_var] = acc
+        body_val = self.gen_expr(fb, expr.body, inner)
+        fb.emit(f"store {self.ir_type_of(state_ty)} {body_val}, "
+                f"ptr {acc_slot}")
+        if checkpoint is not None:
+            self.serialize(fb, body_val, state_ty, state_buf, 0)
+            done_step = fb.fresh("simstep")
+            fb.emit(f"{done_step} = fadd float {cur}, 1.0")
+            fb.emit(
+                f"call void @rt_sim_cache_store_maybe(ptr {key_id}, "
+                f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
+                f"ptr {state_buf}, i64 {state_len}, "
+                f"float {done_step}, i64 {checkpoint})")
+        nxt = fb.fresh("inext")
+        fb.emit(f"{nxt} = fadd float {cur}, 1.0")
+        fb.emit(f"store float {nxt}, ptr {slot}")
+        fb.emit(f"br label %{cond_label}")
+        exit_label = fb.start_block()
+        cond_block[1].append(
+            f"  br i1 {cmpv}, label %{body_label}, label %{exit_label}")
+        result = fb.fresh("fold")
+        fb.emit(f"{result} = load {self.ir_type_of(state_ty)}, "
+                f"ptr {acc_slot}")
+        if checkpoint is not None:
+            self.serialize(fb, result, state_ty, state_buf, 0)
+            fb.emit(
+                f"call void @rt_sim_cache_remember(ptr {key_id}, "
+                f"ptr {key_buf}, i64 {key_len}, ptr {init_buf}, "
+                f"ptr {state_buf}, i64 {state_len}, float {count})")
+            start = fb.fresh("simstart")
+            fb.emit(f"{start} = load i64, ptr {start_slot}")
+            fb.emit(f"call void @rt_sim_record_steps(float {count}, "
+                    f"i64 {start})")
         return result
 
     def gen_binary(self, fb, expr, env):

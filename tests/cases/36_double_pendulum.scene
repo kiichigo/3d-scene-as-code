@@ -1,0 +1,18 @@
+// Double pendulum at t = 1 (240 RK4 steps, checkpoint cache on):
+// energy conservation and exact determinism across re-evaluation.
+import "../../lib/double_pendulum.scene";
+scene {
+  let a = double_pendulum_at(1.0, 0.9, 0.9, 1.0, 1.0,
+                             2.2, 0.0, 2.8, 0.0, vec3(0.0, 2.3, 0.0));
+  let b = double_pendulum_at(1.0, 0.9, 0.9, 1.0, 1.0,
+                             2.2, 0.0, 2.8, 0.0, vec3(0.0, 2.3, 0.0));
+  assert "deterministic" a.theta1 == b.theta1 && a.theta2 == b.theta2
+                      && a.omega1 == b.omega1 && a.omega2 == b.omega2;
+  let e0 = double_pendulum_energy(2.2, 0.0, 2.8, 0.0,
+                                  0.9, 0.9, 1.0, 1.0);
+  assert "energy conserved" abs(a.energy - e0.energy) < 0.001;
+  output a.theta1;
+  output a.theta2;
+  output a.energy;
+  output instances_count(a.parts);
+}

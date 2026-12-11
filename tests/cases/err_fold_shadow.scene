@@ -1,0 +1,5 @@
+scene {
+  let state = 1.0;
+  let x = fold i in range(3.0) from 0.0 as state { state + i };
+  output x;
+}

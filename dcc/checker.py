@@ -201,6 +201,10 @@ class Checker:
         elif isinstance(expr, A.Collect):
             yield from self._calls_in(expr.count)
             yield from self._calls_in(expr.body)
+        elif isinstance(expr, A.Fold):
+            yield from self._calls_in(expr.count)
+            yield from self._calls_in(expr.initial)
+            yield from self._calls_in(expr.body)
         elif isinstance(expr, A.Block):
             for s in expr.stmts:
                 yield from self._calls_in(s.expr)
@@ -428,12 +432,142 @@ class Checker:
                     f"value, got {type_name(body_ty)}",
                     expr.body.line, expr.body.col)
             return body_ty
+        if isinstance(expr, A.Fold):
+            return self._check_fold(expr, env)
         if isinstance(expr, A.Block):
             inner = dict(env)
             for stmt in expr.stmts:
                 self._check_let(stmt, inner)
             return self._check_expr(expr.expr, inner)
         raise AssertionError(f"unknown node {expr!r}")
+
+    # ---- fold: pure state transition S(i+1) = body(S(i), i) (v0.11) ----
+    def _struct_signature(self, ty):
+        """[(port name, port type)] for a compound-output struct type."""
+        comp = self.compounds[ty[1]]
+        return [(p.name, p.ty) for p in comp.outputs]
+
+    def _same_state_type(self, a, b):
+        # State bundles are structural: the initial state and the step
+        # compound are usually different compounds, but if their output
+        # ports agree in name/type/order the values are interchangeable.
+        if a == b:
+            return True
+        if isinstance(a, tuple) and isinstance(b, tuple):
+            return self._struct_signature(a) == self._struct_signature(b)
+        return False
+
+    def _is_cacheable_type(self, ty):
+        """Checkpoint states / captured parameters must serialize to
+        plain bytes: numbers, bools, vectors, matrices, and structs of
+        those. instances/splats are runtime lists and cannot."""
+        if ty in ("f32", "bool", "vec3", "mat4"):
+            return True
+        if isinstance(ty, tuple):
+            return all(self._is_cacheable_type(t)
+                       for _, t in self._struct_signature(ty))
+        return False
+
+    def _free_vars(self, expr, bound, env, out):
+        """Names from env that expr reads, in first-appearance order.
+        These are the fold body's captured parameters; with the initial
+        state they form the checkpoint cache key."""
+        if isinstance(expr, A.Var):
+            if (expr.name in env and expr.name not in bound
+                    and expr.name not in out):
+                out.append(expr.name)
+        elif isinstance(expr, A.Call):
+            for a in expr.args:
+                self._free_vars(a, bound, env, out)
+        elif isinstance(expr, A.Binary):
+            self._free_vars(expr.lhs, bound, env, out)
+            self._free_vars(expr.rhs, bound, env, out)
+        elif isinstance(expr, A.Unary):
+            self._free_vars(expr.expr, bound, env, out)
+        elif isinstance(expr, A.Field):
+            self._free_vars(expr.obj, bound, env, out)
+        elif isinstance(expr, A.If):
+            self._free_vars(expr.cond, bound, env, out)
+            self._free_vars(expr.then, bound, env, out)
+            self._free_vars(expr.els, bound, env, out)
+        elif isinstance(expr, A.Collect):
+            self._free_vars(expr.count, bound, env, out)
+            self._free_vars(expr.body, bound | {expr.var}, env, out)
+        elif isinstance(expr, A.Fold):
+            self._free_vars(expr.count, bound, env, out)
+            self._free_vars(expr.initial, bound, env, out)
+            self._free_vars(expr.body,
+                            bound | {expr.var, expr.state_var}, env, out)
+        elif isinstance(expr, A.Block):
+            inner = set(bound)
+            for stmt in expr.stmts:
+                self._free_vars(stmt.expr, inner, env, out)
+                inner.update(stmt.names)
+            self._free_vars(expr.expr, inner, env, out)
+
+    def _check_fold(self, expr, env):
+        count_ty = self._check_expr(expr.count, env)
+        if count_ty != "f32":
+            raise CompileError(
+                f"fold range() count must be f32, got "
+                f"{type_name(count_ty)}",
+                expr.count.line, expr.count.col)
+        for name, what in ((expr.var, "fold variable"),
+                           (expr.state_var, "fold state variable")):
+            if name in env:
+                raise CompileError(
+                    f"{what} '{name}' shadows an existing name",
+                    expr.line, expr.col)
+        if expr.var == expr.state_var:
+            raise CompileError(
+                f"fold step variable and state variable must differ, "
+                f"both are '{expr.var}'", expr.line, expr.col)
+        if expr.checkpoint is not None:
+            cp = expr.checkpoint
+            if cp < 1 or cp != int(cp):
+                raise CompileError(
+                    f"fold checkpoint interval must be a positive whole "
+                    f"number of steps, got {cp:g}",
+                    expr.line, expr.col)
+            expr.checkpoint = int(cp)
+        initial_ty = self._check_expr(expr.initial, env)
+        inner = dict(env)
+        inner[expr.var] = "f32"
+        inner[expr.state_var] = initial_ty
+        body_ty = self._check_expr(expr.body, inner)
+        if not self._same_state_type(initial_ty, body_ty):
+            raise CompileError(
+                f"fold body must return the next state with the same "
+                f"type as the initial state: initial is "
+                f"{type_name(initial_ty)}, body returns "
+                f"{type_name(body_ty)}"
+                + (" (state bundles must agree in output port "
+                   "names/types/order)"
+                   if isinstance(initial_ty, tuple)
+                   or isinstance(body_ty, tuple) else ""),
+                expr.body.line, expr.body.col)
+        if expr.checkpoint is not None:
+            if not self._is_cacheable_type(initial_ty):
+                raise CompileError(
+                    f"fold checkpoint state must be numeric "
+                    f"(f32/bool/vec3/mat4 or a state bundle of those), "
+                    f"got {type_name(initial_ty)}; instances/splats "
+                    f"cannot be checkpoint-cached",
+                    expr.initial.line, expr.initial.col)
+            captured = []
+            self._free_vars(expr.body, {expr.var, expr.state_var},
+                            env, captured)
+            for name in captured:
+                if not self._is_cacheable_type(env[name]):
+                    raise CompileError(
+                        f"fold checkpoint captures '{name}' of type "
+                        f"{type_name(env[name])}, which cannot enter "
+                        f"the checkpoint cache key; captured parameters "
+                        f"must be numeric (f32/bool/vec3/mat4 or a "
+                        f"bundle of those)",
+                        expr.line, expr.col)
+            expr.captured = [(name, env[name]) for name in captured]
+        return initial_ty
 
     def _check_shape_literal(self, func, arg):
         """Shape names are compile-time symbols: string literal only."""

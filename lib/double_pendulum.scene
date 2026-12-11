@@ -1,0 +1,197 @@
+// Library: numerically integrated pendulums (v0.11).
+//
+// Unlike lib/pendulum.scene (closed-form small-angle motion), these
+// compounds integrate the equations of motion with fixed-step RK4.
+// The state is a bundle of output ports (theta, omega, ...), the step
+// compound maps S(t) to S(t + dt) as a pure function, and `fold`
+// applies it step by step from the initial state:
+//
+//   fold i in range(steps) from initial as state checkpoint 240 {
+//     step(state.theta, state.omega, dt, ...)
+//   }
+//
+// The checkpoint clause lets the runtime cache states every 240 steps
+// (1 second at dt = 1/240), so evaluating an arbitrary time t does
+// not recompute from step 0 when a nearer state is cached. The state
+// at time t is the state after floor(t / dt) steps (t >= 0); there
+// is no interpolation between steps.
+import "segment.scene";
+
+// ---- single pendulum, numeric (compare lib/pendulum.scene) ----
+
+compound pendulum_state(theta: f32, omega: f32)
+    -> (theta: f32, omega: f32) {
+  return (theta, omega);
+}
+
+compound pendulum_deriv(theta: f32, omega: f32, length: f32)
+    -> (dtheta: f32, domega: f32) {
+  return (omega, 0.0 - (9.81 / length) * sin(theta));
+}
+
+compound pendulum_step(theta: f32, omega: f32, dt: f32, length: f32)
+    -> (theta: f32, omega: f32) {
+  let k1 = pendulum_deriv(theta, omega, length);
+  let k2 = pendulum_deriv(theta + 0.5 * dt * k1.dtheta,
+                          omega + 0.5 * dt * k1.domega, length);
+  let k3 = pendulum_deriv(theta + 0.5 * dt * k2.dtheta,
+                          omega + 0.5 * dt * k2.domega, length);
+  let k4 = pendulum_deriv(theta + dt * k3.dtheta,
+                          omega + dt * k3.domega, length);
+  return (theta + dt / 6.0 * (k1.dtheta + 2.0 * k2.dtheta
+                              + 2.0 * k3.dtheta + k4.dtheta),
+          omega + dt / 6.0 * (k1.domega + 2.0 * k2.domega
+                              + 2.0 * k3.domega + k4.domega));
+}
+
+// State after integrating from (theta0, omega0) to time t.
+// energy is per unit mass: 0.5*(L*omega)^2 - g*L*cos(theta).
+compound pendulum_numeric_at(t: f32, length: f32, theta0: f32,
+                             omega0: f32, pivot: vec3)
+    -> (parts: instances, bob: vec3, theta: f32, omega: f32,
+        energy: f32) {
+  let dt = 0.004166667;
+  let steps = max(0.0, floor(t / dt + 0.001));
+  let s = fold i in range(steps)
+      from pendulum_state(theta0, omega0) as state checkpoint 240 {
+    pendulum_step(state.theta, state.omega, dt, length)
+  };
+  let bob = pivot + vec3(length * sin(s.theta),
+                         0.0 - length * cos(s.theta), 0.0);
+  let rod = segment(pivot, bob, 0.02, 0.02, 0.0);
+  let parts = instances_one("rod", rod.m)
+            + instances_one("bob",
+                mat4_translation(bob)
+                  * mat4_scale(vec3(0.16, 0.16, 0.16)));
+  let energy = 0.5 * length * length * s.omega * s.omega
+             - 9.81 * length * cos(s.theta);
+  return (parts, bob, s.theta, s.omega, energy);
+}
+
+// ---- double pendulum (no closed form; integration is the point) ----
+
+compound double_pendulum_state(theta1: f32, omega1: f32,
+                               theta2: f32, omega2: f32)
+    -> (theta1: f32, omega1: f32, theta2: f32, omega2: f32) {
+  return (theta1, omega1, theta2, omega2);
+}
+
+compound double_pendulum_deriv(theta1: f32, omega1: f32,
+                               theta2: f32, omega2: f32,
+                               l1: f32, l2: f32, m1: f32, m2: f32)
+    -> (dtheta1: f32, domega1: f32, dtheta2: f32, domega2: f32) {
+  let g = 9.81;
+  let delta = theta1 - theta2;
+  let den = 2.0 * m1 + m2 - m2 * cos(2.0 * delta);
+  let alpha1 = (0.0 - g * (2.0 * m1 + m2) * sin(theta1)
+                - m2 * g * sin(theta1 - 2.0 * theta2)
+                - 2.0 * sin(delta) * m2
+                  * (omega2 * omega2 * l2
+                     + omega1 * omega1 * l1 * cos(delta)))
+             / (l1 * den);
+  let alpha2 = (2.0 * sin(delta)
+                * (omega1 * omega1 * l1 * (m1 + m2)
+                   + g * (m1 + m2) * cos(theta1)
+                   + omega2 * omega2 * l2 * m2 * cos(delta)))
+             / (l2 * den);
+  return (omega1, alpha1, omega2, alpha2);
+}
+
+// state + scale * derivative, for RK4 stages
+compound double_pendulum_add(theta1: f32, omega1: f32,
+                             theta2: f32, omega2: f32,
+                             dtheta1: f32, domega1: f32,
+                             dtheta2: f32, domega2: f32,
+                             scale: f32)
+    -> (theta1: f32, omega1: f32, theta2: f32, omega2: f32) {
+  return (theta1 + scale * dtheta1, omega1 + scale * domega1,
+          theta2 + scale * dtheta2, omega2 + scale * domega2);
+}
+
+compound double_pendulum_step(theta1: f32, omega1: f32,
+                              theta2: f32, omega2: f32,
+                              dt: f32,
+                              l1: f32, l2: f32, m1: f32, m2: f32)
+    -> (theta1: f32, omega1: f32, theta2: f32, omega2: f32) {
+  let k1 = double_pendulum_deriv(theta1, omega1, theta2, omega2,
+                                 l1, l2, m1, m2);
+  let s2 = double_pendulum_add(theta1, omega1, theta2, omega2,
+                               k1.dtheta1, k1.domega1,
+                               k1.dtheta2, k1.domega2, 0.5 * dt);
+  let k2 = double_pendulum_deriv(s2.theta1, s2.omega1,
+                                 s2.theta2, s2.omega2, l1, l2, m1, m2);
+  let s3 = double_pendulum_add(theta1, omega1, theta2, omega2,
+                               k2.dtheta1, k2.domega1,
+                               k2.dtheta2, k2.domega2, 0.5 * dt);
+  let k3 = double_pendulum_deriv(s3.theta1, s3.omega1,
+                                 s3.theta2, s3.omega2, l1, l2, m1, m2);
+  let s4 = double_pendulum_add(theta1, omega1, theta2, omega2,
+                               k3.dtheta1, k3.domega1,
+                               k3.dtheta2, k3.domega2, dt);
+  let k4 = double_pendulum_deriv(s4.theta1, s4.omega1,
+                                 s4.theta2, s4.omega2, l1, l2, m1, m2);
+  return (theta1 + dt / 6.0 * (k1.dtheta1 + 2.0 * k2.dtheta1
+                               + 2.0 * k3.dtheta1 + k4.dtheta1),
+          omega1 + dt / 6.0 * (k1.domega1 + 2.0 * k2.domega1
+                               + 2.0 * k3.domega1 + k4.domega1),
+          theta2 + dt / 6.0 * (k1.dtheta2 + 2.0 * k2.dtheta2
+                               + 2.0 * k3.dtheta2 + k4.dtheta2),
+          omega2 + dt / 6.0 * (k1.domega2 + 2.0 * k2.domega2
+                               + 2.0 * k3.domega2 + k4.domega2));
+}
+
+compound double_pendulum_energy(theta1: f32, omega1: f32,
+                                theta2: f32, omega2: f32,
+                                l1: f32, l2: f32, m1: f32, m2: f32)
+    -> (energy: f32) {
+  let g = 9.81;
+  let y1 = 0.0 - l1 * cos(theta1);
+  let y2 = y1 - l2 * cos(theta2);
+  let vx1 = l1 * omega1 * cos(theta1);
+  let vy1 = l1 * omega1 * sin(theta1);
+  let vx2 = vx1 + l2 * omega2 * cos(theta2);
+  let vy2 = vy1 + l2 * omega2 * sin(theta2);
+  let ke = 0.5 * m1 * (vx1 * vx1 + vy1 * vy1)
+         + 0.5 * m2 * (vx2 * vx2 + vy2 * vy2);
+  let pe = m1 * g * y1 + m2 * g * y2;
+  return ke + pe;
+}
+
+// State after integrating from the initial angles to time t.
+// parts: rod1/bob1/rod2/bob2 hanging from pivot in the X-Y plane.
+compound double_pendulum_at(t: f32, l1: f32, l2: f32,
+                            m1: f32, m2: f32,
+                            theta10: f32, omega10: f32,
+                            theta20: f32, omega20: f32,
+                            pivot: vec3)
+    -> (parts: instances, theta1: f32, omega1: f32,
+        theta2: f32, omega2: f32, energy: f32,
+        bob1: vec3, bob2: vec3) {
+  let dt = 0.004166667;
+  let steps = max(0.0, floor(t / dt + 0.001));
+  let s = fold i in range(steps)
+      from double_pendulum_state(theta10, omega10, theta20, omega20)
+      as state checkpoint 240 {
+    double_pendulum_step(state.theta1, state.omega1,
+                         state.theta2, state.omega2,
+                         dt, l1, l2, m1, m2)
+  };
+  let bob1 = pivot + vec3(l1 * sin(s.theta1),
+                          0.0 - l1 * cos(s.theta1), 0.0);
+  let bob2 = bob1 + vec3(l2 * sin(s.theta2),
+                         0.0 - l2 * cos(s.theta2), 0.0);
+  let rod1 = segment(pivot, bob1, 0.025, 0.025, 0.0);
+  let rod2 = segment(bob1, bob2, 0.025, 0.025, 0.0);
+  let parts = instances_one("rod1", rod1.m)
+            + instances_one("bob1",
+                mat4_translation(bob1)
+                  * mat4_scale(vec3(0.18, 0.18, 0.18)))
+            + instances_one("rod2", rod2.m)
+            + instances_one("bob2",
+                mat4_translation(bob2)
+                  * mat4_scale(vec3(0.18, 0.18, 0.18)));
+  let e = double_pendulum_energy(s.theta1, s.omega1,
+                                 s.theta2, s.omega2, l1, l2, m1, m2);
+  return (parts, s.theta1, s.omega1, s.theta2, s.omega2,
+          e.energy, bob1, bob2);
+}

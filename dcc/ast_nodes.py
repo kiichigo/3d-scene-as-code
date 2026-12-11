@@ -76,6 +76,23 @@ class Collect(Node):
 
 
 @dataclass
+class Fold(Node):
+    # fold i in range(n) from initial as state checkpoint 240 { next }
+    # Pure state transition S(i+1) = body(S(i), i): the accumulator is
+    # an ordinary value (often a compound-output struct bundling the
+    # state ports), never a mutable variable. `checkpoint` is an
+    # optional positive step interval at which the runtime caches the
+    # state, so evaluating a later time need not restart from step 0.
+    var: str = ""
+    count: object = None
+    initial: object = None
+    state_var: str = ""
+    checkpoint: object = None  # int step interval, or None
+    body: object = None
+    captured: list = field(default_factory=list)  # [(name, ty)] for cache key
+
+
+@dataclass
 class Block(Node):
     # { let x = ...; expr } -- scoped let bindings + final expression.
     stmts: list = field(default_factory=list)  # list[Let]
@@ -163,3 +180,7 @@ class Program:
     # Time is an explicit input to scene evaluation, never a global.
     scene_params: list = field(default_factory=list)
     scene_file: str = ""  # filled in by the loader
+    # Hash of all sources + compiler + runtime, filled in by the driver.
+    # Part of the simulation checkpoint cache key: editing the program
+    # (or the compiler/runtime) invalidates cached states.
+    cache_key: str = "dev"

@@ -1,0 +1,6 @@
+scene {
+  let p = fold i in range(3.0) from instances_empty() as acc checkpoint 2 {
+    acc + instances_one("cell", mat4_identity())
+  };
+  output instances_count(p);
+}

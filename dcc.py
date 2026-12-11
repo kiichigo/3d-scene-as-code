@@ -21,6 +21,20 @@ def _compile(src, base_dir, display_name):
     """Returns (ir_text, sources) where sources maps every file read
     (root + imports) to its text."""
     program, sources = load_source(src, base_dir, display_name)
+    # Simulation checkpoint cache key material: any edit to the scene,
+    # its imports, the compiler, or the runtime invalidates cached
+    # states (they were computed by different code).
+    h = hashlib.sha256()
+    for path in sorted(sources):
+        h.update(path.encode())
+        h.update(sources[path].encode())
+    for name in sorted(os.listdir(os.path.join(ROOT, "dcc"))):
+        if name.endswith(".py"):
+            with open(os.path.join(ROOT, "dcc", name), "rb") as f:
+                h.update(f.read())
+    with open(RUNTIME_C, "rb") as f:
+        h.update(f.read())
+    program.cache_key = h.hexdigest()[:16]
     Checker(program).check()
     return Codegen(program).generate(), sources
 
@@ -91,7 +105,8 @@ def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
 def main(argv):
     if len(argv) < 3 or argv[1] not in ("build", "run", "emit-ir"):
         print("usage: dcc.py (build|run|emit-ir) <scene-file> [-o <exe>] "
-              "[--time <t>] [--frames <n> --dt <dt>] [--summary]",
+              "[--time <t>] [--frames <n> --dt <dt>] [--summary] "
+              "[--sim-stats] [--no-sim-cache]",
               file=sys.stderr)
         return 2
     cmd, scene_file = argv[1], argv[2]
@@ -106,6 +121,9 @@ def main(argv):
             run_args += [opt, rest[rest.index(opt) + 1]]
     if "--summary" in rest:
         run_args.append("--summary")
+    for opt in ("--sim-stats", "--no-sim-cache"):
+        if opt in rest:
+            run_args.append(opt)
     with open(scene_file) as f:
         src = f.read()
     base_dir = os.path.dirname(os.path.abspath(scene_file))

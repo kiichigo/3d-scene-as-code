@@ -309,4 +309,70 @@ check(result["evaluations"]
 # not reach -- candidate assert failures are counted, not
 # part of feasibility, per the v1.27 schema note)
 
+# --- e2e: batch evaluation (v1.34) ---
+# One persistent --batch process pipelines candidate lists;
+# results must match the one-process-per-candidate path
+# exactly, and a candidate whose evaluation dies with a
+# runtime error is isolated (process restart) and recorded
+# as an evaluation error, not a search failure.
+batch_run = subprocess.run(
+    [exe, "--values-only", "--batch"],
+    input="chair_x=0 chair_z=0 chair_yaw=0\n"
+          "chair_x=99 chair_z=0 chair_yaw=0\n"
+          "\nquit\n",
+    capture_output=True, text=True)
+ends = [ln for ln in batch_run.stdout.splitlines()
+        if ln.startswith("batch-end ")]
+check(ends == ["batch-end 1", "batch-end 2", "batch-end 0"],
+      f"batch protocol rc sequence {ends}")
+check(batch_run.stdout.count("output dist_desired") == 2,
+      "rejected parameter does not evaluate")
+check(spec_error(lambda b: b.update(batch="yes")),
+      "non-boolean batch rejected")
+check(not spec_error(lambda b: b.update(batch=False)),
+      "batch false is valid")
+
+process_spec = json.loads(json.dumps(coarse))
+process_spec["batch"] = False
+process_result = search.run_search(
+    process_spec,
+    os.path.join(ROOT, "examples", "search_room.scene"))
+batch_result = search.run_search(
+    coarse, os.path.join(ROOT, "examples", "search_room.scene"))
+check(batch_result["best"]["params"]
+      == process_result["best"]["params"]
+      and batch_result["evaluations"]
+      == process_result["evaluations"]
+      and batch_result["best"]["objective"]
+      == process_result["best"]["objective"],
+      "batch and process paths agree exactly")
+check(batch_result["timing"]["evaluation_mode"] == "batch"
+      and batch_result["timing"]["batch_processes"] == 1,
+      "batch timing reports one process")
+check(process_result["timing"]["evaluation_mode"] == "process",
+      "process timing reports process mode")
+
+oob_scene = os.path.join(ROOT, "build", "search_oob.scene")
+with open(oob_scene, "w") as f:
+    f.write("scene(idx: i32 = 0 in [0, 10]) {\n"
+            "  let xs = [1.0, 2.0];\n"
+            "  output \"v\" xs[f32(idx)];\n"
+            "}\n")
+oob_spec = {
+    "scene": "build/search_oob.scene",
+    "params": {"idx": {"min": 0, "max": 5, "step": 1}},
+    "constraints": [{"output": "v", "op": ">=", "value": 0}],
+    "objective": {"terms": [{"output": "v", "weight": 1.0}]},
+}
+oob_result = search.run_search(oob_spec, oob_scene)
+check(oob_result["status"] == "feasible",
+      f"runtime-error candidates do not abort {oob_result}")
+check(oob_result["best"]["params"] == {"idx": 0},
+      "best survives erroring candidates")
+check(oob_result["evaluations"] == 6
+      and oob_result["evaluation_errors"] == 4,
+      "erroring candidates counted as evaluation errors")
+check(oob_result["timing"]["batch_processes"] >= 2,
+      "batch process restarted after runtime error")
+
 print(f"search tests: {passed} passed")

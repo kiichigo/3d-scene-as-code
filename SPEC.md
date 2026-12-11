@@ -3951,6 +3951,21 @@ python3 dcc.py run examples/scene_params.scene \
 # 評価するホスト（下記の数値探索）が、捨てる形状の印字に
 # 払わないため。--summary の個数は記録が残るので不変
 python3 dcc.py run examples/search_room.scene --values-only
+#
+# バッチ評価（v1.34）：--batch は1プロセスで多数の評価を
+# 受ける。stdin に1行1評価で name=value の列（空行は起動時の
+# 値＝既定値＋コマンドライン --param で評価。起動時の値は
+# 評価ごとに復元されるので候補同士は漏れない）、quit で終了。
+# 応答は通常の出力行の後に batch-end <rc> 行（rc は通常実行の
+# 終了コードと同じ：0、assert/require 失敗で1、パラメータ
+# 拒否で2。その評価は行われない）。評価中のランタイムエラーは
+# プロセスごと終了するので、ホストは batch-end の無い EOF を
+# 見て再起動する（数値探索はそうして候補を切り分ける）。
+# dcc_eval の再評価をサブプロセスのホストにも開いた形で、
+# 候補ごとのプロセス起動費用を払わないため
+printf 'chair_x=0 chair_z=0 chair_yaw=0\n\nquit\n' | \
+  python3 dcc.py run examples/search_room.scene \
+  --values-only --batch
 
 # 数値探索（v1.25、制作時探索）：探索対象パラメータと範囲・
 # 制約（名前付き output への不等式）・評価関数（名前付き
@@ -3958,7 +3973,12 @@ python3 dcc.py run examples/search_room.scene --values-only
 # パターン探索の局所精密化で解を求める。コンパイルは1回、
 # 候補評価は実行ファイルの --values-only 繰り返し。結果は
 # 機械可読 JSON（候補・制約充足と違反量・評価値・評価回数・
-# 停止理由）で、解が見つからなければ infeasible_in_grid
+# 停止理由）で、候補評価は既定でバッチ評価（v1.34、上記：
+# 候補列を1プロセスへパイプラインし、timing の1評価費用は
+# バッチ実時間の候補数割り。宣言の "batch": false で従来の
+# 候補ごとプロセス起動に戻る。結果は両方式で同一で、timing
+# には evaluation_mode と batch_processes が出る）。解が
+# 見つからなければ infeasible_in_grid
 # （グリッド内に解が無い、という主張で、解の不存在の証明
 # ではない）と最小違反候補を返す。得られた値はシーンの
 # 既定値等に焼き込み、探索条件は note と assert でシーンに
@@ -3983,6 +4003,7 @@ python3 tools/search.py examples/search_room.json
 #     "refine": {"rounds": 2, "factor": 0.25},  // 任意
 #     "max_evaluations": 20000,          // 任意、安全上限
 #     "time_budget_s": 120,              // 任意、時間予算（v1.31）
+#     "batch": true,                     // 任意、バッチ評価（v1.34）
 #     "strategy": {"method": "grid"}     // 任意、既定 grid
 #   }
 # params は探索対象のシーンパラメータ（min/max/step 必須、

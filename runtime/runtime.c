@@ -51,6 +51,11 @@
  * Named output (v1.25): output "name" expr; prints
  * "output <name> <kind> ..." so values are read by name, not by
  * position; unnamed output keeps the old line form.
+ * Batch evaluation (v1.34): --batch reads one parameter-
+ * assignment line per evaluation from stdin and answers with
+ * the evaluation's output plus a "batch-end <rc>" line, so a
+ * host evaluating many candidates (the numeric search) pays
+ * process startup once, not per candidate. See run_batch.
  *
  * Scene parameters (v0.64): declared typed host inputs beyond time
  * (scene(t: f32, seat_w: f32 = 0.45 in [0.25, 0.8], ...)), read at
@@ -11653,12 +11658,90 @@ int dcc_eval(double t) {
     return assert_failures ? 1 : 0;
 }
 
+/* Batch evaluation (v1.34): --batch keeps one process alive for
+ * many evaluations. Protocol on stdin/stdout, one request per
+ * line: whitespace-separated name=value parameter assignments
+ * (an empty line evaluates with the startup values -- declared
+ * defaults plus any --param given on the command line, which
+ * are restored before every request so candidates cannot leak
+ * into each other), or "quit". Each response is the evaluation's
+ * normal output lines followed by "batch-end <rc>" (rc as
+ * dcc_eval: 0, or 1 when an assert/require failed; 2 when a
+ * parameter assignment was rejected, with the reason on stderr
+ * and no evaluation). stdout is flushed after every response,
+ * so a host can pipeline a candidate list and read responses as
+ * they complete. This is the same re-evaluation dcc_eval gives
+ * a plugin/Wasm host, exposed to a subprocess host (the numeric
+ * search) so it stops paying process startup per candidate.
+ * A runtime error inside an evaluation still exits the process
+ * (the error paths call exit(1)); the host sees EOF without a
+ * batch-end line and can restart -- the search does exactly
+ * that and records the candidate as an evaluation error, same
+ * as the one-process-per-candidate form. */
+static int run_batch(double t, int summary) {
+    params_init();
+    size_t nbytes = sizeof(double) * 3
+        * (size_t)(rt_scene_param_count > 0
+                       ? rt_scene_param_count : 1);
+    double *startup = malloc(nbytes);
+    if (param_values) memcpy(startup, param_values, nbytes);
+    char line[8192];
+    while (fgets(line, sizeof(line), stdin)) {
+        /* strip trailing newline; a line that fills the buffer
+         * without one is over-long and rejected as a whole */
+        size_t len = strlen(line);
+        if (len == sizeof(line) - 1 && line[len - 1] != '\n') {
+            /* buffer filled without a newline: either the line
+             * fits exactly (next char is newline/EOF) or it is
+             * over-long and rejected as a whole */
+            char c;
+            if (fread(&c, 1, 1, stdin) == 1 && c != '\n') {
+                while (fread(&c, 1, 1, stdin) == 1 && c != '\n') {}
+                fprintf(stderr, "batch request line too long\n");
+                printf("batch-end 2\n");
+                fflush(stdout);
+                continue;
+            }
+        }
+        while (len > 0 && (line[len - 1] == '\n'
+                           || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        if (strcmp(line, "quit") == 0) break;
+        if (param_values) memcpy(param_values, startup, nbytes);
+        int rejected = 0;
+        char *p = line;
+        while (*p) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            char *tok = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) *p++ = '\0';
+            if (param_set_from_string(tok) != 0) {
+                rejected = 1;
+                break;
+            }
+        }
+        if (rejected) {
+            printf("batch-end 2\n");
+            fflush(stdout);
+            continue;
+        }
+        int rc = dcc_eval(t);
+        if (summary) print_summary();
+        printf("batch-end %d\n", rc);
+        fflush(stdout);
+    }
+    free(startup);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     double t0 = 0.0, dt = 0.0;
     long frames = 1;
     int summary = 0;
     int arena_stats = 0;
     int list_params = 0;
+    int batch = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--param") == 0 && i + 1 < argc) {
             if (param_set_from_string(argv[++i]) != 0) return 2;
@@ -11674,6 +11757,8 @@ int main(int argc, char **argv) {
             summary = 1;
         } else if (strcmp(argv[i], "--values-only") == 0) {
             values_only = 1;
+        } else if (strcmp(argv[i], "--batch") == 0) {
+            batch = 1;
         } else if (strcmp(argv[i], "--sim-stats") == 0) {
             sim_stats_flag = 1;
         } else if (strcmp(argv[i], "--no-sim-cache") == 0) {
@@ -11684,7 +11769,8 @@ int main(int argc, char **argv) {
             fprintf(stderr,
                     "usage: %s [--time <t>] [--frames <n> --dt <dt>] "
                     "[--param name=value]... [--list-params] "
-                    "[--summary] [--values-only] [--sim-stats] "
+                    "[--summary] [--values-only] [--batch] "
+                    "[--sim-stats] "
                     "[--no-sim-cache] [--arena-stats]\n",
                     argv[0]);
             return 2;
@@ -11698,6 +11784,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "--frames must be >= 1\n");
         return 2;
     }
+    if (batch) return run_batch(t0, summary);
     for (long f = 0; f < frames; f++) {
         double t = t0 + (double)f * dt;
         if (frames > 1)

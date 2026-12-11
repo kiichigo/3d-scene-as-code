@@ -431,7 +431,7 @@ def main(argv):
         print("usage: dcc.py (build|run|emit-ir) <scene-file> [-o <exe>] "
               "[--time <t>] [--frames <n> --dt <dt>] "
               "[--param name=value]... [--list-params] [--summary] "
-              "[--values-only] "
+              "[--values-only] [--batch] "
               "[--no-lto] "
               "[--check-overlap] [--overlap-ignore <name,...>] "
               "[--overlap-eps <eps>] [--overlap-by-path <depth>] "
@@ -465,6 +465,8 @@ def main(argv):
         run_args.append("--summary")
     if "--values-only" in rest:
         run_args.append("--values-only")
+    if "--batch" in rest:
+        run_args.append("--batch")
     for opt in ("--sim-stats", "--no-sim-cache",
                 "--arena-stats"):
         if opt in rest:

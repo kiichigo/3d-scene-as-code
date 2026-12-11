@@ -72,14 +72,26 @@ objective among the feasible ones. Violation is a magnitude in
 the output's own units, so "how infeasible" is visible, not
 just pass/fail.
 
-Evaluation path: compile once (dcc.py build, cached), then run
-the executable per candidate with --values-only (shape emission
-suppressed, v1.25) and --param overrides. Assert failures in a
-candidate do not abort the search -- the scene's asserts pin
-the baked pose, and a violating candidate still prints the
-named outputs the search ranks by. A candidate whose outputs
-are missing (runtime error, require failure) is recorded as an
-evaluation error, distinct from infeasible.
+Evaluation path: compile once (dcc.py build, cached), then
+evaluate candidates in one persistent --batch process
+(v1.34): parameter assignments go in as stdin lines, named
+outputs come back framed by "batch-end <rc>", shape emission
+suppressed with --values-only (v1.25). Candidate lists the
+strategy already knows (grid, samples, a refinement
+neighborhood) are pipelined as one batch, so process startup
+is paid once per search, not per candidate; per-evaluation
+times in the timing report are then the batch wall time
+amortized over its candidates. A runtime error inside a
+candidate exits the batch process; the search restarts it and
+re-runs the unanswered candidates one at a time to isolate
+the erroring one, recording it as an evaluation error,
+distinct from infeasible -- the same outcome the old
+one-process-per-candidate path produced. "batch": false in
+the spec selects that old path (kept for comparison and as a
+fallback). Assert failures in a candidate do not abort the
+search -- the scene's asserts pin the baked pose, and a
+violating candidate still prints the named outputs the
+search ranks by.
 
 Search is a deterministic grid (spec order, ascending values,
 ties broken by parameter tuple) plus optional local refinement
@@ -120,6 +132,7 @@ import os
 import statistics
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -292,19 +305,27 @@ def parse_named_outputs(text):
 
 
 class Evaluator:
-    def __init__(self, exe, fixed_params, t):
+    """Candidate evaluation, cached by parameter tuple.
+
+    Batch mode (default, v1.34) keeps one --batch process
+    alive and pipelines candidate lists through it; process
+    mode ("batch": false) is the pre-v1.34 one-process-per-
+    candidate path, kept for comparison/fallback. Both return
+    the same result dicts; batch per-evaluation times are the
+    batch wall time amortized over its new candidates."""
+
+    def __init__(self, exe, fixed_params, t, batch=True):
         self.exe = exe
         self.fixed = fixed_params
         self.t = t
+        self.batch = batch
         self.cache = {}
         self.times = []
+        self.processes = 0  # batch process starts (incl. restarts)
+        self._proc = None
 
-    def evaluate(self, params):
-        """params: tuple of (name, value) in spec order.
-        Returns dict with outputs / assert_failures / error."""
-        key = tuple(v for _, v in params)
-        if key in self.cache:
-            return self.cache[key]
+    # -- process mode (pre-v1.34) --
+    def _evaluate_process(self, params):
         args = [self.exe, "--values-only"]
         if self.t is not None:
             args += ["--time", repr(self.t)]
@@ -315,21 +336,146 @@ class Evaluator:
         start = time.perf_counter()
         r = subprocess.run(args, capture_output=True, text=True)
         self.times.append(time.perf_counter() - start)
-        assert_failures = r.stdout.count("assert FAIL") + \
-            r.stdout.count("require FAIL")
+        return self._result(r.stdout, r.returncode,
+                            r.stderr.strip()[:200])
+
+    @staticmethod
+    def _result(text, rc, stderr_note=""):
+        assert_failures = text.count("assert FAIL") + \
+            text.count("require FAIL")
         try:
-            outputs = parse_named_outputs(r.stdout)
+            outputs = parse_named_outputs(text)
             error = None
         except ValueError as e:
             outputs, error = {}, str(e)
-        if error is None and r.returncode not in (0, 1):
-            error = (f"exit {r.returncode}: "
-                     f"{r.stderr.strip()[:200]}")
-        result = {"outputs": outputs,
-                  "assert_failures": assert_failures,
-                  "error": error}
-        self.cache[key] = result
-        return result
+        if error is None and rc not in (0, 1):
+            error = f"exit {rc}" + (f": {stderr_note}"
+                                    if stderr_note else "")
+        return {"outputs": outputs,
+                "assert_failures": assert_failures,
+                "error": error}
+
+    # -- batch mode (v1.34) --
+    def _start_batch(self):
+        args = [self.exe, "--values-only", "--batch"]
+        if self.t is not None:
+            args += ["--time", repr(self.t)]
+        for name, value in self.fixed.items():
+            args += ["--param", f"{name}={value!r}"]
+        # stderr to DEVNULL: a rejected parameter's reason is
+        # on stderr, but an unread pipe could deadlock a long
+        # search; the batch-end 2 code carries the outcome
+        self._proc = subprocess.Popen(
+            args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True)
+        self.processes += 1
+
+    def close(self):
+        if self._proc is not None:
+            try:
+                self._proc.stdin.close()
+                self._proc.wait(timeout=5)
+            except Exception:
+                self._proc.kill()
+            self._proc = None
+
+    def _batch_round(self, params_list):
+        """Pipeline one candidate list through the batch
+        process. Returns (results, unanswered): results aligned
+        with the answered prefix, unanswered the remaining
+        params when the process died mid-batch (runtime error
+        inside a candidate exits it without a batch-end line)."""
+        if self._proc is None or self._proc.poll() is not None:
+            self._start_batch()
+        proc = self._proc
+        requests = [" ".join(f"{name}={value!r}"
+                             for name, value in params) + "\n"
+                    for params in params_list]
+
+        def writer():
+            try:
+                for req in requests:
+                    proc.stdin.write(req)
+                proc.stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass
+
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        results = []
+        lines = []
+        while len(results) < len(params_list):
+            line = proc.stdout.readline()
+            if not line:  # EOF: process died mid-batch
+                break
+            if line.startswith("batch-end "):
+                rc = int(line.split()[1])
+                note = ("parameter rejected" if rc == 2 else "")
+                results.append(self._result("".join(lines), rc,
+                                            note))
+                lines = []
+            else:
+                lines.append(line)
+        thread.join(timeout=5)
+        if len(results) < len(params_list):
+            # isolate the erroring candidate: the caller
+            # re-runs the unanswered tail one at a time
+            self.close()
+            return results, params_list[len(results):]
+        return results, []
+
+    def _evaluate_batch(self, params_list):
+        """Results aligned with params_list (all uncached).
+        A mid-batch death re-runs the unanswered tail singly;
+        a candidate that kills a fresh process on its own is
+        an evaluation error, exactly as in process mode."""
+        results, unanswered = self._batch_round(params_list)
+        while unanswered:
+            single, rest = self._batch_round(unanswered[:1])
+            if single:
+                results.extend(single)
+                unanswered = unanswered[1:]
+            else:
+                results.append({
+                    "outputs": {}, "assert_failures": 0,
+                    "error": "exit 1: runtime error during "
+                             "evaluation (batch process died)"})
+                unanswered = unanswered[1:]
+        return results
+
+    def evaluate_many(self, params_list):
+        """params_list: list of tuples of (name, value) in spec
+        order. Returns aligned result dicts, using the cache
+        for repeats and evaluating the rest in one batch."""
+        results = [None] * len(params_list)
+        todo = []
+        for i, params in enumerate(params_list):
+            key = tuple(v for _, v in params)
+            if key in self.cache:
+                results[i] = self.cache[key]
+            else:
+                todo.append(i)
+        if todo:
+            start = time.perf_counter()
+            if self.batch:
+                fresh = self._evaluate_batch(
+                    [params_list[i] for i in todo])
+            else:
+                fresh = [self._evaluate_process(params_list[i])
+                         for i in todo]
+            if self.batch:
+                # amortized per-candidate cost of this batch
+                per = (time.perf_counter() - start) / len(todo)
+                self.times.extend([per] * len(todo))
+            for i, result in zip(todo, fresh):
+                key = tuple(v for _, v in params_list[i])
+                self.cache[key] = result
+                results[i] = result
+        return results
+
+    def evaluate(self, params):
+        """params: tuple of (name, value) in spec order."""
+        return self.evaluate_many([params])[0]
 
 
 def score(spec, outputs):
@@ -399,6 +545,9 @@ def timing_dict(spec, evaluator, compile_s, total_s, planned,
         "total_s": total_s,
         "compile_s": compile_s,
         "search_s": total_s - compile_s,
+        "evaluation_mode": "batch" if evaluator.batch
+                           else "process",
+        "batch_processes": evaluator.processes,
         "eval_ms_median": median * 1000.0 if median else None,
         "eval_ms_mean": (statistics.mean(times) * 1000.0
                          if times else None),
@@ -412,7 +561,8 @@ def timing_dict(spec, evaluator, compile_s, total_s, planned,
     }
 
 
-def run_random(spec, names, evaluator, candidates, consider):
+def run_random(spec, names, evaluator, candidates, consider,
+               consider_many):
     """Random strategy (v1.28): center + Latin-hypercube
     samples, then coordinate pattern refinement from the best
     mutually distant starts, each start capped at a declared
@@ -426,9 +576,9 @@ def run_random(spec, names, evaluator, candidates, consider):
     rounds = refine.get("rounds", 3)
     factor = refine.get("factor", 0.25)
     start = time.perf_counter()
-    for values in lhs_samples(spec, names, p["samples"],
-                              p["seed"]):
-        consider(values)
+    samples = lhs_samples(spec, names, p["samples"], p["seed"])
+    for i in range(0, len(samples), 512):
+        consider_many(samples[i:i + 512])
     sample_evals = len(evaluator.cache)
     starts = pick_starts(candidates, spec, names,
                          p["starts"]) if candidates else []
@@ -442,21 +592,36 @@ def run_random(spec, names, evaluator, candidates, consider):
                 improved = False
                 center = [incumbent["params"][n] for n in names]
                 best = incumbent
+                # one sweep's neighbors as a single batch
+                # (v1.34); truncation keeps the per-start
+                # budget exact -- cached points are free,
+                # new ones stop at the remaining budget, in
+                # the same order the sequential form walked
+                neighbors = []
+                new_count = 0
+                queued = set()
                 for i, n in enumerate(names):
                     lo = spec["params"][n]["min"]
                     hi = spec["params"][n]["max"]
                     for d in (-1.0, 1.0):
-                        if spent >= p["refine_evaluations"]:
-                            break
                         values = list(center)
                         values[i] = min(hi, max(
                             lo, center[i] + d * steps[i]))
-                        before = len(evaluator.cache)
-                        cand = consider(tuple(values))
-                        spent += len(evaluator.cache) - before
-                        if cand is not None and \
-                                rank_key(cand) < rank_key(best):
-                            best = cand
+                        key = tuple(values)
+                        if key not in evaluator.cache \
+                                and key not in queued:
+                            if spent + new_count >= \
+                                    p["refine_evaluations"]:
+                                continue
+                            new_count += 1
+                            queued.add(key)
+                        neighbors.append(key)
+                before = len(evaluator.cache)
+                for cand in consider_many(neighbors):
+                    if cand is not None and \
+                            rank_key(cand) < rank_key(best):
+                        best = cand
+                spent += len(evaluator.cache) - before
                 if rank_key(best) < rank_key(incumbent):
                     incumbent = best
                     improved = True
@@ -561,48 +726,69 @@ def run_search(spec, scene_path, build=True):
     compile_s = time.perf_counter() - compile_start
 
     evaluator = Evaluator(exe, spec.get("fixed_params", {}),
-                          spec.get("time"))
+                          spec.get("time"),
+                          batch=spec.get("batch", True))
     candidates = []
     seen = set()
     cand_by_key = {}
     errors = 0
 
-    def consider(values):
+    def consider_many(values_list):
+        """Evaluate a candidate list in one batch (v1.34) and
+        score each in order; returns aligned candidates (None
+        for an errored point). Already-seen points hand back
+        their candidate without recounting."""
         nonlocal errors
-        key = tuple(values)
-        if key in seen:
-            # already evaluated; hand back the candidate (or
-            # None for an errored point) without recounting
-            return cand_by_key.get(key)
-        seen.add(key)
-        params = tuple(zip(names, values))
-        result = evaluator.evaluate(params)
-        if result["error"] is not None:
-            errors += 1
-            return None
-        scored = score(spec, result["outputs"])
-        if scored is None:
-            errors += 1
-            return None
-        total, objective, rows = scored
-        cand = {"params": dict(params), "objective": objective,
-                "total_violation": total, "constraints": rows,
-                "assert_failures": result["assert_failures"]}
-        candidates.append(cand)
-        cand_by_key[key] = cand
-        return cand
+        fresh = []
+        for values in values_list:
+            key = tuple(values)
+            if key not in seen:
+                seen.add(key)
+                fresh.append(key)
+        if fresh:
+            results = evaluator.evaluate_many(
+                [tuple(zip(names, key)) for key in fresh])
+            for key, result in zip(fresh, results):
+                if result["error"] is not None:
+                    errors += 1
+                    continue
+                scored = score(spec, result["outputs"])
+                if scored is None:
+                    errors += 1
+                    continue
+                total, objective, rows = scored
+                cand = {"params": dict(zip(names, key)),
+                        "objective": objective,
+                        "total_violation": total,
+                        "constraints": rows,
+                        "assert_failures":
+                            result["assert_failures"]}
+                candidates.append(cand)
+                cand_by_key[key] = cand
+        return [cand_by_key.get(tuple(values))
+                for values in values_list]
+
+    def consider(values):
+        return consider_many([values])[0]
 
     if method == "random":
         result = run_random(spec, names, evaluator, candidates,
-                            consider)
+                            consider, consider_many)
+        evaluator.close()
         result["timing"] = timing_dict(
             spec, evaluator, compile_s,
             time.perf_counter() - total_start, planned,
             planned_is_max)
         return result
     start = time.perf_counter()
+    chunk = []
     for values in itertools.product(*axes):
-        consider(values)
+        chunk.append(values)
+        if len(chunk) >= 512:
+            consider_many(chunk)
+            chunk = []
+    if chunk:
+        consider_many(chunk)
     grid_evals = len(evaluator.cache)
 
     # Pattern-search refinement: at each shrink level, walk the
@@ -634,10 +820,21 @@ def run_search(spec, scene_path, build=True):
                                for d in (-1.0, 0.0, 1.0)})
                 refine_axes.append(vals)
             before_key = rank_key(incumbent)
+            # neighborhood as one batch (v1.34), truncated so
+            # new evaluations stop exactly at max_evaluations
+            neighborhood = []
+            new_count = 0
+            queued = set()
             for values in itertools.product(*refine_axes):
-                if len(evaluator.cache) >= max_evals:
-                    break
-                consider(values)
+                if values not in evaluator.cache \
+                        and values not in queued:
+                    if len(evaluator.cache) + new_count \
+                            >= max_evals:
+                        break
+                    new_count += 1
+                    queued.add(values)
+                neighborhood.append(values)
+            consider_many(neighborhood)
             if rank_key(min(candidates, key=rank_key)) == before_key:
                 break  # no improvement at this step: shrink
         else:
@@ -648,6 +845,7 @@ def run_search(spec, scene_path, build=True):
         stop_reason = (f"grid + pattern refinement to step "
                        f"factor {factor ** rnd:g} exhausted")
     elapsed = time.perf_counter() - start
+    evaluator.close()
 
     if not candidates:
         return {"status": "error",
@@ -708,7 +906,9 @@ def validate_spec(spec):
     _check_keys(spec, ("scene", "params", "fixed_params", "time",
                        "constraints", "objective", "refine",
                        "max_evaluations", "strategy",
-                       "time_budget_s"), "spec")
+                       "time_budget_s", "batch"), "spec")
+    if "batch" in spec and not isinstance(spec["batch"], bool):
+        raise ValueError("batch must be a boolean")
     for key in ("scene", "params", "constraints", "objective"):
         if key not in spec:
             raise ValueError(f"spec is missing {key!r}")
@@ -825,6 +1025,10 @@ Numeric search over scene parameters. The spec JSON declares:
                  (optional; factor default 0.25, step shrinks
                  by factor each round, walking while improving)
   max_evaluations  safety bound (optional, default 20000)
+  batch            evaluate candidates in one persistent
+                   --batch process (optional, default true;
+                   false = one process per candidate, the
+                   pre-v1.34 path, same results)
   time_budget_s    time budget in seconds (optional);
                    exceeding it, or the planned-cost
                    estimate exceeding it, is a warning in

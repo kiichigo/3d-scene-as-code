@@ -447,8 +447,10 @@ void qsort(void *base, size_t nmemb, size_t size,
 
 static FILE stdout_file = {1};
 static FILE stderr_file = {2};
+static FILE stdin_file = {0};
 FILE *stdout = &stdout_file;
 FILE *stderr = &stderr_file;
+FILE *stdin = &stdin_file;
 
 FILE *fopen(const char *path, const char *mode) {
     (void)path;
@@ -469,6 +471,14 @@ size_t fread(void *ptr, size_t size, size_t nmemb, FILE *f) {
     (void)nmemb;
     (void)f;
     return 0;
+}
+/* No stdin on this host: --batch (v1.34) reads EOF at once and
+ * exits; re-evaluation here goes through dcc_eval directly. */
+char *fgets(char *s, int n, FILE *f) {
+    (void)s;
+    (void)n;
+    (void)f;
+    return NULL;
 }
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *f) {
     if (f == stdout || f == stderr)

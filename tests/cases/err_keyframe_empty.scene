@@ -1,0 +1,3 @@
+scene {
+  output keyframe_mat4(array_empty_f32(), array_empty_mat4(), 0.5);
+}

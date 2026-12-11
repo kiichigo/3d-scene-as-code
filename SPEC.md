@@ -211,6 +211,49 @@ let total = fold k in range(array_len(lengths)) from 0.0 as acc {
 let pts = collect i in range(9.0) { vec3(i * 0.2, sin(i * 0.7), 0.0) };
 ```
 
+### キーフレーム／カーブ補間（v0.28）
+
+時刻列と値列から、時刻 t の値を補間する組み込み。時刻は
+`scene(t: f32)` の t でも、任意の f32 でもよい（パラメータ
+アニメーション・軌跡・姿勢アニメーション用）。
+
+- `keyframe_f32(times, values, t)`：`times: f32[]`（非減少）、
+  `values: f32[]`（同じ長さ）。区間内は線形補間。
+- `keyframe_vec3(times, values, t)`：`values: vec3[]`、成分ごと線形。
+- `keyframe_mat4(times, values, t)`：`values: mat4[]`。各キーを
+  平行移動／回転／スケールに分解し、平行移動とスケールは線形、
+  回転はクォータニオン slerp（最短弧）で補間する。クォータニオン
+  型は言語に無く、ランタイム内部でのみ使う。キー行列のせん断は
+  分解で表現できないため落ちる（キー時刻ちょうどでも再合成された
+  TRS 行列が返る）。負の行列式（鏡像）は x スケールの符号に
+  畳み込む。
+- `_smooth` 版（`keyframe_f32_smooth` 等）：区間パラメータ u を
+  smoothstep（`u*u*(3-2u)`）でイージングする。キー位置で速度が
+  0 になる（キーで静止してから動き出す）。無印は区間内等速で、
+  キーで速度が不連続に変わる。
+- **範囲外の t は端の値にクランプ**（保持）。ループや外挿は
+  呼び出し側で明示する：`keyframe_f32(times, values, mod(t, 6.0))`
+  のように t を包んでから渡す。
+- 同じ時刻のキーが複数ある場合はステップになる（その時刻では
+  後のキーが勝つ）。キー1個は定数。
+- 不正なデータ（空配列、時刻列と値列の長さ不一致、時刻列が
+  減少、t が NaN）は実行時エラー（stderr にメッセージ、非ゼロ
+  終了）。黙って近い値で代用しない。
+- Catmull-Rom 等の接線を持つ補間は無い。キーで止まらない
+  滑らかな軌跡が要る場面が出たら再検討する。
+
+```text
+let pose = keyframe_mat4_smooth(
+  [0.0, 2.0, 3.0],
+  [mat4_translation(vec3(-1.8, 0.0, 0.9)) * mat4_rotation_y(pi / 2.0),
+   mat4_translation(vec3(0.0, 0.0, 0.9)) * mat4_rotation_y(pi / 2.0),
+   mat4_translation(vec3(1.8, 0.0, 0.9))], t);
+let seat_h = keyframe_f32_smooth([0.0, 3.0, 6.0], [0.45, 0.8, 0.45], t);
+```
+
+実例は `examples/keyframes.scene`（椅子の姿勢キー、ボールの
+位置キー、座面高パラメータキー）。
+
 ### instances の作り方
 
 - `instances_one("leg", m)`：形状名（文字列リテラルのみ。変数不可。
@@ -630,6 +673,10 @@ assert "exit meets upper floor"
 コンパウンドへは通常の f32 引数として渡す。静的シーン
 （`scene { ... }`）は時刻指定を受けても無視する。
 
+時刻→値の補間はキーフレーム組み込み（v0.28、上記
+「キーフレーム／カーブ補間」）で書く：`keyframe_mat4_smooth`
+等に時刻列・値列・t を渡す。
+
 閉形式で書けない運動は、固定刻み dt の状態遷移を fold で回す：
 
 ```text
@@ -754,6 +801,17 @@ array_empty_f32() -> f32[]                     // empty arrays (v0.27)
 array_empty_vec3() -> vec3[]
 array_empty_mat4() -> mat4[]
 array_len(a) -> f32                            // a: f32[]/vec3[]/mat4[]
+
+keyframe_f32(times: f32[], values: f32[], t) -> f32
+keyframe_f32_smooth(times: f32[], values: f32[], t) -> f32
+keyframe_vec3(times: f32[], values: vec3[], t) -> vec3
+keyframe_vec3_smooth(times: f32[], values: vec3[], t) -> vec3
+keyframe_mat4(times: f32[], values: mat4[], t) -> mat4
+keyframe_mat4_smooth(times: f32[], values: mat4[], t) -> mat4
+    // keyframe curves (v0.28): linear per segment, _smooth eases
+    // the segment parameter with smoothstep; mat4 keys decompose
+    // to translation/rotation/scale, rotation slerps. t outside
+    // the key range clamps to the end values
 
 field_empty() -> field                         // +inf everywhere
 field_merge(a, b) -> field                     // = field_union
@@ -1219,3 +1277,6 @@ SHは0次（f_rest_* なし）のみ。数値出力が正で、PLYはそのビ�
 - スキニング（頂点ウェイトによるメッシュ変形）。IK は関節位置の
   解決までで、部品は剛体のセグメント箱として置く（lib/ik.scene）
 - else の無い if、早期 return の分岐（return は最後に1つが通常形）
+- クォータニオン型（回転補間は keyframe_mat4 の内部 slerp で
+  賄う。著者が回転ブレンドを自作する場面が出たら再検討）、
+  Catmull-Rom 等の接線付きカーブ補間

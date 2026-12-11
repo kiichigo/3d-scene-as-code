@@ -1,0 +1,17 @@
+// Keyframe f32 (v0.28): linear segments, exact keys, clamp
+// outside the key range, single key is constant.
+scene {
+  let times = [0.0, 1.0, 3.0];
+  let vals = [0.0, 10.0, 40.0];
+  output keyframe_f32(times, vals, 0.0);
+  output keyframe_f32(times, vals, 0.5);
+  output keyframe_f32(times, vals, 1.0);
+  output keyframe_f32(times, vals, 2.0);
+  output keyframe_f32(times, vals, 3.0);
+  output keyframe_f32(times, vals, -5.0);
+  output keyframe_f32(times, vals, 99.0);
+  output keyframe_f32([2.0], [7.0], 0.0);
+  output keyframe_f32([2.0], [7.0], 100.0);
+  // looping is the author's explicit wrap of t
+  output keyframe_f32(times, vals, mod(4.5, 3.0));
+}

@@ -241,6 +241,11 @@ class Codegen:
             "declare ptr @rt_array_append(ptr, ptr)",
             "declare float @rt_array_len(ptr)",
             "declare void @rt_array_get(ptr, float, ptr)",
+            # keyframe curves (v0.28): times/values arrays + t +
+            # smooth flag; vec3/mat4 results via out buffer
+            "declare float @rt_keyframe_f32(ptr, ptr, float, i32)",
+            "declare void @rt_keyframe_vec3(ptr, ptr, float, i32, ptr)",
+            "declare void @rt_keyframe_mat4(ptr, ptr, float, i32, ptr)",
             "declare ptr @rt_geometry_extrude_profile(ptr, float)",
             "declare ptr @rt_geometry_lathe_profile(ptr, float)",
             "declare ptr @rt_geometry_sweep_tube(ptr, float, float)",
@@ -1260,6 +1265,22 @@ class Codegen:
             fb.emit(f"{t} = call ptr @rt_array_empty"
                     f"(i32 {ELEM_FLOATS[elem_ty]})")
             return t
+        if name.startswith("keyframe_"):
+            # keyframe_<ty>[_smooth](times, values, t) (v0.28)
+            smooth = 1 if name.endswith("_smooth") else 0
+            elem_ty = name[len("keyframe_"):].removesuffix("_smooth")
+            if elem_ty == "f32":
+                t = fb.fresh("keyframe")
+                fb.emit(f"{t} = call float @rt_keyframe_f32"
+                        f"(ptr {args[0]}, ptr {args[1]}, "
+                        f"float {args[2]}, i32 {smooth})")
+                return t
+            ef = ELEM_FLOATS[elem_ty]
+            buf = fb.alloca(f"[{ef} x float]", "keyframe_out")
+            fb.emit(f"call void @rt_keyframe_{elem_ty}"
+                    f"(ptr {args[0]}, ptr {args[1]}, "
+                    f"float {args[2]}, i32 {smooth}, ptr {buf})")
+            return self.load_elem(fb, elem_ty, buf)
         if name in ("geometry_extrude_profile",
                     "geometry_lathe_profile"):
             t = fb.fresh("geom")

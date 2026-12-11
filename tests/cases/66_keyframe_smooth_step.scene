@@ -1,0 +1,13 @@
+// Keyframe smooth easing (smoothstep segment parameter) and
+// duplicate key times as a step (later key wins at that time).
+scene {
+  output keyframe_f32_smooth([0.0, 4.0], [0.0, 16.0], 1.0);
+  output keyframe_f32_smooth([0.0, 4.0], [0.0, 16.0], 2.0);
+  output keyframe_f32_smooth([0.0, 4.0], [0.0, 16.0], 3.0);
+  output keyframe_f32([0.0, 4.0], [0.0, 16.0], 1.0);
+  let step_times = [0.0, 1.0, 1.0, 2.0];
+  let step_vals = [0.0, 1.0, 5.0, 6.0];
+  output keyframe_f32(step_times, step_vals, 0.5);
+  output keyframe_f32(step_times, step_vals, 1.0);
+  output keyframe_f32(step_times, step_vals, 1.5);
+}

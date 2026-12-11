@@ -1,0 +1,27 @@
+// Keyframe vec3 (component lerp) and mat4 (translation/scale
+// lerp + rotation slerp). Halfway through a pi rotation about Y,
+// local +Z points along -X; a quarter of the way it is at 45
+// degrees. Scale keys lerp per axis.
+scene {
+  let times = [0.0, 2.0];
+  output keyframe_vec3(times,
+    [vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)], 0.5);
+  output keyframe_vec3_smooth(times,
+    [vec3(0.0, 0.0, 0.0), vec3(2.0, 4.0, 6.0)], 0.5);
+  let poses = [mat4_translation(vec3(0.0, 0.0, 0.0)),
+               mat4_translation(vec3(2.0, 0.0, 0.0))
+                 * mat4_rotation_y(pi)];
+  let mid = keyframe_mat4(times, poses, 1.0);
+  output translation_of(mid);
+  output transform_dir(mid, vec3(0.0, 0.0, 1.0));
+  let quarter = keyframe_mat4(times, poses, 0.5);
+  output transform_dir(quarter, vec3(0.0, 0.0, 1.0));
+  let scaled = keyframe_mat4(times,
+    [mat4_scale(vec3(1.0, 1.0, 1.0)),
+     mat4_scale(vec3(3.0, 1.0, 2.0))], 1.0);
+  output transform_point(scaled, vec3(1.0, 1.0, 1.0));
+  // exact key time reproduces the key pose
+  let at_key = keyframe_mat4(times, poses, 2.0);
+  output translation_of(at_key);
+  output transform_dir(at_key, vec3(0.0, 0.0, 1.0));
+}

@@ -170,6 +170,27 @@ BUILTINS = {
     "array_empty_f32": [([], ("array", "f32"))],
     "array_empty_vec3": [([], ("array", "vec3"))],
     "array_empty_mat4": [([], ("array", "mat4"))],
+    # Keyframe curves (v0.28): interpolate a values array over a
+    # non-decreasing times array at time t. Plain = linear per
+    # segment; _smooth = smoothstep-eased segment parameter (zero
+    # velocity at keys). Out-of-range t clamps to the end values;
+    # loop/extrapolation is the author's explicit mod/wrap of t.
+    # mat4 keys decompose to translation/rotation/scale and slerp
+    # the rotation (quaternions stay inside the runtime; no
+    # quaternion type). Invalid key data (empty, length mismatch,
+    # decreasing times) is a runtime error.
+    "keyframe_f32": [([("array", "f32"), ("array", "f32"), "f32"],
+                      "f32")],
+    "keyframe_f32_smooth": [([("array", "f32"), ("array", "f32"),
+                              "f32"], "f32")],
+    "keyframe_vec3": [([("array", "f32"), ("array", "vec3"), "f32"],
+                       "vec3")],
+    "keyframe_vec3_smooth": [([("array", "f32"), ("array", "vec3"),
+                               "f32"], "vec3")],
+    "keyframe_mat4": [([("array", "f32"), ("array", "mat4"), "f32"],
+                       "mat4")],
+    "keyframe_mat4_smooth": [([("array", "f32"), ("array", "mat4"),
+                               "f32"], "mat4")],
     # Geometry from point lists (v0.27): the operations that needed
     # an array type. Profile points are vec3 with the profile plane
     # in .x/.z (extrude) or radius/height in .x/.y (lathe).

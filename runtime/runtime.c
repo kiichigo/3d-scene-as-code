@@ -77,6 +77,13 @@
  * (message on stderr, nonzero exit), never a silent clamp, so a
  * wrong index cannot quietly produce a plausible scene.
  *
+ * Keyframe curves (v0.28): keyframe_f32/vec3/mat4 interpolate a
+ * values array over a non-decreasing times array at time t
+ * (linear, or smoothstep-eased for the _smooth variants); mat4
+ * keys decompose to translation/rotation/scale with quaternion
+ * slerp internal to the runtime. Out-of-range times clamp to the
+ * end values; invalid key data is a runtime error.
+ *
  * --summary (v0.7): after each frame, print a compact outliner view of
  * the emitted instances instead of relying on the full instance list:
  *   summary instances <n>
@@ -746,6 +753,271 @@ void rt_array_get(RtArray *a, float index, float *out) {
     }
     memcpy(out, a->data + (size_t)i * (size_t)a->elem_floats,
            sizeof(float) * (size_t)a->elem_floats);
+}
+
+/* ---- keyframe curves (v0.28): time -> value interpolation ----
+ *
+ * keyframe_f32 / keyframe_vec3 / keyframe_mat4 take a times array
+ * (f32[], non-decreasing) and a values array of the same length,
+ * plus the evaluation time t (the scene's explicit time input, or
+ * any f32). The _smooth variants ease the segment parameter with
+ * smoothstep (u*u*(3-2u)), so velocity is zero at every key;
+ * the plain variants are linear (constant velocity per segment).
+ * mat4 keys are decomposed into translation / rotation / scale,
+ * translation and scale are lerped and rotation is slerped via
+ * quaternions internal to the runtime -- there is no quaternion
+ * type in the language. Shear in a key matrix is not represented
+ * by the decomposition and is dropped, even exactly at a key.
+ *
+ * Out-of-range times clamp to the end values (hold). Looping or
+ * extrapolation is the author's explicit choice: wrap t with mod
+ * (or scale/shift it) before the call. Duplicate key times are a
+ * step: at the duplicated time the later key wins. Invalid data
+ * (empty arrays, length mismatch, decreasing times, NaN t) is a
+ * runtime error, never a silent fallback -- same policy as array
+ * indexing.
+ */
+
+static void keyframe_error(const char *what, const char *msg) {
+    fflush(stdout);
+    fprintf(stderr, "error: %s: %s\n", what, msg);
+    exit(1);
+}
+
+static void keyframe_validate(RtArray *times, RtArray *values,
+                              float t, const char *what) {
+    if (times->count != values->count) {
+        fflush(stdout);
+        fprintf(stderr,
+                "error: %s: times length %d != values length %d\n",
+                what, times->count, values->count);
+        exit(1);
+    }
+    if (times->count < 1)
+        keyframe_error(what, "at least one key is required");
+    if (!(t == t))
+        keyframe_error(what, "evaluation time is NaN");
+    for (int i = 1; i < times->count; i++) {
+        if (!(times->data[i] >= times->data[i - 1])) {
+            fflush(stdout);
+            fprintf(stderr,
+                    "error: %s: key times must be non-decreasing "
+                    "(times[%d]=%.9g < times[%d]=%.9g)\n",
+                    what, i, (double)times->data[i], i - 1,
+                    (double)times->data[i - 1]);
+            exit(1);
+        }
+    }
+}
+
+/* Find the segment containing t. Sets *i0/*i1 to the bracketing key
+ * indices (equal when clamped or single-key) and *u to the segment
+ * parameter in [0, 1), eased when smooth. */
+static void keyframe_segment(RtArray *times, float t, int smooth,
+                             int *i0, int *i1, float *u) {
+    int n = times->count;
+    if (n == 1 || t < times->data[0]) {
+        *i0 = *i1 = 0;
+        *u = 0.0f;
+        return;
+    }
+    /* largest i with times[i] <= t; duplicates resolve to the
+     * later key, which makes duplicate times a step */
+    int i = 0;
+    while (i + 1 < n && times->data[i + 1] <= t)
+        i++;
+    if (i == n - 1) {
+        *i0 = *i1 = n - 1;
+        *u = 0.0f;
+        return;
+    }
+    *i0 = i;
+    *i1 = i + 1;
+    /* times[i] <= t < times[i+1], so the denominator is > 0 */
+    float s = (t - times->data[i]) / (times->data[i + 1] - times->data[i]);
+    if (smooth)
+        s = s * s * (3.0f - 2.0f * s);
+    *u = s;
+}
+
+float rt_keyframe_f32(RtArray *times, RtArray *values, float t,
+                      int smooth) {
+    keyframe_validate(times, values, t, "keyframe_f32");
+    int i0, i1;
+    float u;
+    keyframe_segment(times, t, smooth, &i0, &i1, &u);
+    float a = values->data[i0], b = values->data[i1];
+    return a + (b - a) * u;
+}
+
+void rt_keyframe_vec3(RtArray *times, RtArray *values, float t,
+                      int smooth, float *out) {
+    keyframe_validate(times, values, t, "keyframe_vec3");
+    int i0, i1;
+    float u;
+    keyframe_segment(times, t, smooth, &i0, &i1, &u);
+    for (int c = 0; c < 3; c++) {
+        float a = values->data[i0 * 3 + c];
+        float b = values->data[i1 * 3 + c];
+        out[c] = a + (b - a) * u;
+    }
+}
+
+/* mat4 key decomposition: translation / quaternion rotation /
+ * scale. The quaternion (x, y, z, w) never leaves the runtime. */
+typedef struct {
+    float t[3];
+    float q[4];
+    float s[3];
+} Trs;
+
+static void trs_decompose(const float *m, Trs *out) {
+    out->t[0] = m[12];
+    out->t[1] = m[13];
+    out->t[2] = m[14];
+    float r[3][3]; /* r[col][row] */
+    for (int c = 0; c < 3; c++) {
+        float x = m[c * 4], y = m[c * 4 + 1], z = m[c * 4 + 2];
+        out->s[c] = sqrtf(x * x + y * y + z * z);
+    }
+    /* negative determinant: fold the mirror into the x scale so
+     * the rotation part stays proper */
+    float det =
+        m[0] * (m[5] * m[10] - m[6] * m[9])
+        - m[4] * (m[1] * m[10] - m[2] * m[9])
+        + m[8] * (m[1] * m[6] - m[2] * m[5]);
+    if (det < 0.0f)
+        out->s[0] = -out->s[0];
+    for (int c = 0; c < 3; c++) {
+        if (out->s[c] != 0.0f) {
+            r[c][0] = m[c * 4] / out->s[c];
+            r[c][1] = m[c * 4 + 1] / out->s[c];
+            r[c][2] = m[c * 4 + 2] / out->s[c];
+        } else {
+            /* zero scale: rotation about this axis is undefined;
+             * the basis vector keeps slerp finite and the zero
+             * scale erases it again on recompose */
+            r[c][0] = c == 0 ? 1.0f : 0.0f;
+            r[c][1] = c == 1 ? 1.0f : 0.0f;
+            r[c][2] = c == 2 ? 1.0f : 0.0f;
+        }
+    }
+    /* rotation matrix (r[col][row]) to quaternion, branch on the
+     * largest diagonal term for numerical stability */
+    float m00 = r[0][0], m10 = r[0][1], m20 = r[0][2];
+    float m01 = r[1][0], m11 = r[1][1], m21 = r[1][2];
+    float m02 = r[2][0], m12 = r[2][1], m22 = r[2][2];
+    float trace = m00 + m11 + m22;
+    float x, y, z, w;
+    if (trace > 0.0f) {
+        float s = sqrtf(trace + 1.0f) * 2.0f;
+        w = 0.25f * s;
+        x = (m21 - m12) / s;
+        y = (m02 - m20) / s;
+        z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        float s = sqrtf(1.0f + m00 - m11 - m22) * 2.0f;
+        w = (m21 - m12) / s;
+        x = 0.25f * s;
+        y = (m01 + m10) / s;
+        z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        float s = sqrtf(1.0f + m11 - m00 - m22) * 2.0f;
+        w = (m02 - m20) / s;
+        x = (m01 + m10) / s;
+        y = 0.25f * s;
+        z = (m12 + m21) / s;
+    } else {
+        float s = sqrtf(1.0f + m22 - m00 - m11) * 2.0f;
+        w = (m10 - m01) / s;
+        x = (m02 + m20) / s;
+        y = (m12 + m21) / s;
+        z = 0.25f * s;
+    }
+    float len = sqrtf(x * x + y * y + z * z + w * w);
+    if (len == 0.0f) {
+        x = y = z = 0.0f;
+        w = 1.0f;
+        len = 1.0f;
+    }
+    out->q[0] = x / len;
+    out->q[1] = y / len;
+    out->q[2] = z / len;
+    out->q[3] = w / len;
+}
+
+static void quat_slerp(const float *a, const float *b, float u,
+                       float *out) {
+    float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    float bb[4] = {b[0], b[1], b[2], b[3]};
+    if (dot < 0.0f) { /* shortest arc */
+        dot = -dot;
+        for (int i = 0; i < 4; i++)
+            bb[i] = -bb[i];
+    }
+    if (dot > 0.9995f) { /* near-parallel: nlerp is accurate enough */
+        float len = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            out[i] = a[i] + (bb[i] - a[i]) * u;
+            len += out[i] * out[i];
+        }
+        len = sqrtf(len);
+        if (len == 0.0f) {
+            out[0] = out[1] = out[2] = 0.0f;
+            out[3] = 1.0f;
+            return;
+        }
+        for (int i = 0; i < 4; i++)
+            out[i] /= len;
+        return;
+    }
+    float theta = acosf(dot > 1.0f ? 1.0f : dot);
+    float sin_theta = sinf(theta);
+    float wa = sinf((1.0f - u) * theta) / sin_theta;
+    float wb = sinf(u * theta) / sin_theta;
+    for (int i = 0; i < 4; i++)
+        out[i] = wa * a[i] + wb * bb[i];
+}
+
+static void trs_compose(const Trs *trs, float *m) {
+    float x = trs->q[0], y = trs->q[1], z = trs->q[2], w = trs->q[3];
+    float r[3][3]; /* r[col][row] */
+    r[0][0] = 1.0f - 2.0f * (y * y + z * z);
+    r[0][1] = 2.0f * (x * y + z * w);
+    r[0][2] = 2.0f * (x * z - y * w);
+    r[1][0] = 2.0f * (x * y - z * w);
+    r[1][1] = 1.0f - 2.0f * (x * x + z * z);
+    r[1][2] = 2.0f * (y * z + x * w);
+    r[2][0] = 2.0f * (x * z + y * w);
+    r[2][1] = 2.0f * (y * z - x * w);
+    r[2][2] = 1.0f - 2.0f * (x * x + y * y);
+    for (int c = 0; c < 3; c++) {
+        m[c * 4] = r[c][0] * trs->s[c];
+        m[c * 4 + 1] = r[c][1] * trs->s[c];
+        m[c * 4 + 2] = r[c][2] * trs->s[c];
+        m[c * 4 + 3] = 0.0f;
+    }
+    m[12] = trs->t[0];
+    m[13] = trs->t[1];
+    m[14] = trs->t[2];
+    m[15] = 1.0f;
+}
+
+void rt_keyframe_mat4(RtArray *times, RtArray *values, float t,
+                      int smooth, float *out) {
+    keyframe_validate(times, values, t, "keyframe_mat4");
+    int i0, i1;
+    float u;
+    keyframe_segment(times, t, smooth, &i0, &i1, &u);
+    Trs a, b, r;
+    trs_decompose(values->data + (size_t)i0 * 16, &a);
+    trs_decompose(values->data + (size_t)i1 * 16, &b);
+    for (int c = 0; c < 3; c++) {
+        r.t[c] = a.t[c] + (b.t[c] - a.t[c]) * u;
+        r.s[c] = a.s[c] + (b.s[c] - a.s[c]) * u;
+    }
+    quat_slerp(a.q, b.q, u, r.q);
+    trs_compose(&r, out);
 }
 
 /* ---- geometry values (v0.12): indexed triangle meshes ----

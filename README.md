@@ -129,6 +129,11 @@ python3 tools/preview_gif.py examples/ik.scene --frames 120 --dt 0.0416667
 python3 dcc.py run examples/arrays.scene --summary
 python3 tools/render.py examples/arrays.scene
 
+# キーフレーム補間（v0.28）: 姿勢キー（mat4 slerp）・位置キー・
+# パラメータキー。範囲外はクランプ、_smooth は smoothstep イージング
+python3 dcc.py run examples/keyframes.scene --frames 144 --dt 0.0416667
+python3 tools/preview_gif.py examples/keyframes.scene --frames 144
+
 # 手続き的ガウシアンスプラッティング（v0.10）: プレビューとPLY出力
 python3 tools/preview_splats.py examples/splats.scene  # build/splats_splats.png
 python3 tools/export_ply.py examples/splats.scene      # build/splats.ply

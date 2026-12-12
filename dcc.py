@@ -1,7 +1,9 @@
 """Compiler driver: scene program text -> LLVM IR -> native executable."""
 import hashlib
 import os
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -67,11 +69,20 @@ def _runtime_bitcode(workdir, runtime_bytes):
     bc = os.path.join(workdir, "cache", f"runtime-{key}.bc")
     if not os.path.exists(bc):
         os.makedirs(os.path.dirname(bc), exist_ok=True)
-        tmp = bc + ".tmp"
-        _run([os.path.join(LLVM_BIN, "clang"), "-O2", "-emit-llvm",
-              "-c", RUNTIME_C, "-o", tmp])
-        os.replace(tmp, bc)
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(bc)) as tmp:
+            staged = os.path.join(tmp, "runtime.bc")
+            _run([os.path.join(LLVM_BIN, "clang"), "-O2", "-emit-llvm",
+                  "-c", RUNTIME_C, "-o", staged])
+            os.replace(staged, bc)
     return bc
+
+
+def _publish_executable(src, dst):
+    # Replace the directory entry, never truncate a running executable.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(dst))) as tmp:
+        staged = os.path.join(tmp, "scene")
+        shutil.copy(src, staged)
+        os.replace(staged, dst)
 
 
 def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
@@ -116,10 +127,26 @@ def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
     cache_dir = os.path.join(workdir, "cache", key)
     cached_exe = os.path.join(cache_dir, "scene")
     if use_cache and os.path.exists(cached_exe):
-        _run(["cp", cached_exe, out_exe])
+        _publish_executable(cached_exe, out_exe)
         return {"cached": True, "key": key}
 
     os.makedirs(cache_dir, exist_ok=True)
+    # Concurrent misses compile privately. Publish the executable last:
+    # its presence is the cache-hit marker.
+    with tempfile.TemporaryDirectory(dir=cache_dir) as tmp:
+        _compile_native(tmp, ir, lto, workdir, runtime_bytes, opt_level)
+        for name in os.listdir(tmp):
+            if name != "scene":
+                os.replace(os.path.join(tmp, name), os.path.join(cache_dir, name))
+        os.replace(os.path.join(tmp, "scene"), cached_exe)
+    _publish_executable(cached_exe, out_exe)
+    return {"cached": False, "key": key,
+            "ir": os.path.join(cache_dir, "scene.ll"),
+            "opt_ir": os.path.join(cache_dir, "scene.opt.ll")}
+
+
+def _compile_native(cache_dir, ir, lto, workdir, runtime_bytes, opt_level):
+    cached_exe = os.path.join(cache_dir, "scene")
     ir_path = os.path.join(cache_dir, "scene.ll")
     bc_path = os.path.join(cache_dir, "scene.opt.bc")
     opt_ir_path = os.path.join(cache_dir, "scene.opt.ll")
@@ -153,9 +180,6 @@ def build(src, out_exe, workdir, opt_level="-O2", use_cache=True,
               bc_path, "-o", asm_path])
         _run([os.path.join(LLVM_BIN, "clang"), asm_path, RUNTIME_C,
               "-o", cached_exe, "-lm"])
-    _run(["cp", cached_exe, out_exe])
-    return {"cached": False, "key": key, "ir": ir_path,
-            "opt_ir": opt_ir_path}
 
 
 def _part_aabb(m):
@@ -513,8 +537,10 @@ def main(argv):
         print(f"built {out_exe} ({'cache hit' if info['cached'] else 'compiled'})",
               file=sys.stderr)
         if cmd == "run":
+            # Different inputs can share the same output basename.
+            executable = os.path.join(workdir, "cache", info["key"], "scene")
             if check_overlap:
-                r = subprocess.run([out_exe] + run_args,
+                r = subprocess.run([executable] + run_args,
                                    capture_output=True, text=True)
                 sys.stdout.write(r.stdout)
                 sys.stderr.write(r.stderr)
@@ -536,7 +562,7 @@ def main(argv):
                           file=sys.stderr)
                     return 2
                 return r.returncode
-            r = subprocess.run([out_exe] + run_args)
+            r = subprocess.run([executable] + run_args)
             timer.mark("run")
             time_report.emit("dcc run", timer.phases, budget)
             return r.returncode

@@ -548,3 +548,10 @@ def render_comparison_png(path, cfg, width=4.0, depth=3.0,
                       fill=(16, 17, 20))
     img.save(path)
     return path
+
+
+def preview_wgsl(cfgs):
+    """Shared WebGPU vertex transform, procedural materials and lighting."""
+    from pathlib import Path
+    source = Path(__file__).with_name("preview.wgsl").read_text(encoding="utf8")
+    return source.replace("__MATERIAL_SHADER_WGSL__", material_wgsl(cfgs))

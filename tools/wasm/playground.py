@@ -108,7 +108,7 @@ def generate(scene_path, out_html, title=None, include_source=True,
         "__SOURCE__": source,
         "__MATERIAL_SHADERS_JSON__": json.dumps(
             material_shader_cfgs),
-        "__MATERIAL_SHADER_WGSL__": material_shader.material_wgsl(
+        "__PREVIEW_WGSL__": material_shader.preview_wgsl(
             material_shader_cfgs),
     }
     for placeholder, value in replacements.items():

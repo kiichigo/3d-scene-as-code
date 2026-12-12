@@ -52,6 +52,18 @@ Design choices, recorded in DESIGN.md v1.36:
   dimensionless depth_loss (MAE / frame extent) and
   normal_loss (mean 1 - dot). Coverage disagreement stays
   the silhouette's job (IoU); the two compose in search.
+- Surface-error breakdown by provenance group (v1.43,
+  experiment 15 friction: a front-view mean normal angle of
+  14.9 deg could not be attributed to a part from the number
+  alone). Candidate triangles carry their group (instance
+  name / geometry face path); the visible-surface rasterizer
+  records which group owns each pixel, and the depth/normal
+  difference is reported per candidate group with its
+  contribution (pixel share x group surface_loss; the
+  contributions sum to the view's surface_loss up to
+  degenerate-normal pixels). Attribution is by the
+  candidate's parts, not the reference's -- the author edits
+  the candidate, and the two structures need not match.
 - The metrics are also exposed to numeric search
   (tools/search.py "silhouette" declaration): the candidate
   evaluation then runs without --values-only, the tool
@@ -130,9 +142,19 @@ def view_basis(azimuth_deg, elevation_deg):
 
 def triangles_from_output(text):
     """(m, 3, 3) float64 triangle soup from numeric scene
-    output: instance boxes expanded, geometry faces as-is,
-    instanced blocks expanded by render.parse_output.
-    Fully transparent elements/faces (opacity <= 0.01) are
+    output; see triangles_and_groups_from_output."""
+    return triangles_and_groups_from_output(text)[0]
+
+
+def triangles_and_groups_from_output(text):
+    """((m, 3, 3) float64 triangle soup, [group per
+    triangle]) from numeric scene output: instance boxes
+    expanded, geometry faces as-is, instanced blocks
+    expanded by render.parse_output. The group is the
+    provenance identity (v1.43): instance element name,
+    geometry face path (falling back to the geometry name),
+    "(instance)" / "(geometry)" when unnamed. Fully
+    transparent elements/faces (opacity <= 0.01) are
     skipped; everything else counts toward the outline
     regardless of material. Splats have no surface and are
     ignored (documented limitation)."""
@@ -144,8 +166,9 @@ def triangles_from_output(text):
         box_faces.append([f[0], f[2], f[3]])
     box_faces = np.array(box_faces)
     tris = []
+    groups = []
     for inst in instances:
-        _name, m = inst[0], inst[1]
+        name, m = inst[0], inst[1]
         material = inst[2] if len(inst) > 2 else None
         if material is not None and material[3] <= 0.01:
             continue
@@ -153,24 +176,30 @@ def triangles_from_output(text):
                                                     order="F")
         verts = corners @ mat[:3, :3].T + mat[:3, 3]
         tris.append(verts[box_faces])
+        groups.extend([name or "(instance)"] * len(box_faces))
     for geo in geometries:
         verts, faces = geo[1], geo[2]
         if not len(faces):
             continue
         materials = geo[3] if len(geo) > 3 else []
         face_mats = geo[4] if len(geo) > 4 else None
+        face_paths = geo[7] if len(geo) > 7 else \
+            [None] * len(faces)
+        keep = np.ones(len(faces), dtype=bool)
         if materials and face_mats is not None:
-            keep = np.ones(len(faces), dtype=bool)
             for slot, mat in enumerate(materials):
                 if mat[3] <= 0.01:
                     keep &= face_mats != slot
-            faces = faces[keep]
-            if not len(faces):
+            if not keep.any():
                 continue
-        tris.append(verts[faces])
+        tris.append(verts[faces[keep]])
+        fallback = geo[0] or "(geometry)"
+        groups.extend(
+            face_paths[k] or fallback
+            for k in range(len(faces)) if keep[k])
     if not tris:
-        return np.empty((0, 3, 3), dtype=np.float64)
-    return np.concatenate(tris)
+        return np.empty((0, 3, 3), dtype=np.float64), []
+    return np.concatenate(tris), groups
 
 
 def frame_extents(bounds, azimuth_deg, elevation_deg):
@@ -272,7 +301,7 @@ def rasterize(tris, azimuth_deg, elevation_deg, bounds,
 
 
 def rasterize_surface(tris, azimuth_deg, elevation_deg,
-                      bounds, resolution):
+                      bounds, resolution, groups=None):
     """Visible-surface maps in the silhouette frame (v1.37):
     {"mask", "depth", "normal"} where depth is the
     toward-camera coordinate of the nearest surface at each
@@ -284,14 +313,37 @@ def rasterize_surface(tris, azimuth_deg, elevation_deg,
     two measurements describe the same pixels. Scanline
     intervals as in rasterize(), with depth as a linear
     function of screen position per triangle and a per-row
-    argmax over the intervals crossing the row."""
+    argmax over the intervals crossing the row. With groups
+    (one provenance name per triangle, v1.43) the result
+    also carries "group" (int map, -1 where empty) and
+    "group_names", recording which part owns each visible
+    pixel for the surface-error breakdown."""
     res = int(resolution)
     mask = np.zeros((res, res), dtype=bool)
     depth = np.full((res, res), -np.inf)
     normal = np.zeros((res, res, 3), dtype=np.float64)
+    group_names = []
+    group_ids = None
+    group_map = None
+    if groups is not None:
+        if len(groups) != len(tris):
+            raise ValueError(
+                "groups must have one name per triangle")
+        index = {}
+        group_ids = np.empty(len(tris), dtype=np.int64)
+        for k, name in enumerate(groups):
+            if name not in index:
+                index[name] = len(group_names)
+                group_names.append(name)
+            group_ids[k] = index[name]
+        group_map = np.full((res, res), -1, dtype=np.int64)
     if len(tris) == 0:
-        return {"mask": mask, "depth": depth,
-                "normal": normal}
+        result = {"mask": mask, "depth": depth,
+                  "normal": normal}
+        if groups is not None:
+            result["group"] = group_map
+            result["group_names"] = group_names
+        return result
     right, up, toward = view_basis(azimuth_deg,
                                    elevation_deg)
     umin, umax, vmin, vmax = frame_extents(
@@ -333,9 +385,15 @@ def rasterize_surface(tris, azimuth_deg, elevation_deg,
     tri_x, tri_y = tri_x[live], tri_y[live]
     a, b, c = a[live], b[live], c[live]
     face_n = face_n[live]
+    if group_ids is not None:
+        group_ids = group_ids[live]
     if len(tri_x) == 0:
-        return {"mask": mask, "depth": depth,
-                "normal": normal}
+        result = {"mask": mask, "depth": depth,
+                  "normal": normal}
+        if groups is not None:
+            result["group"] = group_map
+            result["group_names"] = group_names
+        return result
     cols = np.arange(res, dtype=np.float64) + 0.5
     for row_bottom in range(res):
         yc = row_bottom + 0.5
@@ -394,7 +452,14 @@ def rasterize_surface(tris, azimuth_deg, elevation_deg,
         mask[row] = covered
         depth[row, covered] = best_depth[covered]
         normal[row, covered] = face_n[best_tri[covered]]
-    return {"mask": mask, "depth": depth, "normal": normal}
+        if group_map is not None:
+            group_map[row, covered] = \
+                group_ids[best_tri[covered]]
+    result = {"mask": mask, "depth": depth, "normal": normal}
+    if groups is not None:
+        result["group"] = group_map
+        result["group_names"] = group_names
+    return result
 
 
 def surface_metrics(reference, candidate, extent,
@@ -450,6 +515,68 @@ def surface_metrics(reference, candidate, extent,
     return result
 
 
+def surface_group_metrics(reference, candidate, extent,
+                          depth_weight=1.0, normal_weight=1.0):
+    """Surface-error breakdown by candidate provenance group
+    (v1.43): for each group owning visible candidate pixels
+    that the reference also covers, the same depth/normal
+    magnitudes as surface_metrics restricted to those
+    pixels, plus share (fraction of the overlap) and
+    contribution = share * group surface_loss. Contributions
+    sum to the view's surface_loss (up to pixels whose
+    normal is degenerate on either side, which the normal
+    mean excludes). Sorted by contribution descending, so
+    the first entry is the part to fix first. The candidate
+    must have been rasterized with groups; a group fully
+    occluded or outside the reference coverage does not
+    appear (its error is the silhouette's, not this one's).
+    """
+    both = reference["mask"] & candidate["mask"]
+    overlap = int(both.sum())
+    if overlap == 0 or "group" not in candidate:
+        return []
+    rows = []
+    for gid, name in enumerate(candidate["group_names"]):
+        sel = both & (candidate["group"] == gid)
+        count = int(sel.sum())
+        if count == 0:
+            continue
+        diff = candidate["depth"][sel] \
+            - reference["depth"][sel]
+        mae = float(np.abs(diff).mean())
+        ref_n = reference["normal"][sel]
+        cand_n = candidate["normal"][sel]
+        valid = (np.linalg.norm(ref_n, axis=1) > 0) & \
+            (np.linalg.norm(cand_n, axis=1) > 0)
+        if valid.any():
+            dot = np.clip(np.sum(ref_n[valid]
+                                 * cand_n[valid], axis=1),
+                          -1.0, 1.0)
+            normal_loss = float((1.0 - dot).mean())
+            angle = float(np.degrees(np.arccos(dot)).mean())
+        else:
+            normal_loss = 1.0
+            angle = None
+        depth_loss = mae / max(extent, 1e-12)
+        loss = float(depth_weight * depth_loss
+                     + normal_weight * normal_loss)
+        share = count / overlap
+        rows.append({
+            "group": name,
+            "overlap_px": count,
+            "share": share,
+            "depth_mae": mae,
+            "depth_mean_signed": float(diff.mean()),
+            "normal_angle_mean_deg": angle,
+            "depth_loss": depth_loss,
+            "normal_loss": normal_loss,
+            "surface_loss": loss,
+            "contribution": share * loss,
+        })
+    rows.sort(key=lambda r: (-r["contribution"], r["group"]))
+    return rows
+
+
 def mask_metrics(reference, candidate):
     """Shape-difference numbers for one view. IoU/Dice are
     1.0 when both masks are empty (identical emptiness) and
@@ -500,7 +627,7 @@ def mask_metrics(reference, candidate):
 
 def compare(reference_tris, candidate_tris, views, bounds,
             resolution, surface=False, depth_weight=1.0,
-            normal_weight=1.0):
+            normal_weight=1.0, candidate_groups=None):
     """views: list of dicts {name, azimuth, elevation,
     weight}. Returns {views: {name: metrics}, iou (weighted
     mean), loss (1 - iou), masks: {name: (ref, cand)}}.
@@ -508,14 +635,20 @@ def compare(reference_tris, candidate_tris, views, bounds,
     depth/normal diagnostic (surface_metrics) and the result
     gains weighted-mean depth_loss / normal_loss /
     surface_loss plus surfaces: {name: (ref, cand)} maps.
-    The masks/surfaces ride along for overlay writing;
-    callers that serialize to JSON drop them."""
+    With candidate_groups (one provenance name per candidate
+    triangle, v1.43) each view also carries
+    surface_by_group (surface_group_metrics) and the result
+    a weighted-mean contribution per group under the same
+    key, sorted descending. The masks/surfaces ride along
+    for overlay writing; callers that serialize to JSON
+    drop them."""
     per_view = {}
     masks = {}
     surfaces = {}
     weighted = 0.0
     weight_sum = 0.0
     depth_w = normal_w = surface_w = 0.0
+    group_contrib = {}
     extent = max(bounds[1][i] - bounds[0][i] for i in range(3))
     for view in views:
         if surface:
@@ -524,7 +657,8 @@ def compare(reference_tris, candidate_tris, views, bounds,
                 view["elevation"], bounds, resolution)
             cand_s = rasterize_surface(
                 candidate_tris, view["azimuth"],
-                view["elevation"], bounds, resolution)
+                view["elevation"], bounds, resolution,
+                groups=candidate_groups)
             ref_mask, cand_mask = ref_s["mask"], cand_s["mask"]
             surfaces[view["name"]] = (ref_s, cand_s)
         else:
@@ -537,13 +671,22 @@ def compare(reference_tris, candidate_tris, views, bounds,
                                   view["elevation"], bounds,
                                   resolution)
         metrics = mask_metrics(ref_mask, cand_mask)
+        w = view.get("weight", 1.0)
         if surface:
             metrics.update(surface_metrics(
                 ref_s, cand_s, extent,
                 depth_weight, normal_weight))
+            if candidate_groups is not None:
+                breakdown = surface_group_metrics(
+                    ref_s, cand_s, extent,
+                    depth_weight, normal_weight)
+                metrics["surface_by_group"] = breakdown
+                for row in breakdown:
+                    group_contrib[row["group"]] = \
+                        group_contrib.get(row["group"], 0.0) \
+                        + w * row["contribution"]
         per_view[view["name"]] = metrics
         masks[view["name"]] = (ref_mask, cand_mask)
-        w = view.get("weight", 1.0)
         weighted += w * metrics["iou"]
         weight_sum += w
         if surface:
@@ -558,6 +701,13 @@ def compare(reference_tris, candidate_tris, views, bounds,
         result["normal_loss"] = normal_w / weight_sum
         result["surface_loss"] = surface_w / weight_sum
         result["surfaces"] = surfaces
+        if candidate_groups is not None:
+            result["surface_by_group"] = [
+                {"group": name,
+                 "contribution": total / weight_sum}
+                for name, total in sorted(
+                    group_contrib.items(),
+                    key=lambda kv: (-kv[1], kv[0]))]
     return result
 
 
@@ -738,7 +888,11 @@ overlays (reference green, candidate magenta, overlap grey).
 --surface (v1.37) also rasterizes the visible surface per
 view and reports depth MAE/RMSE/max, mean normal angle and
 depth_loss / normal_loss / surface_loss (the interior
-difference the outline cannot see); --map-out writes
+difference the outline cannot see), plus surface_by_group
+(v1.43): the same magnitudes per candidate provenance
+group with contribution (share x group loss, summing to
+surface_loss), sorted worst-first, per view and aggregated;
+--map-out writes
 <prefix>_<view>_depth_diff.png and normal-map PNGs.
 Exit: 0 success (a low IoU is a measurement, not an error),
 2 tool/scene error. See SPEC.md silhouette section."""
@@ -828,7 +982,8 @@ def main(argv):
             cand_scene, _parse_params(param_pairs, "--param"),
             time_t)
         ref_tris = triangles_from_output(ref_text)
-        cand_tris = triangles_from_output(cand_text)
+        cand_tris, cand_groups = \
+            triangles_and_groups_from_output(cand_text)
         if len(ref_tris) == 0 or len(cand_tris) == 0:
             raise ValueError(
                 "a scene produced no triangles (splats are not "
@@ -836,7 +991,9 @@ def main(argv):
         if bounds is None:
             bounds = bounds_of(ref_tris)
         result = compare(ref_tris, cand_tris, views, bounds,
-                         resolution, surface=surface)
+                         resolution, surface=surface,
+                         candidate_groups=cand_groups
+                         if surface else None)
         masks = result.pop("masks")
         surfaces = result.pop("surfaces", {})
         if mask_out:

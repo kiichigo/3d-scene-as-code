@@ -351,4 +351,68 @@ check(result_s["silhouette"]["surface"]
       == {"depth_weight": 1.0, "normal_weight": 1.0},
       "surface info reported in result")
 
+# --- unit: surface-error breakdown by group (v1.43) ---
+# two boxes side by side; the candidate's part/b sits 0.2
+# closer to the camera, part/a is identical, so the whole
+# surface error must attribute to part/b
+ref_text = ("instance part/a 0.8 0 0 0 0 1 0 0 0 0 1 0 "
+            "-0.5 0 0 1\n"
+            "instance part/b 0.8 0 0 0 0 1 0 0 0 0 1 0 "
+            "0.5 0 0 1\n")
+cand_text = ("instance part/a 0.8 0 0 0 0 1 0 0 0 0 1 0 "
+             "-0.5 0 0 1\n"
+             "instance part/b 0.8 0 0 0 0 1 0 0 0 0 1 0 "
+             "0.5 0 0.2 1\n")
+ref_tris = sil.triangles_from_output(ref_text)
+cand_tris, cand_groups = \
+    sil.triangles_and_groups_from_output(cand_text)
+check(cand_groups == ["part/a"] * 12 + ["part/b"] * 12,
+      "instance groups ride along per triangle")
+group_bounds = [[-1.0, -0.5, -0.5], [1.0, 0.5, 0.5]]
+group_result = sil.compare(
+    ref_tris, cand_tris, sil.resolve_views(["front"]),
+    group_bounds, 40, surface=True,
+    candidate_groups=cand_groups)
+front = group_result["views"]["front"]
+breakdown = front["surface_by_group"]
+check([r["group"] for r in breakdown] == ["part/b", "part/a"],
+      f"breakdown sorted worst-first ({breakdown})")
+check(abs(sum(r["contribution"] for r in breakdown)
+          - front["surface_loss"]) < 1e-12,
+      "contributions sum to the view surface_loss")
+check(breakdown[0]["contribution"] > 0.99
+      * front["surface_loss"]
+      and abs(breakdown[0]["depth_mae"] - 0.2) < 1e-9
+      and breakdown[1]["contribution"] < 1e-12,
+      "the shifted part carries the whole error")
+check(group_result["surface_by_group"][0]["group"] == "part/b",
+      "aggregated breakdown names the same part first")
+
+# geometry face paths become groups (v1.43)
+geo_text = ("geometry mesh 3 1\n"
+            "geometry_path part/face\n"
+            "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+            "face 0 1 2 -1 0\n")
+_geo_tris, geo_groups = \
+    sil.triangles_and_groups_from_output(geo_text)
+check(geo_groups == ["part/face"],
+      "geometry face path is the triangle group")
+
+# search injection: surface_contrib_<group> sums to
+# surface_loss (v1.43)
+augment, _info = search.silhouette_setup(
+    surface_trial,
+    os.path.join(ROOT, "examples", "search_surface.scene"),
+    os.path.join(ROOT, "build", "search_surface_search"))
+cand_out = sil.run_scene_output(
+    os.path.join(ROOT, "examples", "search_surface.scene"),
+    {})
+injected = augment(cand_out)
+contribs = {k: v for k, v in injected.items()
+            if k.startswith("surface_contrib_")}
+check(bool(contribs), "surface_contrib outputs injected")
+check(abs(sum(contribs.values())
+          - injected["surface_loss"]) < 1e-9,
+      "injected contributions sum to surface_loss")
+
 print(f"silhouette tests: {passed} passed")

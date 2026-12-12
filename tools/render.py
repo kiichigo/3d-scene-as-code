@@ -332,9 +332,16 @@ def parse_output(text):
     geometries: list of (name, verts (n,3), faces (m,3) int,
     materials [(r,g,b,opacity,roughness,er,eg,eb)...],
     face_materials (m,) int slot per face, -1 = none,  (v0.38)
-    uvs (n,2) or None)  (v0.88: parsed for completeness; scene
+    uvs (n,2) or None,  (v0.88: parsed for completeness; scene
     shading does not use UVs, texture sampling is glTF-input
     only -- see module docstring)
+    None (the glTF shading slot build_triangles reads),
+    face_paths [str|None] per face)  (v1.43: provenance path
+    kept for measurement tools -- silhouette surface-error
+    breakdown by group; shading still ignores it. For an
+    expanded instanced element the path is the element name
+    nested with the prototype's internal path, bake
+    semantics)
     """
     instances, geometries = [], []
     lines = text.splitlines()
@@ -392,8 +399,21 @@ def parse_output(text):
                         else [-1] * len(faces), dtype=np.int64)
                 uvs = np.array(geo[5], dtype=np.float64) \
                     if len(geo) > 5 and geo[5] else None
+                proto_paths = geo[6] if len(geo) > 6 else []
+                proto_slots = geo[7] if len(geo) > 7 else []
+                face_paths = []
+                for fi in range(len(faces)):
+                    slot = proto_slots[fi] \
+                        if fi < len(proto_slots) else -1
+                    internal = proto_paths[slot] \
+                        if 0 <= slot < len(proto_paths) else None
+                    if name and internal:
+                        face_paths.append(
+                            name + "/" + internal)
+                    else:
+                        face_paths.append(name or internal)
                 geometries.append((kind, verts, faces, materials,
-                                   face_mats, uvs))
+                                   face_mats, uvs, None, face_paths))
         elif parts[0] == "material" and instances:
             name, m, _ = instances[-1]
             instances[-1] = (name, m,
@@ -417,10 +437,12 @@ def parse_output(text):
                 p = lines[i].split(); i += 1
                 materials.append(tuple(float(x) for x in p[1:9])
                                + (0.0,) * (9 - len(p)))
-            # provenance-path table (v0.75): identity, not shading;
-            # the renderer ignores it (face path slots likewise)
+            # provenance-path table (v0.75): identity, not
+            # shading; kept since v1.43 for measurement tools
+            paths = []
             while i < len(lines) and \
                     lines[i].split()[:1] == ["geometry_path"]:
+                paths.append(lines[i].split()[1])
                 i += 1
             verts = np.empty((nv, 3))
             uvs = None
@@ -433,13 +455,18 @@ def parse_output(text):
                     if uvs is None:
                         uvs = np.zeros((nv, 2))
                     uvs[k] = [float(p[4]), float(p[5])]
+            face_paths = []
             for k in range(nf):
                 p = lines[i].split(); i += 1
                 faces[k] = [int(p[1]), int(p[2]), int(p[3])]
                 if len(p) > 4:
                     face_mats[k] = int(p[4])
+                slot = int(p[5]) if len(p) > 5 else -1
+                face_paths.append(
+                    paths[slot]
+                    if 0 <= slot < len(paths) else None)
             geometries.append((name, verts, faces, materials,
-                               face_mats, uvs))
+                               face_mats, uvs, None, face_paths))
     return instances, geometries
 
 

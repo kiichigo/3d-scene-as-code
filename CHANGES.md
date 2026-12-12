@@ -4013,3 +4013,25 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   螺旋階段への回帰。ヒトの挟み込みとClaudeの判断を対で記載。
 - README/DESIGN の現在地と残候補を整理8として更新
   （DESIGN「v1.42時点の残候補」）。言語・ランタイム無変更。
+
+## v1.43 参照モデリングの残摩擦（2026-12-12）
+
+- surface_loss の由来パス群別内訳：候補三角形に群
+  （instance要素名／geometry面パス、instanced展開は
+  要素名＋内部パス）を付け、silhouette --surface の
+  JSONにビュー別・集計の surface_by_group（share・
+  深度MAE・法線平均角・contribution＝share×群loss、
+  合計は surface_loss と一致、寄与順）を追加。探索には
+  surface_contrib_<group> として注入。石灯籠 front の
+  誤差の約44%が lantern/plinth に帰属することを実測。
+- 探索開始点への現在既定値候補：宣言
+  "start_from_defaults": true でシーン既定値を
+  --list-params から読んで候補に加える（random は
+  開始点に強制、grid は並べて評価、計画上限+1、
+  範囲外既定値はエラー）。結果に default_candidate。
+- surface.intent の部分指定：path#cap / path#side
+  セレクタ（面法線×ワールドYで群を分割）。石灯籠の
+  軸を smooth=lantern/shaft#side
+  sharp=lantern/shaft#cap と宣言し意図13件全合格。
+- 検証追加：シルエット70件・曲率46件・探索82件。
+  言語・組み込み・ランタイム無変更。

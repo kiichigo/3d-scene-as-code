@@ -37,6 +37,12 @@ Spec (JSON):
                                      // not an error (v1.31)
     "strategy": {"method": "grid"}   // optional, default grid;
                                      // see below for "random"
+    "start_from_defaults": true      // optional (v1.43): also
+                                     // evaluate the scene's
+                                     // current parameter
+                                     // defaults as a candidate
+                                     // (and, under random, force
+                                     // it as a refinement start)
   }
 
 Strategies (v1.28): the default "grid" walks the full
@@ -51,8 +57,20 @@ unusable beyond. "random" is the high-dimensional form:
 Initial candidates are the range center plus a Latin-hypercube
 sample (each dimension's range split into equal strata, one
 sample per stratum) driven by a self-contained splitmix64
-PRNG, so a seed reproduces the exact candidate sequence on
-any Python. The best `starts` mutually distant candidates
+PRNG. With "start_from_defaults" (v1.43, experiment 15
+friction: re-searching from a baked pose had to rediscover
+it, the random center being the range center) the scene's
+current defaults -- read from the built executable's
+--list-params, never re-typed in the declaration -- join as
+one extra candidate (planned bound +1) and are forced as
+the first refinement start; under grid the default point is
+evaluated alongside the grid. A searched parameter with no
+numeric default, or a default outside the declared range,
+is a declaration error, not a silent clamp. The result
+reports the default candidate's score as default_candidate,
+so "did the search actually beat where we were" is a number.
+The seed reproduces the exact candidate sequence on any
+Python. The best `starts` mutually distant candidates
 then get coordinate pattern refinement (2d neighbors per
 sweep, not 3^d), each capped at `refine_evaluations` new
 evaluations (default 48 per dimension). Total evaluations are
@@ -155,7 +173,14 @@ views) plus depth_mae_<view> / normal_angle_<view> /
 surface_loss_<view> are injected: the interior difference
 the outline cannot see (relief inside a frame has IoU 1).
 Coverage stays silhouette_iou's measurement; compose both
-in the objective when both matter.
+in the objective when both matter. Per-group contributions
+surface_contrib_<group> (v1.43; group path sanitized to
+[A-Za-z0-9_], weighted mean over views, summing to
+surface_loss) are injected too, so an objective can weight
+one part's surface error -- or a constraint can cap it --
+without the whole-shape mean diluting it. A group occluded
+in every view contributes 0; groups must be stable across
+candidates for an objective to read them.
 
 bounds (the shared world frame) is required, not derived:
 auto-fitting would normalize away the size/position error
@@ -323,7 +348,56 @@ def planned_random_evaluations(spec, dim):
     running -- the property the grid + 3^d refinement lacked
     at high dimension."""
     p = random_strategy_params(spec, dim)
-    return p["samples"] + p["starts"] * p["refine_evaluations"]
+    extra = 1 if spec.get("start_from_defaults") else 0
+    return p["samples"] + extra \
+        + p["starts"] * p["refine_evaluations"]
+
+
+def scene_param_defaults(exe):
+    """{name: float} of the scene's numeric parameter
+    defaults, read from the built executable's --list-params
+    (v1.43): the defaults live in the scene text, so the
+    search declaration must not re-type them. bool/vec3
+    parameters are omitted (not searchable axes)."""
+    r = subprocess.run([exe, "--list-params"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ValueError(
+            f"--list-params failed (exit {r.returncode}): "
+            f"{r.stderr.strip()[:200]}")
+    defaults = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[0] == "param" \
+                and parts[2] in ("f32", "i32") \
+                and parts[3] == "default":
+            defaults[parts[1]] = float(parts[4])
+    return defaults
+
+
+def default_candidate_values(spec, names, exe):
+    """The start_from_defaults point (v1.43) as a tuple in
+    spec order. Strict: a searched parameter without a
+    numeric scene default, or a default outside the declared
+    search range, is a declaration error -- clamping would
+    silently start somewhere the author did not declare."""
+    defaults = scene_param_defaults(exe)
+    values = []
+    for n in names:
+        if n not in defaults:
+            raise ValueError(
+                f"start_from_defaults: parameter {n!r} has no "
+                "numeric scene default to start from")
+        value = defaults[n]
+        lo = spec["params"][n]["min"]
+        hi = spec["params"][n]["max"]
+        if not lo <= value <= hi:
+            raise ValueError(
+                f"start_from_defaults: default {n}={value} is "
+                f"outside the declared range [{lo}, {hi}]; "
+                "widen the range or drop the flag")
+        values.append(value)
+    return tuple(values)
 
 
 def parse_named_outputs(text):
@@ -623,7 +697,7 @@ def timing_dict(spec, evaluator, compile_s, total_s, planned,
 
 
 def run_random(spec, names, evaluator, candidates, consider,
-               consider_many):
+               consider_many, default_values=None):
     """Random strategy (v1.28): center + Latin-hypercube
     samples, then coordinate pattern refinement from the best
     mutually distant starts, each start capped at a declared
@@ -638,11 +712,29 @@ def run_random(spec, names, evaluator, candidates, consider,
     factor = refine.get("factor", 0.25)
     start = time.perf_counter()
     samples = lhs_samples(spec, names, p["samples"], p["seed"])
+    if default_values is not None:
+        # v1.43: the baked pose joins as one extra candidate
+        # (planned bound accounts for it) and is forced as
+        # the first refinement start below
+        samples = [default_values] + samples
     for i in range(0, len(samples), 512):
         consider_many(samples[i:i + 512])
     sample_evals = len(evaluator.cache)
-    starts = pick_starts(candidates, spec, names,
-                         p["starts"]) if candidates else []
+    default_cand = None
+    if default_values is not None:
+        for cand in candidates:
+            if tuple(cand["params"][n] for n in names) \
+                    == default_values:
+                default_cand = cand
+                break
+    if candidates and default_cand is not None:
+        rest = [c for c in candidates if c is not default_cand]
+        starts = [default_cand] + (
+            pick_starts(rest, spec, names, p["starts"] - 1)
+            if rest and p["starts"] > 1 else [])
+    else:
+        starts = pick_starts(candidates, spec, names,
+                             p["starts"]) if candidates else []
     budget_hit = 0
     for incumbent in starts:
         steps = [spec["params"][n]["step"] for n in names]
@@ -714,8 +806,11 @@ def run_random(spec, names, evaluator, candidates, consider,
                      "starts": p["starts"],
                      "refine_evaluations_per_start":
                          p["refine_evaluations"],
+                     "start_from_defaults":
+                         default_values is not None,
                      "planned_max_evaluations":
                          planned_random_evaluations(spec, dim)},
+        "default_candidate": default_cand,
         "best": best,
         "top": candidates[:5],
         "evaluations": len(evaluator.cache),
@@ -818,7 +913,9 @@ def silhouette_setup(spec, scene_path, exe, build=True):
     setup_s = time.perf_counter() - start
 
     def augment(text):
-        cand_tris = silhouette_tool.triangles_from_output(text)
+        cand_tris, cand_groups = \
+            silhouette_tool.triangles_and_groups_from_output(
+                text)
         if len(cand_tris) == 0:
             raise ValueError(
                 "candidate produced no triangles for the "
@@ -827,11 +924,13 @@ def silhouette_setup(spec, scene_path, exe, build=True):
         weighted = 0.0
         weight_sum = 0.0
         depth_w = normal_w = surface_w = 0.0
+        contrib_w = {}
         for view in views:
             if surface:
                 cand_s = silhouette_tool.rasterize_surface(
                     cand_tris, view["azimuth"],
-                    view["elevation"], bounds, resolution)
+                    view["elevation"], bounds, resolution,
+                    groups=cand_groups)
                 cand_mask = cand_s["mask"]
             else:
                 cand_mask = silhouette_tool.rasterize(
@@ -864,6 +963,16 @@ def silhouette_setup(spec, scene_path, exe, build=True):
                 normal_w += view["weight"] * sm["normal_loss"]
                 surface_w += view["weight"] \
                     * sm["surface_loss"]
+                # per-group contribution (v1.43), aggregated
+                # below into surface_contrib_<group>
+                for row in silhouette_tool \
+                        .surface_group_metrics(
+                            ref_surfaces[view["name"]],
+                            cand_s, extent,
+                            depth_weight, normal_weight):
+                    contrib_w[row["group"]] = \
+                        contrib_w.get(row["group"], 0.0) \
+                        + view["weight"] * row["contribution"]
         iou = weighted / weight_sum
         outputs["silhouette_iou"] = iou
         outputs["silhouette_loss"] = 1.0 - iou
@@ -871,6 +980,20 @@ def silhouette_setup(spec, scene_path, exe, build=True):
             outputs["depth_loss"] = depth_w / weight_sum
             outputs["normal_loss"] = normal_w / weight_sum
             outputs["surface_loss"] = surface_w / weight_sum
+            seen_names = {}
+            for group, total in contrib_w.items():
+                suffix = "".join(
+                    c if c.isalnum() or c == "_" else "_"
+                    for c in group)
+                if suffix in seen_names:
+                    raise ValueError(
+                        f"provenance groups {seen_names[suffix]!r} "
+                        f"and {group!r} sanitize to the same "
+                        f"surface_contrib_{suffix} output; "
+                        "rename one group")
+                seen_names[suffix] = group
+                outputs[f"surface_contrib_{suffix}"] = \
+                    total / weight_sum
         return outputs
 
     info = {
@@ -902,10 +1025,12 @@ def run_search(spec, scene_path, build=True):
         grid_size = 1
         for axis in axes:
             grid_size *= len(axis)
-        planned, planned_is_max = grid_size, False
-        if grid_size > max_evals:
+        planned = grid_size + (
+            1 if spec.get("start_from_defaults") else 0)
+        planned_is_max = False
+        if planned > max_evals:
             return {"status": "error",
-                    "error": f"grid of {grid_size} exceeds "
+                    "error": f"grid of {planned} exceeds "
                              f"max_evaluations {max_evals}; "
                              "coarsen the step or raise the "
                              "bound, or use strategy random"}
@@ -934,6 +1059,13 @@ def run_search(spec, scene_path, build=True):
                     "error": f"build failed: {r.stderr.strip()[:500]}"}
     compile_s = time.perf_counter() - compile_start
 
+    default_values = None
+    if spec.get("start_from_defaults"):
+        try:
+            default_values = default_candidate_values(
+                spec, names, exe)
+        except ValueError as e:
+            return {"status": "error", "error": str(e)}
     augment = None
     silhouette_info = None
     if "silhouette" in spec:
@@ -992,7 +1124,8 @@ def run_search(spec, scene_path, build=True):
 
     if method == "random":
         result = run_random(spec, names, evaluator, candidates,
-                            consider, consider_many)
+                            consider, consider_many,
+                            default_values=default_values)
         evaluator.close()
         result["timing"] = timing_dict(
             spec, evaluator, compile_s,
@@ -1002,6 +1135,14 @@ def run_search(spec, scene_path, build=True):
             result["silhouette"] = silhouette_info
         return result
     start = time.perf_counter()
+    default_cand = None
+    if default_values is not None:
+        # v1.43: the baked pose is scored alongside the grid
+        # (and refinement then walks from it when it is the
+        # incumbent); grid_evaluations counts only the new
+        # evaluations the grid phase itself spent
+        default_cand = consider(default_values)
+    before_grid = len(evaluator.cache)
     chunk = []
     for values in itertools.product(*axes):
         chunk.append(values)
@@ -1010,7 +1151,7 @@ def run_search(spec, scene_path, build=True):
             chunk = []
     if chunk:
         consider_many(chunk)
-    grid_evals = len(evaluator.cache)
+    grid_evals = len(evaluator.cache) - before_grid
 
     # Pattern-search refinement: at each shrink level, walk the
     # 3^d neighborhood at that step until the incumbent stops
@@ -1092,11 +1233,13 @@ def run_search(spec, scene_path, build=True):
             planned_is_max),
         "status": "feasible" if feasible else "infeasible_in_grid",
         "scene": spec["scene"],
+        "default_candidate": default_cand,
         "best": best,
         "top": candidates[:5],
         "evaluations": len(evaluator.cache),
         "grid_evaluations": grid_evals,
-        "refine_evaluations": len(evaluator.cache) - grid_evals,
+        "refine_evaluations": len(evaluator.cache)
+                              - before_grid - grid_evals,
         "feasible_count": sum(
             1 for c in candidates if c["total_violation"] == 0.0),
         "evaluation_errors": errors,
@@ -1134,10 +1277,15 @@ def validate_spec(spec):
     _check_keys(spec, ("scene", "params", "fixed_params", "time",
                        "constraints", "objective", "refine",
                        "max_evaluations", "strategy",
-                       "time_budget_s", "batch", "silhouette"),
+                       "time_budget_s", "batch", "silhouette",
+                       "start_from_defaults"),
                 "spec")
     if "batch" in spec and not isinstance(spec["batch"], bool):
         raise ValueError("batch must be a boolean")
+    if "start_from_defaults" in spec and not isinstance(
+            spec["start_from_defaults"], bool):
+        raise ValueError(
+            "start_from_defaults must be a boolean")
     for key in ("scene", "params", "constraints", "objective"):
         if key not in spec:
             raise ValueError(f"spec is missing {key!r}")
@@ -1331,6 +1479,16 @@ Numeric search over scene parameters. The spec JSON declares:
                    exceeding it, or the planned-cost
                    estimate exceeding it, is a warning in
                    result.timing, not an error
+  start_from_defaults
+                   also evaluate the scene's current
+                   parameter defaults (read via --list-params)
+                   as a candidate (optional, default false,
+                   v1.43); under random it is forced as the
+                   first refinement start, under grid it is
+                   scored alongside the grid. Planned bound
+                   +1. A default outside the declared range
+                   is an error. The result reports its score
+                   as default_candidate
   strategy       {method: "grid"} (default; full Cartesian
                  grid, exponential in dimension) or
                  {method: "random", seed, samples, starts,
@@ -1368,7 +1526,11 @@ Numeric search over scene parameters. The spec JSON declares:
                  and per-view depth_mae_<view> /
                  normal_angle_<view> / surface_loss_<view>
                  from visible-surface depth/normal maps
-                 (v1.37, the interior difference).
+                 (v1.37, the interior difference), plus
+                 surface_contrib_<group> per candidate
+                 provenance group (v1.43; path sanitized to
+                 [A-Za-z0-9_], contributions sum to
+                 surface_loss).
 
 Result JSON on stdout. Exit: 0 feasible, 1 infeasible_in_grid
 / infeasible_in_samples, 2 spec/tool error. See SPEC.md

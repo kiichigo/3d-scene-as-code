@@ -195,7 +195,6 @@ scene(base_w: f32 = 0.79500 in [0.5, 0.85],
   assert "all faces pathed" geometry_unpathed_face_count(result.g) == 0.0;
   assert "all faces materialed" geometry_unmaterialed_face_count(result.g) == 0.0;
   note "search" "random silhouette+surface search (front+top, side=front by symmetry), stage1 2650 evals res96 IoU 0.966, stage2 1500 evals res160 IoU 0.959, stage3 (level-parameterised heights) 2100 evals res160 IoU 0.974, stage4 (collar as bulge, width subset) 1200 evals res160 IoU 0.979; declarations/results exp_p_lantern*.json and exp_p_lantern_stage{2,3,4}*.json; defaults baked from stage4 best";
-  note "surface.intent" "smooth=lantern/base,lantern/plinth,lantern/posts,lantern/finial sharp=lantern/roof,lantern/dome,lantern/platform,lantern/floor,lantern/ceiling,lantern/under,lantern/glow";
-  note "shaft_intent" "shaft side is smooth but lathe cap rims are 90deg, so no single smooth/sharp intent is declared for lantern/shaft";
+  note "surface.intent" "smooth=lantern/base,lantern/plinth,lantern/posts,lantern/finial,lantern/shaft#side sharp=lantern/roof,lantern/dome,lantern/platform,lantern/floor,lantern/ceiling,lantern/under,lantern/glow,lantern/shaft#cap";
   note "view.camera" "azimuth=35 elevation=18 distance=3.4 target=0,0.8,0";
 }

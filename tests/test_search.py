@@ -375,4 +375,71 @@ check(oob_result["evaluations"] == 6
 check(oob_result["timing"]["batch_processes"] >= 2,
       "batch process restarted after runtime error")
 
+# --- start_from_defaults (v1.43) ---
+with open(os.path.join(ROOT, "examples",
+                       "search_room.json")) as f:
+    defaults_trial = json.load(f)
+defaults_trial["start_from_defaults"] = True
+for p in defaults_trial["params"].values():
+    p["step"] *= 4  # coarse grid: the baked pose is off-grid
+defaults_trial["refine"] = {"rounds": 0}
+search.validate_spec(defaults_trial)
+defaults_result = search.run_search(
+    defaults_trial,
+    os.path.join(ROOT, "examples", "search_room.scene"))
+check(defaults_result["status"] == "feasible",
+      "defaults-start grid search feasible")
+dc = defaults_result["default_candidate"]
+check(dc is not None and dc["total_violation"] == 0.0,
+      "default candidate scored and feasible (baked pose)")
+check(defaults_result["best"]["objective"]
+      <= dc["objective"] + 1e-12,
+      "best is at least as good as the starting defaults")
+check(defaults_result["evaluations"]
+      == defaults_result["grid_evaluations"] + 1
+      and defaults_result["timing"]["planned_evaluations"]
+      == defaults_result["evaluations"],
+      "planned bound counts the extra default candidate")
+# random: planned bound +1 and the default candidate present
+with open(os.path.join(ROOT, "examples",
+                       "search_two_chairs.json")) as f:
+    defaults_random = json.load(f)
+defaults_random["start_from_defaults"] = True
+defaults_random["strategy"] = {
+    "method": "random", "seed": 1, "samples": 40,
+    "starts": 2, "refine_evaluations": 30}
+search.validate_spec(defaults_random)
+check(search.planned_random_evaluations(defaults_random, 6)
+      == 40 + 1 + 2 * 30,
+      "random planned bound includes the default candidate")
+defaults_random_result = search.run_search(
+    defaults_random,
+    os.path.join(ROOT, "examples", "search_two_chairs.scene"))
+check(defaults_random_result["default_candidate"] is not None
+      and defaults_random_result["strategy"]
+      ["start_from_defaults"] is True
+      and defaults_random_result["best"]["objective"]
+      <= defaults_random_result["default_candidate"]
+      ["objective"] + 1e-12,
+      "random defaults start scored, best no worse")
+# a default outside the declared range is an error, not a clamp
+outside = json.loads(json.dumps(defaults_trial))
+outside["params"]["chair_x"] = {"min": -2.0, "max": 0.0,
+                                "step": 0.5}
+outside_result = search.run_search(
+    outside, os.path.join(ROOT, "examples",
+                          "search_room.scene"))
+check(outside_result["status"] == "error"
+      and "outside the declared range"
+      in outside_result["error"],
+      "default outside range is a declaration error")
+bad_flag = json.loads(json.dumps(defaults_trial))
+bad_flag["start_from_defaults"] = "yes"
+try:
+    search.validate_spec(bad_flag)
+    flag_rejected = False
+except ValueError:
+    flag_rejected = True
+check(flag_rejected, "start_from_defaults must be a boolean")
+
 print(f"search tests: {passed} passed")

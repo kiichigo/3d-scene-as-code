@@ -4111,8 +4111,20 @@ python3 tools/search.py examples/search_room.json
 #     "max_evaluations": 20000,          // 任意、安全上限
 #     "time_budget_s": 120,              // 任意、時間予算（v1.31）
 #     "batch": true,                     // 任意、バッチ評価（v1.34）
-#     "strategy": {"method": "grid"}     // 任意、既定 grid
+#     "strategy": {"method": "grid"},    // 任意、既定 grid
+#     "start_from_defaults": true        // 任意、既定値開始（v1.43）
 #   }
+# start_from_defaults（v1.43、実験15の摩擦：焼き込み済みの
+# 姿勢から再探索するとき、random の中心候補は範囲中心で
+# 現在の既定値を再発見しなければならなかった）は、シーンの
+# 現在のパラメータ既定値を実行ファイルの --list-params から
+# 読んで（宣言に書き写さない）候補に1つ加える。random では
+# 精密化の開始点の1つ目に強制し、grid ではグリッドと並べて
+# 評価する（精密化はそれが最良点ならそこから歩く）。計画
+# 評価数の上限は +1。数値既定値の無いパラメータ、宣言範囲の
+# 外にある既定値はエラーで、黙ってクランプしない。結果JSON
+# の default_candidate に既定値候補のスコアが出るので、
+# 「探索は出発点より良くなったか」が数値で読める
 # params は探索対象のシーンパラメータ（min/max/step 必須、
 # step > 0）。constraints は名前付き output への不等式で
 # op は <= >= < > == のいずれか。objective は名前付き
@@ -4273,12 +4285,27 @@ python3 tools/silhouette.py \
   --bounds -1.1,-0.8,-0.35,1.1,0.8,0.35 \
   --views front --surface \
   --map-out build/search_surface_baked
+# 由来パス群別の内訳（v1.43、実験15の摩擦：正面の法線
+# 平均角14.9度がどの部品由来か数値だけでは特定できな
+# かった）：--surface の JSON はビューごとに
+# surface_by_group（候補の由来パス群ごとに重なり画素数・
+# share・深度MAE・符号付き平均・法線平均角・群の
+# surface_loss と contribution＝share×群loss、寄与の大きい
+# 順）と、ビュー重み付き平均の寄与の集計 surface_by_group
+# を返す。寄与の合計は surface_loss に一致する。帰属は候補
+# 側の部品（著者が直す側）で、参照側の構造とは対応付け
+# ない。遮蔽されて見えない群は現れない（その誤差は
+# シルエットの計測）。石灯籠の実測では正面の誤差の約44%が
+# lantern/plinth（法線48.4度・深度MAE 0.134m）に帰属した。
 # 探索宣言では silhouette の中に "surface": true
 # （または {"depth_weight": w, "normal_weight": w}）を
 # 足すと、depth_loss / normal_loss / surface_loss
 # （ビュー重み付き平均）と depth_mae_<view> /
-# normal_angle_<view> / surface_loss_<view> が合成 output
-# として追加注入される。実例は額縁の中のレリーフ
+# normal_angle_<view> / surface_loss_<view>、さらに群別
+# 寄与 surface_contrib_<group>（パスを [A-Za-z0-9_] に
+# 正規化、合計は surface_loss）が合成 output
+# として追加注入される。部品ごとの表面誤差だけを評価関数
+# や制約にできる。実例は額縁の中のレリーフ
 # examples/search_surface.scene + .json：正面シルエットは
 # つまみによらず IoU 1（額縁が輪郭を決める）で、内側の
 # 膨らみ4つまみを正面の深度・法線だけで探索し、
@@ -4322,6 +4349,21 @@ python3 tools/silhouette.py \
 # 折れが実在する」。群をまたぐ境界辺は boundary_edges /
 # boundary_max_dihedral_deg として別に返し、どちらの群の
 # 判定にも入れない（部品同士の意図的な角は境界に住む）。
+# 部分指定（v1.43、実験15の摩擦：回転体の軸は側面が滑らか
+# でキャップ縁が意図的な90度という混合部品で、単一宣言が
+# できなかった）：パスにセレクタ path#cap / path#side を
+# 付けると、群を面法線とワールドYのなす角で分割する
+# （#cap は |normal.y| >= cos45度、#side はその残り。
+# Y軸回転体・円柱のキャップと側面）。混合部品は
+# "smooth=lantern/shaft#side sharp=lantern/shaft#cap" と
+# 宣言する。smooth セレクタは選択部分の内部辺だけを判定し
+# キャップ縁は数えない。sharp セレクタは同じ群の残りとの
+# 継ぎ目の折れも認める（境界辺は群内スコープで
+# boundary_sharp_edges として数える）。セレクタはワールドY
+# 基準なので、Y軸から回した部品は由来パスを分けること。
+# 全体パス宣言とセレクタ宣言が関連パスで重なるのは曖昧と
+# してエラー。石灯籠の軸はこれで宣言でき、意図13件全合格
+# （側面 p95 9.0度、キャップ継ぎ目90度×80辺）
 # CLI の --smooth/--sharp で追加宣言、--no-intent-notes で
 # note 無視。未知キー・重複宣言・面に一致しないパスは
 # 道具エラー（綴りミスを黙って測らない）。意図判定の

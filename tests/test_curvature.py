@@ -260,4 +260,70 @@ check(r.returncode == 2, "unknown intent path exits 2")
 check(json.loads(r.stdout)["status"] == "error",
       "unknown intent path reports an error object")
 
+# --- unit: partial intent selectors (v1.43) ---
+# a Y-axis cylinder as one group: smooth side, sharp cap
+# rims -- the experiment-15 shaft shape neither whole-path
+# declaration fit
+seg = 24
+cyl_verts = []
+for y in (0.0, 1.0):
+    for k in range(seg):
+        a = 2.0 * math.pi * k / seg
+        cyl_verts.append([0.5 * math.cos(a), y,
+                          0.5 * math.sin(a)])
+cyl_verts.append([0.0, 0.0, 0.0])
+cyl_verts.append([0.0, 1.0, 0.0])
+cyl_faces = []
+for k in range(seg):
+    k2 = (k + 1) % seg
+    cyl_faces.append([k, seg + k, seg + k2])
+    cyl_faces.append([k, seg + k2, k2])
+    cyl_faces.append([2 * seg, k2, k])
+    cyl_faces.append([2 * seg + 1, seg + k, seg + k2])
+cyl_groups = ["shaft"] * len(cyl_faces)
+partial = curv.parse_intent_notes(
+    [(None, "surface.intent",
+      "smooth=shaft#side sharp=shaft#cap")])
+check([(d["kind"], d["selector"]) for d in partial]
+      == [("smooth", "side"), ("sharp", "cap")],
+      "selector declarations parse")
+report_p, _mesh_p = curv.analyze(
+    np.array(cyl_verts), np.array(cyl_faces), cyl_groups,
+    partial)
+check(all(d["pass"] for d in report_p["intents"]),
+      f"mixed part passes by selector "
+      f"({[(d['kind'], d['selector'], d['pass']) for d in report_p['intents']]})")
+side_m = report_p["intents"][0]["measure"]
+cap_m = report_p["intents"][1]["measure"]
+check(side_m["faces"] == 2 * seg and cap_m["faces"] == 2 * seg,
+      "selector partitions the group faces")
+check(abs(cap_m["boundary_max_dihedral_deg"] - 90.0) < 1e-6
+      and cap_m["boundary_sharp_edges"] == 2 * seg,
+      "cap seam to the side is the declared 90deg crease")
+report_w, _mesh_w = curv.analyze(
+    np.array(cyl_verts), np.array(cyl_faces), cyl_groups,
+    [{"kind": "smooth", "path": "shaft", "selector": None}])
+check(report_w["intents"][0]["pass"] is False,
+      "whole-path smooth still fails on the cap rims "
+      "(the selector is what changed)")
+
+
+def intent_error(body):
+    try:
+        curv.parse_intent_notes(
+            [(None, "surface.intent", body)])
+    except ValueError:
+        return True
+    return False
+
+
+check(intent_error("smooth=shaft#rim"),
+      "unknown selector rejected")
+check(intent_error("smooth=shaft sharp=shaft#cap"),
+      "whole-path overlapping selector rejected")
+check(intent_error("smooth=shaft#side sharp=shaft#side"),
+      "same selector declared both kinds rejected")
+check(not intent_error("smooth=shaft#side sharp=shaft#cap"),
+      "cap/side pair is allowed")
+
 print(f"test_curvature: {passed} checks passed")

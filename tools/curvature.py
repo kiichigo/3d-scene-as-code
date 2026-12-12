@@ -46,7 +46,29 @@ negligible sharp length; a sharp group passes when a real
 crease exists inside it. Edges crossing a group boundary
 are reported separately (boundary_max_dihedral_deg) and
 never counted against either side: the boundary is exactly
-where a deliberate corner between two parts lives. CLI
+where a deliberate corner between two parts lives.
+
+Partial specification (v1.43, experiment 15 friction: a
+lathe shaft is one group whose side is smooth and whose
+cap rims are a deliberate 90 deg, so neither declaration
+fit): a path may carry a face selector, path#cap or
+path#side, partitioning the group by face normal against
+world Y -- #cap is |normal.y| >= cos(45 deg) (the end caps
+of a Y-axis lathe/cylinder), #side the rest. The pair
+declares a mixed part:
+
+    note "surface.intent"
+      "smooth=lantern/shaft#side sharp=lantern/shaft#cap";
+
+A smooth selector judges only edges with both faces in the
+selected part, so the cap rim does not count against the
+side; a sharp selector accepts the crease on the seam to
+the rest of its own group (boundary edges scoped to the
+group), since that seam is the declared corner. The
+selector follows world Y, so a part rotated away from the
+Y axis needs its own provenance sub-paths instead. A whole
+path declaration overlapping a selector declaration on a
+related path is an error (ambiguous intent). CLI
 --smooth/--sharp add declarations; --no-intent-notes
 ignores the note. Unknown keys, duplicate declarations and
 intent paths matching no faces are tool errors (a typo must
@@ -212,12 +234,76 @@ def parse_notes(text):
     return notes
 
 
+SELECTORS = ("cap", "side")
+
+
+def split_intent_path(raw):
+    """(path, selector|None) from an intent path, where the
+    optional selector is path#cap / path#side (v1.43 partial
+    specification). Strict: unknown selector is ValueError."""
+    if "#" not in raw:
+        return raw, None
+    path, selector = raw.rsplit("#", 1)
+    if not path or selector not in SELECTORS:
+        raise ValueError(
+            f"surface.intent path {raw!r} has unknown selector; "
+            f"known: {[ '#' + s for s in SELECTORS]}")
+    return path, selector
+
+
+def _paths_related(a, b):
+    return a == b or a.startswith(b + "/") \
+        or b.startswith(a + "/")
+
+
+def merge_intents(intents, extra):
+    """Fold declarations into intents, strict (v1.43):
+    identical declarations fold; the same path+selector
+    declared both kinds is an error; a whole-path
+    declaration overlapping a selector declaration on a
+    related path is ambiguous and an error; the cap/side
+    pair on one path is the mixed-part form and is allowed.
+    Returns the merged list."""
+    merged = list(intents)
+    for decl in extra:
+        duplicate = False
+        for old in merged:
+            same = old["path"] == decl["path"] and \
+                old.get("selector") == decl.get("selector")
+            if same:
+                if old["kind"] != decl["kind"]:
+                    spec = decl["path"] + (
+                        "#" + decl["selector"]
+                        if decl.get("selector") else "")
+                    raise ValueError(
+                        f"surface.intent path {spec!r} declared "
+                        f"both {old['kind']} and {decl['kind']}")
+                duplicate = True
+                continue
+            if _paths_related(old["path"], decl["path"]) and (
+                    (old.get("selector") is None)
+                    != (decl.get("selector") is None)
+                    or (old.get("selector") is not None
+                        and decl.get("selector") is not None
+                        and old["path"] != decl["path"])):
+                raise ValueError(
+                    "surface.intent whole-path and selector "
+                    f"declarations overlap: {old['path']!r} and "
+                    f"{decl['path']!r}; declare the part with "
+                    "selectors only, or split its provenance "
+                    "paths")
+        if not duplicate:
+            merged.append(decl)
+    return merged
+
+
 def parse_intent_notes(notes):
     """surface.intent declarations from notes, strict:
     unknown keys / malformed fields / duplicates are
-    ValueError. Repeated identical declarations fold."""
+    ValueError. Repeated identical declarations fold.
+    Each declaration is {kind, path, selector} with selector
+    None, "cap" or "side" (v1.43)."""
     intents = []
-    seen = {}
     for target, key, body in notes:
         if key != "surface.intent" or target is not None:
             continue
@@ -232,17 +318,14 @@ def parse_intent_notes(notes):
                 raise ValueError(
                     f"surface.intent unknown key {kind!r}; "
                     f"known: smooth, sharp")
-            for path in raw.split(","):
-                if not path:
+            for entry in raw.split(","):
+                if not entry:
                     raise ValueError(
                         "surface.intent has an empty path")
-                if path in seen and seen[path] != kind:
-                    raise ValueError(
-                        f"surface.intent path {path!r} declared "
-                        f"both {seen[path]} and {kind}")
-                if path not in seen:
-                    seen[path] = kind
-                    intents.append({"kind": kind, "path": path})
+                path, selector = split_intent_path(entry)
+                intents = merge_intents(intents, [{
+                    "kind": kind, "path": path,
+                    "selector": selector}])
     return intents
 
 
@@ -400,7 +483,8 @@ class Mesh:
                              self.face_normal[f2]), -1.0, 1.0)
         return math.degrees(math.acos(dot))
 
-    def measure(self, face_mask, sharp_deg):
+    def measure(self, face_mask, sharp_deg,
+                boundary_scope=None):
         """Continuity/curvature report for a face subset.
         Internal edges (both faces in the subset) carry the
         G1 numbers; boundary edges (one face in, manifold in
@@ -408,9 +492,15 @@ class Mesh:
         are read from the full mesh (G0 is a property of the
         solid, not of the selection). Vertex curvature uses
         interior vertices only (all incident faces in the
-        subset) so a group boundary does not fake curvature."""
+        subset) so a group boundary does not fake curvature.
+        boundary_scope (v1.43, partial intent) restricts
+        boundary edges to neighbours inside that mask -- the
+        seam to the rest of the same group, not to other
+        parts."""
         face_idx = np.nonzero(face_mask)[0]
         in_subset = set(int(f) for f in face_idx)
+        in_scope = None if boundary_scope is None else set(
+            int(f) for f in np.nonzero(boundary_scope)[0])
         internal_angles = []
         internal_lengths = []
         boundary_angles = []
@@ -437,6 +527,9 @@ class Mesh:
                 other = incident[0][0] \
                     if incident[1][0] == mine[0] \
                     else incident[1][0]
+                if in_scope is not None \
+                        and other not in in_scope:
+                    continue
                 if not (self.degenerate[mine[0]]
                         or self.degenerate[other]):
                     boundary_angles.append(
@@ -514,6 +607,8 @@ class Mesh:
             "sharp_edge_length_fraction":
                 sharp_len / total_len if total_len > 0 else None,
             "boundary_edges": int(len(boundary_angles)),
+            "boundary_sharp_edges": int(sum(
+                1 for a in boundary_angles if a > sharp_deg)),
             "boundary_max_dihedral_deg":
                 float(max(boundary_angles))
                 if boundary_angles else None,
@@ -552,12 +647,31 @@ def analyze(verts, faces, groups, intents, sharp_deg=30.0,
             np.array([g == group for g in groups]), sharp_deg)
     for intent in intents:
         mask = group_mask(groups, intent["path"])
+        selector = intent.get("selector")
+        spec = intent["path"] + (
+            "#" + selector if selector else "")
         if not mask.any():
             raise ValueError(
                 f"surface intent path {intent['path']!r} "
                 f"matches no faces (groups: "
                 f"{sorted(set(groups))})")
-        m = mesh.measure(mask, sharp_deg)
+        boundary_scope = None
+        if selector is not None:
+            # partial specification (v1.43): partition the
+            # group by face normal against world Y; boundary
+            # edges are scoped to the rest of the same group
+            cap = np.abs(mesh.face_normal[:, 1]) \
+                >= math.cos(math.radians(45.0))
+            boundary_scope = mask
+            mask = mask & (cap if selector == "cap"
+                           else ~cap)
+            if not mask.any():
+                raise ValueError(
+                    f"surface intent {spec!r} selects no "
+                    f"faces (the group has no {selector} part "
+                    "by the world-Y normal rule)")
+        m = mesh.measure(mask, sharp_deg,
+                         boundary_scope=boundary_scope)
         if intent["kind"] == "smooth":
             p95 = m["dihedral_deg"]["p95"]
             frac = m["sharp_edge_length_fraction"]
@@ -565,6 +679,18 @@ def analyze(verts, faces, groups, intents, sharp_deg=30.0,
                   and (frac is None or frac <= 0.02))
             criterion = (f"p95 dihedral <= {sharp_deg} deg and "
                          f"sharp length fraction <= 0.02")
+        elif selector is not None:
+            # the declared corner is the seam to the rest of
+            # the group, so boundary creases count here
+            crease = max(m["dihedral_deg"]["max"] or 0.0,
+                         m["boundary_max_dihedral_deg"] or 0.0)
+            ok = (m["sharp_edges"]
+                  + m["boundary_sharp_edges"] >= 1
+                  and crease > sharp_deg)
+            criterion = (
+                f"a crease exists inside the part or on its "
+                f"seam to the rest of the group: max dihedral "
+                f"> {sharp_deg} deg")
         else:
             ok = (m["sharp_edges"] >= 1
                   and m["dihedral_deg"]["max"] is not None
@@ -574,6 +700,7 @@ def analyze(verts, faces, groups, intents, sharp_deg=30.0,
         report["intents"].append({
             "kind": intent["kind"],
             "path": intent["path"],
+            "selector": selector,
             "pass": bool(ok),
             "criterion": criterion,
             "measure": m,
@@ -748,7 +875,12 @@ mean curvature, and a G2-proxy curvature variation. Intent
 is declared in the scene (note "surface.intent"
 "smooth=path sharp=path,path") or with --smooth/--sharp;
 boundary edges between groups are reported apart and never
-counted against either side. --zebra-out writes a zebra
+counted against either side. A mixed part (smooth side,
+sharp cap rims) declares partial intent with selectors
+(v1.43): smooth=path#side sharp=path#cap partitions the
+group by face normal against world Y (|normal.y| >=
+cos45deg is cap); the sharp selector accepts the crease on
+its seam to the rest of the group. --zebra-out writes a zebra
 diagnostic PNG (crease-aware smooth normals, sharp edges
 red). Exit: 0 success (a failed intent verdict is a
 measurement), 2 tool/scene error. See SPEC.md."""
@@ -793,12 +925,16 @@ def main(argv):
                 weld_eps = float(args[i])
             elif arg == "--smooth":
                 i += 1
+                path, selector = split_intent_path(args[i])
                 cli_intents.append({"kind": "smooth",
-                                    "path": args[i]})
+                                    "path": path,
+                                    "selector": selector})
             elif arg == "--sharp":
                 i += 1
+                path, selector = split_intent_path(args[i])
                 cli_intents.append({"kind": "sharp",
-                                    "path": args[i]})
+                                    "path": path,
+                                    "selector": selector})
             elif arg == "--no-intent-notes":
                 no_intent_notes = True
             elif arg == "--zebra-out":
@@ -846,15 +982,7 @@ def main(argv):
         verts, faces, groups, notes = parse_output(text)
         intents = [] if no_intent_notes else \
             parse_intent_notes(notes)
-        seen = {d["path"]: d["kind"] for d in intents}
-        for d in cli_intents:
-            if d["path"] in seen and seen[d["path"]] != d["kind"]:
-                raise ValueError(
-                    f"intent path {d['path']!r} declared both "
-                    f"{seen[d['path']]} and {d['kind']}")
-            if d["path"] not in seen:
-                seen[d["path"]] = d["kind"]
-                intents.append(d)
+        intents = merge_intents(intents, cli_intents)
         t0 = time.perf_counter()
         report, mesh = analyze(verts, faces, groups, intents,
                                sharp_deg, weld_eps)

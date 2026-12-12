@@ -3882,3 +3882,34 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   解析矩形の面積/IoU・重心/bbox差・透明除外・宣言検証・
   CLI 比較・縮小探索・batch/process 一致）。ツール検証群
   21→22本。
+
+## v1.37 深度・法線の診断比較（2026-12-12）
+
+- tools/silhouette.py 拡張：同じ直交投影フレームで可視
+  表面の深度マップ（カメラ向き座標）と法線マップ
+  （幾何法線をカメラ向きに反転）をラスタ化し、両形状が
+  覆う画素で深度差 MAE・RMSE・最大・符号付き平均と
+  法線平均角度を返す。depth_loss（MAE÷フレーム最大辺）と
+  normal_loss（平均 1−dot）の重み付き和が surface_loss。
+  覆う範囲の食い違いは IoU の計測のままで二重計上しない。
+  CLI は --surface / --map-out（深度差ヒートマップ＋
+  法線マップ PNG）。
+- 数値探索への接続：silhouette 宣言に "surface": true
+  （または重み指定）を足すと depth_loss / normal_loss /
+  surface_loss とビュー別 depth_mae_<view> /
+  normal_angle_<view> / surface_loss_<view> を合成 output
+  として注入。宣言検証は厳密（型・負の重み・両方0・
+  未知キーはエラー）。
+- 実例：額縁の中のレリーフ（examples/search_surface.
+  scene + .json、参照は search_surface_target.scene）。
+  正面シルエットはつまみによらず IoU 1 で、内側の膨らみ
+  4つまみを正面の深度・法線だけで探索。787評価・約19秒
+  （中央値23ms/評価、見積もり19.6秒）、surface_loss
+  0.0766→0.00022、参照の膨らみをほぼ復元。結果は既定値に
+  焼き込み、条件は search note、結果JSONは
+  examples/search_surface_result.json。レンダ＋深度差・
+  法線マップを目視確認済み。言語・ランタイム無変更。
+- 検証追加：tests/test_silhouette.py に25件追加し計62件
+  （zずれで IoU 1 のまま深度MAE=ずれ量、傾斜面の法線
+  角度=傾斜角、同一形状で損失0、重なり無しの扱い、
+  CLI --surface、宣言検証、縮小探索での膨らみ復元）。

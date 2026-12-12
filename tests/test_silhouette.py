@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for silhouette comparison (v1.36):
+"""Tests for silhouette comparison (v1.36) and depth/normal
+diagnostic comparison (v1.37):
 tools/silhouette.py plus its connection to numeric search
 (tools/search.py "silhouette" declaration).
 
@@ -214,5 +215,140 @@ check(batch_result["best"]["params"]
       and batch_result["best"]["objective"]
       == process_result["best"]["objective"],
       "batch and process silhouette searches agree exactly")
+
+# --- unit: depth/normal surface comparison (v1.37) ---
+# same box shifted toward the camera: outline identical
+# (IoU 1), depth MAE exactly the shift, normals identical
+near_text = ("instance box 1.6 0 0 0 0 1 0 0 0 0 1 0 "
+             "0 0 0.2 1\n")
+near = sil.triangles_from_output(near_text)
+surf = sil.compare(box, near, sil.resolve_views(["front"]),
+                   bounds, 40, surface=True)
+check(surf["iou"] == 1.0, "z-shift is invisible to outline")
+fv = surf["views"]["front"]
+check(math.isclose(fv["depth_mae"], 0.2, abs_tol=1e-9),
+      f"depth MAE is the z shift {fv['depth_mae']}")
+check(math.isclose(fv["depth_mean_signed"], 0.2,
+                   abs_tol=1e-9),
+      "signed depth says candidate is closer")
+check(fv["normal_angle_mean_deg"] == 0.0
+      and fv["normal_loss"] == 0.0, "same normals, no loss")
+check(math.isclose(surf["surface_loss"], 0.2 / 2.0),
+      "surface_loss = MAE/extent + normal_loss")
+same = sil.compare(box, box, sil.resolve_views(["front"]),
+                   bounds, 40, surface=True)
+check(same["surface_loss"] == 0.0
+      and same["views"]["front"]["depth_max_abs"] == 0.0,
+      "identical shapes: zero surface loss")
+# surface mask agrees with the silhouette mask pixel for pixel
+check((surf["surfaces"]["front"][0]["mask"] == mask).all(),
+      "surface mask == silhouette mask")
+# tilted plane vs flat plane: normal angle is the tilt
+tilt = math.radians(30.0)
+flat_tri = sil.np.array([[[-0.8, -0.4, 0.0], [0.8, -0.4, 0.0],
+                          [0.0, 0.4, 0.0]]])
+tilt_tri = sil.np.array([[[-0.8, -0.4, -0.8 * math.tan(tilt)],
+                          [0.8, -0.4, 0.8 * math.tan(tilt)],
+                          [0.0, 0.4, 0.0]]])
+tv = sil.compare(flat_tri, tilt_tri,
+                 sil.resolve_views(["front"]), bounds, 40,
+                 surface=True)["views"]["front"]
+check(abs(tv["normal_angle_mean_deg"] - 30.0) < 0.5,
+      f"normal angle is the tilt {tv['normal_angle_mean_deg']}")
+check(tv["depth_mae"] > 0.1, "tilt also moves depth")
+# no overlap: losses are the documented worst case
+far_text = ("instance box 1.6 0 0 0 0 1 0 0 0 0 1 0 "
+            "5 0 0 1\n")
+far = sil.compare(box, sil.triangles_from_output(far_text),
+                  sil.resolve_views(["front"]), bounds, 40,
+                  surface=True)
+check(far["views"]["front"]["depth_mae"] is None
+      and far["surface_loss"] == 2.0,
+      "no overlap: depth_mae None, surface_loss = weights")
+
+# --- e2e: CLI --surface on the relief plaque ---
+def cli_surface(extra):
+    r = subprocess.run(
+        [sys.executable,
+         os.path.join(ROOT, "tools", "silhouette.py"),
+         "examples/search_surface_target.scene",
+         "examples/search_surface.scene",
+         "--bounds", "-1.1,-0.8,-0.35,1.1,0.8,0.35",
+         "--views", "front", "--surface"] + extra,
+        capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout)
+
+
+baked_s = cli_surface([])
+check(baked_s["iou"] == 1.0,
+      "front outline blind to the bump (IoU exactly 1)")
+check(baked_s["surface_loss"] < 0.001,
+      f"baked surface loss {baked_s['surface_loss']}")
+guess_s = cli_surface(
+    ["--param", "bump_x=-0.3", "--param", "bump_y=-0.25",
+     "--param", "bump_r=0.3", "--param", "bump_h=0.1"])
+check(guess_s["iou"] == 1.0
+      and guess_s["surface_loss"] > 0.05,
+      "guess: same IoU, large surface loss "
+      f"{guess_s['surface_loss']}")
+check(guess_s["views"]["front"]["normal_angle_mean_deg"] > 5.0,
+      "guess normal angle is measurable")
+
+# --- unit: search declaration validation (surface) ---
+with open(os.path.join(ROOT, "examples",
+                       "search_surface.json")) as f:
+    surface_trial = json.load(f)
+
+
+def surface_spec_error(mutate):
+    bad = json.loads(json.dumps(surface_trial))
+    mutate(bad)
+    try:
+        search.validate_spec(bad)
+    except ValueError:
+        return True
+    return False
+
+
+check(not surface_spec_error(lambda b: None),
+      "surface trial spec is valid")
+check(surface_spec_error(lambda b: b["silhouette"].update(
+        surface="yes")), "surface must be bool or object")
+check(surface_spec_error(lambda b: b["silhouette"].update(
+        surface={"depth_weight": -1})),
+      "negative depth weight rejected")
+check(surface_spec_error(lambda b: b["silhouette"].update(
+        surface={"depth_weight": 0, "normal_weight": 0})),
+      "both weights zero rejected")
+check(surface_spec_error(lambda b: b["silhouette"].update(
+        surface={"bogus": 1})),
+      "unknown surface key rejected")
+check(not surface_spec_error(lambda b: b["silhouette"].update(
+        surface={"normal_weight": 2.0})),
+      "weighted surface spec is valid")
+
+# --- e2e: reduced surface search recovers the bump ---
+reduced_s = json.loads(json.dumps(surface_trial))
+reduced_s["strategy"] = {"method": "random", "seed": 1,
+                         "samples": 60, "starts": 2,
+                         "refine_evaluations": 64}
+result_s = search.run_search(
+    reduced_s,
+    os.path.join(ROOT, "examples", "search_surface.scene"))
+check(result_s["status"] == "feasible",
+      f"reduced surface search {result_s['status']}")
+check(result_s["best"]["objective"] < 0.01,
+      f"reduced surface loss {result_s['best']['objective']} "
+      "(guess was 0.0766)")
+check(abs(result_s["best"]["params"]["bump_x"] - 0.3) < 0.1
+      and abs(result_s["best"]["params"]["bump_h"] - 0.3)
+      < 0.1,
+      "reduced search lands near the reference bump")
+check(result_s["best"]["constraints"][0]["actual"] == 1.0,
+      "silhouette constraint reads IoU 1 throughout")
+check(result_s["silhouette"]["surface"]
+      == {"depth_weight": 1.0, "normal_weight": 1.0},
+      "surface info reported in result")
 
 print(f"silhouette tests: {passed} passed")

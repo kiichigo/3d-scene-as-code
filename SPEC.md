@@ -4194,6 +4194,42 @@ python3 tools/silhouette.py \
 # 候補族が参照より貧しいため最適でも IoU<1 で、その上限
 # 自体が「この族でどこまで寄るか」の報告になる）
 
+# 深度・法線の診断比較（v1.37）：シルエットの制限は
+# 輪郭に出ない内側（凹凸・レリーフ）を測れないこと。
+# 同じ直交投影フレームで可視表面（カメラに最も近い面）の
+# 深度マップ（カメラ向き座標、ワールド単位、大きいほど
+# 近い）と法線マップ（幾何法線をカメラ向きに反転）も
+# ラスタ化し、両形状が覆う画素について深度差の
+# MAE・RMSE・最大・符号付き平均（候補−参照、正は候補が
+# 近い）と法線の平均角度を返す。無次元化した
+# depth_loss（MAE÷フレーム最大辺）と normal_loss
+# （平均 1−dot）の重み付き和が surface_loss。覆う範囲の
+# 食い違いはシルエット IoU の計測のままで、二重に数えない
+# （重なり画素が無い場合は depth_mae 等が null、
+# surface_loss は重みの和）。CLI は --surface で有効化し、
+# --map-out <prefix> で深度差ヒートマップ（白=同深度、
+# 赤=候補が近い、青=候補が遠い）と法線マップ PNG を書く
+python3 tools/silhouette.py \
+  examples/search_surface_target.scene \
+  examples/search_surface.scene \
+  --bounds -1.1,-0.8,-0.35,1.1,0.8,0.35 \
+  --views front --surface \
+  --map-out build/search_surface_baked
+# 探索宣言では silhouette の中に "surface": true
+# （または {"depth_weight": w, "normal_weight": w}）を
+# 足すと、depth_loss / normal_loss / surface_loss
+# （ビュー重み付き平均）と depth_mae_<view> /
+# normal_angle_<view> / surface_loss_<view> が合成 output
+# として追加注入される。実例は額縁の中のレリーフ
+# examples/search_surface.scene + .json：正面シルエットは
+# つまみによらず IoU 1（額縁が輪郭を決める）で、内側の
+# 膨らみ4つまみを正面の深度・法線だけで探索し、
+# 787評価・約19秒（中央値23ms/評価）で
+# surface_loss 0.0766→0.00022、参照の膨らみ
+# （x=0.3, y=0.15, r=0.45, h=0.3）をほぼ復元した。
+# 側面・上面の輪郭は膨らみの断面を見るので、宣言は
+# あえて正面のみ（参考写真1枚の状況）
+
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結
 # ファイルで、外部リクエストなしに file:// で開ける。

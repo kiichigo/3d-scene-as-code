@@ -147,6 +147,16 @@ so "match this reference outline" is an ordinary search:
     },
     "objective": {"terms": [{"output": "silhouette_loss"}]}
 
+With "surface": true (or {"depth_weight": w,
+"normal_weight": w}) in the silhouette declaration (v1.37)
+the visible surface is also rasterized per view and
+depth_loss / normal_loss / surface_loss (weighted mean over
+views) plus depth_mae_<view> / normal_angle_<view> /
+surface_loss_<view> are injected: the interior difference
+the outline cannot see (relief inside a frame has IoU 1).
+Coverage stays silhouette_iou's measurement; compose both
+in the objective when both matter.
+
 bounds (the shared world frame) is required, not derived:
 auto-fitting would normalize away the size/position error
 being measured. The per-evaluation cost then includes
@@ -390,7 +400,8 @@ class Evaluator:
                 if clash:
                     raise ValueError(
                         f"scene publishes {clash}, which the "
-                        "silhouette measurement also injects; "
+                        "shape-difference measurement also "
+                        "injects; "
                         "rename the scene output")
                 outputs.update(extra)
         except ValueError as e:
@@ -781,11 +792,29 @@ def silhouette_setup(spec, scene_path, exe, build=True):
         raise ValueError(
             "silhouette target produced no triangles "
             "(splats are not rasterized)")
+    surface_decl = decl.get("surface", False)
+    surface = bool(surface_decl)
+    depth_weight = normal_weight = 1.0
+    if isinstance(surface_decl, dict):
+        depth_weight = float(surface_decl.get(
+            "depth_weight", 1.0))
+        normal_weight = float(surface_decl.get(
+            "normal_weight", 1.0))
+    extent = max(bounds[1][i] - bounds[0][i] for i in range(3))
     ref_masks = {}
+    ref_surfaces = {}
     for view in views:
-        ref_masks[view["name"]] = silhouette_tool.rasterize(
-            ref_tris, view["azimuth"], view["elevation"],
-            bounds, resolution)
+        if surface:
+            ref_s = silhouette_tool.rasterize_surface(
+                ref_tris, view["azimuth"], view["elevation"],
+                bounds, resolution)
+            ref_surfaces[view["name"]] = ref_s
+            ref_masks[view["name"]] = ref_s["mask"]
+        else:
+            ref_masks[view["name"]] = \
+                silhouette_tool.rasterize(
+                    ref_tris, view["azimuth"],
+                    view["elevation"], bounds, resolution)
     setup_s = time.perf_counter() - start
 
     def augment(text):
@@ -797,19 +826,51 @@ def silhouette_setup(spec, scene_path, exe, build=True):
         outputs = {}
         weighted = 0.0
         weight_sum = 0.0
+        depth_w = normal_w = surface_w = 0.0
         for view in views:
-            cand_mask = silhouette_tool.rasterize(
-                cand_tris, view["azimuth"], view["elevation"],
-                bounds, resolution)
+            if surface:
+                cand_s = silhouette_tool.rasterize_surface(
+                    cand_tris, view["azimuth"],
+                    view["elevation"], bounds, resolution)
+                cand_mask = cand_s["mask"]
+            else:
+                cand_mask = silhouette_tool.rasterize(
+                    cand_tris, view["azimuth"],
+                    view["elevation"], bounds, resolution)
             metrics = silhouette_tool.mask_metrics(
                 ref_masks[view["name"]], cand_mask)
             outputs[f"silhouette_iou_{view['name']}"] = \
                 metrics["iou"]
             weighted += view["weight"] * metrics["iou"]
             weight_sum += view["weight"]
+            if surface:
+                sm = silhouette_tool.surface_metrics(
+                    ref_surfaces[view["name"]], cand_s,
+                    extent, depth_weight, normal_weight)
+                name = view["name"]
+                outputs[f"surface_loss_{name}"] = \
+                    sm["surface_loss"]
+                # magnitudes are None with no overlap; inject
+                # the frame extent / 180 deg as the readable
+                # worst case so constraints stay numeric
+                outputs[f"depth_mae_{name}"] = (
+                    sm["depth_mae"] if sm["depth_mae"]
+                    is not None else extent)
+                outputs[f"normal_angle_{name}"] = (
+                    sm["normal_angle_mean_deg"]
+                    if sm["normal_angle_mean_deg"] is not None
+                    else 180.0)
+                depth_w += view["weight"] * sm["depth_loss"]
+                normal_w += view["weight"] * sm["normal_loss"]
+                surface_w += view["weight"] \
+                    * sm["surface_loss"]
         iou = weighted / weight_sum
         outputs["silhouette_iou"] = iou
         outputs["silhouette_loss"] = 1.0 - iou
+        if surface:
+            outputs["depth_loss"] = depth_w / weight_sum
+            outputs["normal_loss"] = normal_w / weight_sum
+            outputs["surface_loss"] = surface_w / weight_sum
         return outputs
 
     info = {
@@ -820,6 +881,9 @@ def silhouette_setup(spec, scene_path, exe, build=True):
         "reference_triangles": int(len(ref_tris)),
         "setup_s": setup_s,
     }
+    if surface:
+        info["surface"] = {"depth_weight": depth_weight,
+                           "normal_weight": normal_weight}
     return augment, info
 
 
@@ -1177,8 +1241,31 @@ def validate_spec(spec):
     if "silhouette" in spec:
         decl = spec["silhouette"]
         _check_keys(decl, ("target_scene", "target_params",
-                           "views", "resolution", "bounds"),
+                           "views", "resolution", "bounds",
+                           "surface"),
                     "silhouette")
+        surface_decl = decl.get("surface", False)
+        if isinstance(surface_decl, dict):
+            _check_keys(surface_decl,
+                        ("depth_weight", "normal_weight"),
+                        "silhouette.surface")
+            for key in ("depth_weight", "normal_weight"):
+                if key in surface_decl and (
+                        not _is_number(surface_decl[key])
+                        or surface_decl[key] < 0):
+                    raise ValueError(
+                        f"silhouette.surface.{key} must be a "
+                        f"finite number >= 0")
+            if surface_decl.get("depth_weight", 1.0) == 0 \
+                    and surface_decl.get(
+                        "normal_weight", 1.0) == 0:
+                raise ValueError(
+                    "silhouette.surface weights must not "
+                    "both be 0")
+        elif not isinstance(surface_decl, bool):
+            raise ValueError(
+                "silhouette.surface must be true/false or "
+                "{depth_weight, normal_weight}")
         if "target_scene" in decl and (
                 not isinstance(decl["target_scene"], str)
                 or not decl["target_scene"]):
@@ -1260,7 +1347,8 @@ Numeric search over scene parameters. The spec JSON declares:
                  refine.rounds (default 3) counts step shrinks
                  after the declared step.
   silhouette     {target_scene, target_params, views,
-                 resolution, bounds} shape-difference
+                 resolution, bounds, surface?}
+                 shape-difference
                  objective (optional, v1.36): the reference
                  shape's orthographic outline masks are
                  rasterized once in the declared bounds
@@ -1274,6 +1362,13 @@ Numeric search over scene parameters. The spec JSON declares:
                  resolution defaults to 96; bounds is
                  required. Candidate evaluation then reads
                  the full shape output, not --values-only.
+                 surface: true (or {depth_weight,
+                 normal_weight}) additionally injects
+                 depth_loss / normal_loss / surface_loss
+                 and per-view depth_mae_<view> /
+                 normal_angle_<view> / surface_loss_<view>
+                 from visible-surface depth/normal maps
+                 (v1.37, the interior difference).
 
 Result JSON on stdout. Exit: 0 feasible, 1 infeasible_in_grid
 / infeasible_in_samples, 2 spec/tool error. See SPEC.md

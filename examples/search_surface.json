@@ -1,0 +1,68 @@
+{
+  "scene": "examples/search_surface.scene",
+  "params": {
+    "bump_x": {
+      "min": -0.55,
+      "max": 0.55,
+      "step": 0.08
+    },
+    "bump_y": {
+      "min": -0.35,
+      "max": 0.35,
+      "step": 0.06
+    },
+    "bump_r": {
+      "min": 0.2,
+      "max": 0.6,
+      "step": 0.04
+    },
+    "bump_h": {
+      "min": 0.05,
+      "max": 0.38,
+      "step": 0.03
+    }
+  },
+  "constraints": [
+    {
+      "output": "silhouette_iou",
+      "op": ">=",
+      "value": 0.99
+    }
+  ],
+  "objective": {
+    "terms": [
+      {
+        "output": "surface_loss",
+        "weight": 1.0
+      }
+    ]
+  },
+  "strategy": {
+    "method": "random",
+    "seed": 1,
+    "samples": 300,
+    "starts": 4,
+    "refine_evaluations": 128
+  },
+  "silhouette": {
+    "target_scene": "examples/search_surface_target.scene",
+    "views": [
+      "front"
+    ],
+    "resolution": 96,
+    "bounds": [
+      [
+        -1.1,
+        -0.8,
+        -0.35
+      ],
+      [
+        1.1,
+        0.8,
+        0.35
+      ]
+    ],
+    "surface": true
+  },
+  "time_budget_s": 180
+}

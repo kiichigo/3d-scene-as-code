@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Silhouette comparison (v1.36): orthographic outline masks
-and machine-readable shape-difference metrics.
+"""Silhouette comparison (v1.36) and depth/normal diagnostic
+comparison (v1.37): orthographic outline masks, visible-surface
+depth and normal maps, and machine-readable shape-difference
+metrics.
 
 The reference-image modelling proposal (ChatGPT, relayed by
 the user 2026-12-12, explicitly "for later, reference only")
@@ -39,6 +41,17 @@ Design choices, recorded in DESIGN.md v1.36:
   (fully transparent ones, opacity <= 0.01, are skipped).
   Splats are not rasterized (no surface); a scene of only
   splats is an error here, not an empty mask.
+- Depth/normal (v1.37): the same orthographic frame also
+  rasterizes the visible surface (nearest hit toward the
+  camera) as a depth map (toward-camera coordinate, world
+  units) and a face-normal map (geometric normal flipped to
+  face the camera). The outline cannot see interior relief
+  -- a bump inside a frame has IoU 1 from every view -- so
+  the diagnostic difference is depth MAE/RMSE/max and mean
+  normal angle over the pixels both shapes cover, plus
+  dimensionless depth_loss (MAE / frame extent) and
+  normal_loss (mean 1 - dot). Coverage disagreement stays
+  the silhouette's job (IoU); the two compose in search.
 - The metrics are also exposed to numeric search
   (tools/search.py "silhouette" declaration): the candidate
   evaluation then runs without --values-only, the tool
@@ -63,7 +76,8 @@ CLI:
       [--target-param name=value ...] [--param name=value ...]
       [--views front,side,top | az,el;az,el...]
       [--resolution N] [--bounds minx,miny,minz,maxx,maxy,maxz]
-      [--time T] [--mask-out prefix.png]
+      [--time T] [--mask-out prefix.png] [--surface]
+      [--map-out prefix]
   Prints the comparison as JSON. Exit 0 on success (the
   numbers are the result; a low IoU is not an error),
   2 on tool/scene error. --mask-out writes one overlay PNG
@@ -257,6 +271,185 @@ def rasterize(tris, azimuth_deg, elevation_deg, bounds,
     return mask
 
 
+def rasterize_surface(tris, azimuth_deg, elevation_deg,
+                      bounds, resolution):
+    """Visible-surface maps in the silhouette frame (v1.37):
+    {"mask", "depth", "normal"} where depth is the
+    toward-camera coordinate of the nearest surface at each
+    pixel center (world units, larger = closer, -inf where
+    empty) and normal is that surface's geometric face
+    normal flipped to face the camera (zero where empty or
+    degenerate). Same projection, scale and pixel-center
+    rule as rasterize(), so mask == isfinite(depth) and the
+    two measurements describe the same pixels. Scanline
+    intervals as in rasterize(), with depth as a linear
+    function of screen position per triangle and a per-row
+    argmax over the intervals crossing the row."""
+    res = int(resolution)
+    mask = np.zeros((res, res), dtype=bool)
+    depth = np.full((res, res), -np.inf)
+    normal = np.zeros((res, res, 3), dtype=np.float64)
+    if len(tris) == 0:
+        return {"mask": mask, "depth": depth,
+                "normal": normal}
+    right, up, toward = view_basis(azimuth_deg,
+                                   elevation_deg)
+    umin, umax, vmin, vmax = frame_extents(
+        bounds, azimuth_deg, elevation_deg)
+    extent = max(bounds[1][i] - bounds[0][i] for i in range(3))
+    scale = res / max(extent, 1e-12)
+    pts = tris.reshape(-1, 3)
+    px = (pts @ right - (umin + umax) / 2.0) * scale + res / 2.0
+    py = (pts @ up - (vmin + vmax) / 2.0) * scale + res / 2.0
+    pd = (pts @ toward).reshape(-1, 3)
+    tri_x = px.reshape(-1, 3)
+    tri_y = py.reshape(-1, 3)
+    # face normals, flipped toward the camera: the diagnostic
+    # is visible-surface orientation, independent of winding
+    face_n = np.cross(tris[:, 1] - tris[:, 0],
+                      tris[:, 2] - tris[:, 0])
+    lengths = np.linalg.norm(face_n, axis=1)
+    ok_n = lengths > 0
+    face_n[ok_n] /= lengths[ok_n, None]
+    flip = (face_n @ toward) < 0
+    face_n[flip] *= -1.0
+    # depth plane d = a*x + b*y + c in screen coordinates
+    x0, x1, x2 = tri_x[:, 0], tri_x[:, 1], tri_x[:, 2]
+    y0, y1, y2 = tri_y[:, 0], tri_y[:, 1], tri_y[:, 2]
+    d0, d1, d2 = pd[:, 0], pd[:, 1], pd[:, 2]
+    denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    a = np.zeros(len(tris))
+    b = np.zeros(len(tris))
+    flat = np.abs(denom) < 1e-300
+    nz = ~flat
+    a[nz] = ((y1[nz] - y2[nz]) * (d0[nz] - d2[nz])
+             + (y2[nz] - y0[nz]) * (d1[nz] - d2[nz])) / denom[nz]
+    b[nz] = ((x2[nz] - x1[nz]) * (d0[nz] - d2[nz])
+             + (x0[nz] - x2[nz]) * (d1[nz] - d2[nz])) / denom[nz]
+    c = d0 - a * x0 - b * y0
+    c[flat] = pd[flat].mean(axis=1)
+    live = (tri_y.max(axis=1) >= 0.0) & \
+        (tri_y.min(axis=1) <= res)
+    tri_x, tri_y = tri_x[live], tri_y[live]
+    a, b, c = a[live], b[live], c[live]
+    face_n = face_n[live]
+    if len(tri_x) == 0:
+        return {"mask": mask, "depth": depth,
+                "normal": normal}
+    cols = np.arange(res, dtype=np.float64) + 0.5
+    for row_bottom in range(res):
+        yc = row_bottom + 0.5
+        xmin = np.full(len(tri_x), np.inf)
+        xmax = np.full(len(tri_x), -np.inf)
+        for e0, e1 in ((0, 1), (1, 2), (2, 0)):
+            ex1, ey1 = tri_x[:, e0], tri_y[:, e0]
+            ex2, ey2 = tri_x[:, e1], tri_y[:, e1]
+            crosses = ((ey1 <= yc) & (yc < ey2)) | \
+                ((ey2 <= yc) & (yc < ey1))
+            if crosses.any():
+                t = (yc - ey1[crosses]) / (ey2[crosses]
+                                           - ey1[crosses])
+                xi = ex1[crosses] + t * (ex2[crosses]
+                                         - ex1[crosses])
+                xmin[crosses] = np.minimum(xmin[crosses], xi)
+                xmax[crosses] = np.maximum(xmax[crosses], xi)
+            flat_e = (ey1 == yc) & (ey2 == yc)
+            if flat_e.any():
+                xmin[flat_e] = np.minimum(
+                    xmin[flat_e],
+                    np.minimum(ex1[flat_e], ex2[flat_e]))
+                xmax[flat_e] = np.maximum(
+                    xmax[flat_e],
+                    np.maximum(ex1[flat_e], ex2[flat_e]))
+        hit = np.nonzero(np.isfinite(xmin))[0]
+        if len(hit) == 0:
+            continue
+        col0 = np.clip(np.ceil(xmin[hit] - 0.5).astype(np.int64),
+                       0, res - 1)
+        col1 = np.clip(np.floor(xmax[hit] - 0.5).astype(np.int64),
+                       0, res - 1)
+        keep = col0 <= col1
+        hit, col0, col1 = hit[keep], col0[keep], col1[keep]
+        if len(hit) == 0:
+            continue
+        best_depth = np.full(res, -np.inf)
+        best_tri = np.full(res, -1, dtype=np.int64)
+        # chunk intervals so a dense row stays bounded
+        for start in range(0, len(hit), 1024):
+            h = hit[start:start + 1024]
+            inside = (cols[None, :] >= col0[start:start + 1024,
+                                            None] + 0.5) & \
+                (cols[None, :] <= col1[start:start + 1024,
+                                       None] + 0.5)
+            dmat = a[h, None] * cols[None, :] \
+                + (b[h] * yc + c[h])[:, None]
+            dmat = np.where(inside, dmat, -np.inf)
+            pick = np.argmax(dmat, axis=0)
+            picked = dmat[pick, np.arange(res)]
+            better = picked > best_depth
+            best_depth[better] = picked[better]
+            best_tri[better] = h[pick[better]]
+        row = res - 1 - row_bottom
+        covered = best_tri >= 0
+        mask[row] = covered
+        depth[row, covered] = best_depth[covered]
+        normal[row, covered] = face_n[best_tri[covered]]
+    return {"mask": mask, "depth": depth, "normal": normal}
+
+
+def surface_metrics(reference, candidate, extent,
+                    depth_weight=1.0, normal_weight=1.0):
+    """Depth/normal difference over the pixels both shapes
+    cover (v1.37). Depth differences are candidate minus
+    reference in world units (positive = candidate surface
+    closer to the camera). depth_loss is MAE normalized by
+    the frame extent, normal_loss is mean(1 - dot) of the
+    camera-facing normals; surface_loss is their weighted
+    sum. No overlap: losses are 1.0 and magnitudes None --
+    coverage disagreement itself is the silhouette IoU's
+    measurement, not folded in here twice."""
+    both = reference["mask"] & candidate["mask"]
+    overlap = int(both.sum())
+    result = {"overlap_px": overlap}
+    if overlap == 0:
+        result.update({
+            "depth_mae": None, "depth_rmse": None,
+            "depth_max_abs": None, "depth_mean_signed": None,
+            "normal_angle_mean_deg": None,
+            "depth_loss": 1.0, "normal_loss": 1.0,
+            "surface_loss": float(depth_weight
+                                  + normal_weight),
+        })
+        return result
+    diff = candidate["depth"][both] - reference["depth"][both]
+    mae = float(np.abs(diff).mean())
+    ref_n = reference["normal"][both]
+    cand_n = candidate["normal"][both]
+    valid = (np.linalg.norm(ref_n, axis=1) > 0) & \
+        (np.linalg.norm(cand_n, axis=1) > 0)
+    if valid.any():
+        dot = np.clip(np.sum(ref_n[valid] * cand_n[valid],
+                             axis=1), -1.0, 1.0)
+        normal_loss = float((1.0 - dot).mean())
+        angle = float(np.degrees(np.arccos(dot)).mean())
+    else:
+        normal_loss = 1.0
+        angle = None
+    depth_loss = mae / max(extent, 1e-12)
+    result.update({
+        "depth_mae": mae,
+        "depth_rmse": float(np.sqrt((diff * diff).mean())),
+        "depth_max_abs": float(np.abs(diff).max()),
+        "depth_mean_signed": float(diff.mean()),
+        "normal_angle_mean_deg": angle,
+        "depth_loss": depth_loss,
+        "normal_loss": normal_loss,
+        "surface_loss": float(depth_weight * depth_loss
+                              + normal_weight * normal_loss),
+    })
+    return result
+
+
 def mask_metrics(reference, candidate):
     """Shape-difference numbers for one view. IoU/Dice are
     1.0 when both masks are empty (identical emptiness) and
@@ -306,32 +499,66 @@ def mask_metrics(reference, candidate):
 
 
 def compare(reference_tris, candidate_tris, views, bounds,
-            resolution):
+            resolution, surface=False, depth_weight=1.0,
+            normal_weight=1.0):
     """views: list of dicts {name, azimuth, elevation,
     weight}. Returns {views: {name: metrics}, iou (weighted
     mean), loss (1 - iou), masks: {name: (ref, cand)}}.
-    The masks ride along for overlay writing; callers that
-    serialize to JSON drop them."""
+    With surface=True each view's metrics also carry the
+    depth/normal diagnostic (surface_metrics) and the result
+    gains weighted-mean depth_loss / normal_loss /
+    surface_loss plus surfaces: {name: (ref, cand)} maps.
+    The masks/surfaces ride along for overlay writing;
+    callers that serialize to JSON drop them."""
     per_view = {}
     masks = {}
+    surfaces = {}
     weighted = 0.0
     weight_sum = 0.0
+    depth_w = normal_w = surface_w = 0.0
+    extent = max(bounds[1][i] - bounds[0][i] for i in range(3))
     for view in views:
-        ref_mask = rasterize(reference_tris, view["azimuth"],
-                             view["elevation"], bounds,
-                             resolution)
-        cand_mask = rasterize(candidate_tris, view["azimuth"],
-                              view["elevation"], bounds,
-                              resolution)
+        if surface:
+            ref_s = rasterize_surface(
+                reference_tris, view["azimuth"],
+                view["elevation"], bounds, resolution)
+            cand_s = rasterize_surface(
+                candidate_tris, view["azimuth"],
+                view["elevation"], bounds, resolution)
+            ref_mask, cand_mask = ref_s["mask"], cand_s["mask"]
+            surfaces[view["name"]] = (ref_s, cand_s)
+        else:
+            ref_mask = rasterize(reference_tris,
+                                 view["azimuth"],
+                                 view["elevation"], bounds,
+                                 resolution)
+            cand_mask = rasterize(candidate_tris,
+                                  view["azimuth"],
+                                  view["elevation"], bounds,
+                                  resolution)
         metrics = mask_metrics(ref_mask, cand_mask)
+        if surface:
+            metrics.update(surface_metrics(
+                ref_s, cand_s, extent,
+                depth_weight, normal_weight))
         per_view[view["name"]] = metrics
         masks[view["name"]] = (ref_mask, cand_mask)
         w = view.get("weight", 1.0)
         weighted += w * metrics["iou"]
         weight_sum += w
+        if surface:
+            depth_w += w * metrics["depth_loss"]
+            normal_w += w * metrics["normal_loss"]
+            surface_w += w * metrics["surface_loss"]
     iou = weighted / weight_sum if weight_sum else 0.0
-    return {"views": per_view, "iou": iou, "loss": 1.0 - iou,
-            "masks": masks}
+    result = {"views": per_view, "iou": iou,
+              "loss": 1.0 - iou, "masks": masks}
+    if surface:
+        result["depth_loss"] = depth_w / weight_sum
+        result["normal_loss"] = normal_w / weight_sum
+        result["surface_loss"] = surface_w / weight_sum
+        result["surfaces"] = surfaces
+    return result
 
 
 def resolve_views(spec_views):
@@ -441,13 +668,65 @@ def write_overlay(path, reference, candidate, scale=4):
     image.save(path)
 
 
+def write_surface_maps(prefix, view_name, reference,
+                       candidate, extent, scale=4):
+    """Diagnostic PNGs for one view (v1.37), for eyeballing;
+    the JSON metrics are the measurement. Depth difference:
+    white = same depth, red = candidate closer, blue =
+    candidate farther, saturated at extent/4, grey =
+    covered by only one shape. Normal maps: RGB =
+    normal*0.5+0.5 (world axes), white background."""
+    from PIL import Image
+    both = reference["mask"] & candidate["mask"]
+    either = reference["mask"] | candidate["mask"]
+    h, w = both.shape
+    img = np.full((h, w, 3), 255, dtype=np.uint8)
+    img[either & ~both] = (170, 170, 170)
+    if both.any():
+        t = np.clip((candidate["depth"][both]
+                     - reference["depth"][both])
+                    / max(extent / 4.0, 1e-12), -1.0, 1.0)
+        px = np.full((int(both.sum()), 3), 255.0)
+        pos = t >= 0
+        px[pos, 1] = 255.0 * (1.0 - t[pos])
+        px[pos, 2] = 255.0 * (1.0 - t[pos])
+        px[~pos, 0] = 255.0 * (1.0 + t[~pos])
+        px[~pos, 1] = 255.0 * (1.0 + t[~pos])
+        img[both] = px.astype(np.uint8)
+    paths = []
+    for suffix, arr in (("depth_diff", img),):
+        path = f"{prefix}_{view_name}_{suffix}.png"
+        image = Image.fromarray(arr)
+        if scale != 1:
+            image = image.resize((w * scale, h * scale),
+                                 Image.NEAREST)
+        image.save(path)
+        paths.append(path)
+    for suffix, surf in (("normal_reference", reference),
+                         ("normal_candidate", candidate)):
+        arr = np.full((h, w, 3), 255, dtype=np.uint8)
+        m = surf["mask"]
+        arr[m] = np.clip(
+            (surf["normal"][m] * 0.5 + 0.5) * 255.0,
+            0, 255).astype(np.uint8)
+        path = f"{prefix}_{view_name}_{suffix}.png"
+        image = Image.fromarray(arr)
+        if scale != 1:
+            image = image.resize((w * scale, h * scale),
+                                 Image.NEAREST)
+        image.save(path)
+        paths.append(path)
+    return paths
+
+
 USAGE = """usage: silhouette.py <reference.scene> <candidate.scene>
          [--target-param name=value ...]
          [--param name=value ...]
          [--views front,side,top]
          [--resolution N]
          [--bounds minx,miny,minz,maxx,maxy,maxz]
-         [--time T] [--mask-out prefix]
+         [--time T] [--mask-out prefix] [--surface]
+         [--map-out prefix]
 
 Orthographic silhouette comparison (v1.36): rasterize both
 scenes' outlines from the declared views into a shared
@@ -456,6 +735,11 @@ and bbox deltas as JSON. Named views: front side back left
 top bottom. Without --bounds the frame is the reference
 bounds expanded by 10%. --mask-out writes <prefix>_<view>.png
 overlays (reference green, candidate magenta, overlap grey).
+--surface (v1.37) also rasterizes the visible surface per
+view and reports depth MAE/RMSE/max, mean normal angle and
+depth_loss / normal_loss / surface_loss (the interior
+difference the outline cannot see); --map-out writes
+<prefix>_<view>_depth_diff.png and normal-map PNGs.
 Exit: 0 success (a low IoU is a measurement, not an error),
 2 tool/scene error. See SPEC.md silhouette section."""
 
@@ -486,6 +770,8 @@ def main(argv):
     bounds = None
     time_t = None
     mask_out = None
+    surface = False
+    map_out = None
     i = 0
     try:
         while i < len(args):
@@ -515,6 +801,12 @@ def main(argv):
             elif arg == "--mask-out":
                 i += 1
                 mask_out = args[i]
+            elif arg == "--surface":
+                surface = True
+            elif arg == "--map-out":
+                i += 1
+                map_out = args[i]
+                surface = True
             elif arg.startswith("--"):
                 raise ValueError(f"unknown flag {arg}")
             else:
@@ -544,12 +836,19 @@ def main(argv):
         if bounds is None:
             bounds = bounds_of(ref_tris)
         result = compare(ref_tris, cand_tris, views, bounds,
-                         resolution)
+                         resolution, surface=surface)
         masks = result.pop("masks")
+        surfaces = result.pop("surfaces", {})
         if mask_out:
             for name, (ref_mask, cand_mask) in masks.items():
                 write_overlay(f"{mask_out}_{name}.png",
                               ref_mask, cand_mask)
+        if map_out:
+            extent = max(bounds[1][k] - bounds[0][k]
+                         for k in range(3))
+            for name, (ref_s, cand_s) in surfaces.items():
+                write_surface_maps(map_out, name, ref_s,
+                                   cand_s, extent)
         result["reference"] = ref_scene
         result["candidate"] = cand_scene
         result["resolution"] = resolution

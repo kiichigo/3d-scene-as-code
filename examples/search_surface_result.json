@@ -1,0 +1,191 @@
+{
+  "status": "feasible",
+  "scene": "examples/search_surface.scene",
+  "strategy": {
+    "method": "random",
+    "seed": 1,
+    "samples": 300,
+    "starts": 4,
+    "refine_evaluations_per_start": 128,
+    "planned_max_evaluations": 812
+  },
+  "best": {
+    "params": {
+      "bump_x": 0.30012088412190197,
+      "bump_y": 0.1498237973572087,
+      "bump_r": 0.4505292207191313,
+      "bump_h": 0.2973423759143765
+    },
+    "objective": 0.00021524708881397864,
+    "total_violation": 0.0,
+    "constraints": [
+      {
+        "output": "silhouette_iou",
+        "op": ">=",
+        "value": 0.99,
+        "actual": 1.0,
+        "violation": 0.0,
+        "satisfied": true
+      }
+    ],
+    "assert_failures": 0
+  },
+  "top": [
+    {
+      "params": {
+        "bump_x": 0.30012088412190197,
+        "bump_y": 0.1498237973572087,
+        "bump_r": 0.4505292207191313,
+        "bump_h": 0.2973423759143765
+      },
+      "objective": 0.00021524708881397864,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.99,
+          "actual": 1.0,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "bump_x": 0.30012088412190197,
+        "bump_y": 0.1498237973572087,
+        "bump_r": 0.4505292207191313,
+        "bump_h": 0.2968736259143765
+      },
+      "objective": 0.00025586219118192433,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.99,
+          "actual": 1.0,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "bump_x": 0.30012088412190197,
+        "bump_y": 0.1498237973572087,
+        "bump_r": 0.44990422071913133,
+        "bump_h": 0.29781112591437653
+      },
+      "objective": 0.0003173447517658045,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.99,
+          "actual": 1.0,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "bump_x": 0.30012088412190197,
+        "bump_y": 0.1498237973572087,
+        "bump_r": 0.4511542207191313,
+        "bump_h": 0.2973423759143765
+      },
+      "objective": 0.0003295240970351099,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.99,
+          "actual": 1.0,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "bump_x": 0.298870884121902,
+        "bump_y": 0.1498237973572087,
+        "bump_r": 0.44990422071913133,
+        "bump_h": 0.2973423759143765
+      },
+      "objective": 0.00041851271328404913,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.99,
+          "actual": 1.0,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    }
+  ],
+  "evaluations": 787,
+  "sample_evaluations": 300,
+  "refine_evaluations": 487,
+  "starts_used": 4,
+  "feasible_count": 761,
+  "evaluation_errors": 0,
+  "elapsed_s": 18.49504487499871,
+  "eval_ms_median": 23.1853521833303,
+  "stop_reason": "random samples + 4-start coordinate refinement exhausted (3 start(s) hit the refine budget)",
+  "note": "bake best.params into the scene and keep the search conditions as note/assert",
+  "timing": {
+    "total_s": 19.85843032500088,
+    "compile_s": 0.7298723879994213,
+    "search_s": 19.12855793700146,
+    "evaluation_mode": "batch",
+    "batch_processes": 1,
+    "eval_ms_median": 23.1853521833303,
+    "eval_ms_mean": 23.483811903422666,
+    "eval_ms_p95": 24.66851924987168,
+    "eval_ms_max": 26.625071333304124,
+    "planned_evaluations": 812,
+    "planned_is_max": true,
+    "estimate_s": 19.556378360863622,
+    "budget_s": 180,
+    "warnings": []
+  },
+  "silhouette": {
+    "target_scene": "examples/search_surface_target.scene",
+    "views": [
+      "front"
+    ],
+    "resolution": 96,
+    "bounds": [
+      [
+        -1.1,
+        -0.8,
+        -0.35
+      ],
+      [
+        1.1,
+        0.8,
+        0.35
+      ]
+    ],
+    "reference_triangles": 1124,
+    "setup_s": 0.6311513860000559,
+    "surface": {
+      "depth_weight": 1.0,
+      "normal_weight": 1.0
+    }
+  }
+}

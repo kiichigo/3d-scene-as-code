@@ -1,0 +1,51 @@
+// Surface-search reference (v1.37): a relief plaque -- a
+// frame (outer 2.0 x 1.4, front face z=0.25) around a
+// recessed back plate (front face z=-0.15) with a spherical
+// bump rising from it. The candidate in
+// examples/search_surface.scene has the same frame and back
+// plate and four knobs for the bump; its silhouette is
+// identical to this reference from the front
+// (IoU 1 whatever the knobs do, as long as the bump stays
+// inside the frame), so front outline comparison cannot
+// tune it. (Side/top outlines do see the bump profile;
+// the search declaration deliberately uses the front view
+// only, the reference-photo situation.)
+// Depth/normal diagnostic comparison (tools/silhouette.py
+// --surface, search declaration "surface": true) measures
+// the interior difference instead.
+scene() {
+  note "view.camera"
+    "azimuth=24 elevation=14 distance=4.4 target=0,0,0";
+  note "view.sun"
+    "azimuth=-38 elevation=42 color=1.12,1.04,0.94 ambient=0.36,0.4,0.48 ground=0.3,0.28,0.25";
+  note "view.sky" "top=0.36,0.5,0.72 bottom=0.76,0.77,0.79";
+
+  // frame: four border boxes, depth z in [-0.25, 0.25]
+  let top = mat4_translation(vec3(0.0, 0.61, 0.0))
+    * geometry_box(vec3(2.0, 0.18, 0.5));
+  let bottom = mat4_translation(vec3(0.0, -0.61, 0.0))
+    * geometry_box(vec3(2.0, 0.18, 0.5));
+  let left = mat4_translation(vec3(-0.91, 0.0, 0.0))
+    * geometry_box(vec3(0.18, 1.04, 0.5));
+  let right = mat4_translation(vec3(0.91, 0.0, 0.0))
+    * geometry_box(vec3(0.18, 1.04, 0.5));
+  let frame = geometry_material(top + bottom + left + right,
+                                vec3(0.32, 0.2, 0.12), 1.0,
+                                0.55);
+
+  // recessed back plate, front face z=-0.15
+  let plate = geometry_material(
+    mat4_translation(vec3(0.0, 0.0, -0.2))
+      * geometry_box(vec3(1.64, 1.04, 0.1)),
+    vec3(0.62, 0.58, 0.5), 1.0, 0.7);
+
+  // the relief bump: sphere radius 0.45 at (0.3, 0.15),
+  // rising 0.3 above the plate (peak z=0.15, still behind
+  // the frame front)
+  let bump = geometry_material(
+    mat4_translation(vec3(0.3, 0.15, -0.3))
+      * geometry_sphere(0.45, 28.0, 20.0),
+    vec3(0.7, 0.36, 0.2), 1.0, 0.42);
+
+  geometry "relief_reference" frame + plate + bump;
+}

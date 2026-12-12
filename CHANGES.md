@@ -3843,3 +3843,42 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   生成・上書き・無効化・不正 note のクリーンエラーを
   追加、プレイグラウンド検証に指定優先順位と石JS
   ミラーを追加。ブラウザ実機表示は未確認。
+
+## v1.36 シルエット比較の試作（2026-12-12）
+
+- tools/silhouette.py 新規：参照形状と候補形状を宣言した
+  方向（方位・仰角、名前付き front/side/back/left/top/
+  bottom）から直交投影し、共有フレーム（bounds）の中で
+  輪郭マスクにラスタ化（自前の走査線充填、画素中心規則）
+  して、ビューごとに IoU・Dice・面積比・重心差・bbox差を
+  JSON で返す。--mask-out で重ね合わせ PNG（参照のみ緑・
+  候補のみマゼンタ・重なり灰）。全ビュー共通の world/px
+  スケール。材質・照明は入らず opacity<=0.01 のみ除外、
+  splat は対象外。ChatGPT提案（参考画像モデリング支援、
+  将来の話として参考程度）の計測の核の試作で、写真入力・
+  カメラ推定は対象外。
+- 数値探索への接続：探索宣言の "silhouette"
+  （target_scene / target_params / views / resolution /
+  bounds 必須）で、参照マスクを1回生成し、候補評価
+  （--values-only を外す）ごとに silhouette_iou /
+  silhouette_loss / silhouette_iou_<view> を合成の名前付き
+  output として注入。制約・評価関数は既存機構のまま。
+  結果JSONに silhouette 情報（準備時間含む）、1評価費用
+  には形状パース＋ラスタ化が含まれ timing で読める。
+  宣言検証は厳密（未知キー・未知ビュー・bounds 欠落/
+  反転・解像度範囲はエラー）。
+- 実例：参照急須（examples/search_silhouette_target.scene、
+  詳細モデル）へのパラメトリック急須6つまみ
+  （examples/search_silhouette.scene + .json）の近似探索。
+  random 1,168評価・約49秒（中央値40ms/評価、見積もり
+  48.5秒）、IoU 0.629（初期推測）→0.951
+  （front 0.928 / side 0.943 / top 0.984）。結果は既定値に
+  焼き込み、条件は search note、結果JSONは
+  examples/search_silhouette_result.json に保存。残差は
+  蓋と注ぎ口下側で、候補族の貧しさが上限として読める。
+  レンダ＋重ね合わせを目視確認済み。言語・ランタイム
+  無変更。
+- 検証追加：tests/test_silhouette.py 新規37件（ビュー約束・
+  解析矩形の面積/IoU・重心/bbox差・透明除外・宣言検証・
+  CLI 比較・縮小探索・batch/process 一致）。ツール検証群
+  21→22本。

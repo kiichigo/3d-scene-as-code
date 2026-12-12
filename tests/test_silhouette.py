@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Tests for silhouette comparison (v1.36):
+tools/silhouette.py plus its connection to numeric search
+(tools/search.py "silhouette" declaration).
+
+Unit checks cover the view convention, scanline rasterization
+against analytic rectangle areas/IoU, mask metrics, view
+declaration validation, and transparent-element skipping.
+End-to-end checks compare the baked teapot candidate against
+its reference (IoU > 0.94) and the pre-search guess
+(IoU < 0.7) through the CLI, run a reduced silhouette search
+(it must land far above the guess), and check batch/process
+evaluation agreement on a small grid.
+
+Run: python3 tests/test_silhouette.py
+"""
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(ROOT, rel))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sil = load("silhouette_tool", "tools/silhouette.py")
+search = load("search_tool", "tools/search.py")
+
+passed = 0
+
+
+def check(cond, msg):
+    global passed
+    assert cond, msg
+    passed += 1
+
+
+# --- unit: view convention ---
+right, up, toward = sil.view_basis(0, 0)
+check(list(right) == [1, 0, 0] and list(up) == [0, 1, 0]
+      and list(toward) == [0, 0, 1], "front view basis")
+right, up, toward = sil.view_basis(90, 0)
+check(abs(right[2] + 1) < 1e-12 and abs(toward[0] - 1) < 1e-12,
+      "side view: camera on +X, screen right is -Z")
+right, up, toward = sil.view_basis(0, 90)
+check(abs(right[0] - 1) < 1e-12 and abs(up[2] + 1) < 1e-12
+      and abs(toward[1] - 1) < 1e-12,
+      "top view: screen right +X, up -Z")
+
+# --- unit: rasterization against analytic rectangles ---
+# unit box scaled to 1.6 x 1.0 x 1.0 at the origin, frame
+# 2.0 wide, resolution 40 -> 20 px per unit, front mask is
+# exactly 32 x 20 px
+box_text = ("instance box 1.6 0 0 0 0 1 0 0 0 0 1 0 "
+            "0 0 0 1\n")
+box = sil.triangles_from_output(box_text)
+check(len(box) == 12, "instance expands to 12 triangles")
+bounds = [[-1.0, -0.5, -0.5], [1.0, 0.5, 0.5]]
+mask = sil.rasterize(box, 0, 0, bounds, 40)
+check(int(mask.sum()) == 32 * 20,
+      f"front rectangle area {int(mask.sum())}")
+side = sil.rasterize(box, 90, 0, bounds, 40)
+check(int(side.sum()) == 20 * 20,
+      f"side rectangle area {int(side.sum())}")
+# shifted by 0.1 in x (2 px): IoU = 30*20 / 34*20
+shifted_text = ("instance box 1.6 0 0 0 0 1 0 0 0 0 1 0 "
+                "0.1 0 0 1\n")
+shifted = sil.rasterize(
+    sil.triangles_from_output(shifted_text), 0, 0, bounds, 40)
+m = sil.mask_metrics(mask, shifted)
+check(math.isclose(m["iou"], 30.0 / 34.0),
+      f"shifted IoU {m['iou']}")
+check(math.isclose(m["centroid_delta_px"][0], 2.0),
+      "centroid delta reports the shift in px")
+check(m["bbox_delta_px"] == [2, 0, 2, 0], "bbox delta")
+check(sil.mask_metrics(mask, mask)["iou"] == 1.0,
+      "identical masks IoU 1")
+empty = sil.rasterize(box[:0], 0, 0, bounds, 40)
+check(sil.mask_metrics(empty, empty)["iou"] == 1.0,
+      "both empty IoU 1")
+check(sil.mask_metrics(mask, empty)["iou"] == 0.0,
+      "one empty IoU 0")
+check(sil.mask_metrics(mask, empty)["centroid_delta_px"]
+      is None, "empty centroid delta is None")
+
+# fully transparent elements do not count toward the outline
+glass_text = box_text + "material 0.5 0.5 0.5 0 0.5\n"
+check(len(sil.triangles_from_output(glass_text)) == 0,
+      "opacity 0 instance skipped")
+
+# --- unit: view declaration validation ---
+views = sil.resolve_views(
+    ["front", {"name": "hero", "azimuth": 30,
+               "elevation": 15, "weight": 2}])
+check([v["name"] for v in views] == ["front", "hero"]
+      and views[1]["weight"] == 2.0, "named + custom views")
+for bad in (["diagonal"], ["front", "front"],
+            [{"name": "bad name"}], [{"weight": 0}],
+            [{"bogus": 1}], []):
+    try:
+        sil.resolve_views(bad)
+        check(False, f"bad views accepted: {bad}")
+    except ValueError:
+        check(True, f"bad views rejected: {bad}")
+
+# --- e2e: CLI comparison, baked vs pre-search guess ---
+def cli_compare(extra):
+    r = subprocess.run(
+        [sys.executable,
+         os.path.join(ROOT, "tools", "silhouette.py"),
+         "examples/search_silhouette_target.scene",
+         "examples/search_silhouette.scene",
+         "--bounds", "-1.15,0,-0.8,1.15,1.35,0.8"] + extra,
+        capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout)
+
+
+baked = cli_compare([])
+check(baked["iou"] > 0.94, f"baked IoU {baked['iou']}")
+check(set(baked["views"]) == {"front", "side", "top"},
+      "per-view metrics present")
+check(all(v["iou"] > 0.9 for v in baked["views"].values()),
+      "every view above 0.9 at the baked pose")
+guess = cli_compare(
+    ["--param", "body_r=0.48", "--param", "body_h=0.95",
+     "--param", "neck_r=0.34", "--param", "spout_len=0.35",
+     "--param", "spout_angle=0.35",
+     "--param", "handle_out=0.22"])
+check(guess["iou"] < 0.7, f"pre-search guess IoU {guess['iou']}")
+
+# --- unit: search declaration validation (silhouette) ---
+with open(os.path.join(ROOT, "examples",
+                       "search_silhouette.json")) as f:
+    trial = json.load(f)
+
+
+def spec_error(mutate):
+    bad = json.loads(json.dumps(trial))
+    mutate(bad)
+    try:
+        search.validate_spec(bad)
+    except ValueError:
+        return True
+    return False
+
+
+check(not spec_error(lambda b: None),
+      "silhouette trial spec is valid")
+check(spec_error(lambda b: b["silhouette"].pop("bounds")),
+      "silhouette without bounds rejected (frame is declared)")
+check(spec_error(lambda b: b["silhouette"].update(
+        views=["diagonal"])), "unknown view rejected")
+check(spec_error(lambda b: b["silhouette"].update(
+        resolution=4)), "tiny resolution rejected")
+check(spec_error(lambda b: b["silhouette"].update(bogus=1)),
+      "unknown silhouette key rejected")
+check(spec_error(lambda b: b["silhouette"].update(
+        bounds=[[1, 0, 0], [0, 1, 1]])),
+      "inverted bounds rejected")
+
+# --- e2e: reduced silhouette search ---
+reduced = json.loads(json.dumps(trial))
+reduced["strategy"] = {"method": "random", "seed": 1,
+                       "samples": 40, "starts": 2,
+                       "refine_evaluations": 36}
+result = search.run_search(
+    reduced,
+    os.path.join(ROOT, "examples", "search_silhouette.scene"))
+check(result["status"] == "feasible",
+      f"reduced silhouette search {result['status']}")
+check(result["best"]["objective"] < 0.12,
+      f"reduced loss {result['best']['objective']} "
+      "(guess was 0.371)")
+check(result["silhouette"]["views"]
+      == ["front", "side", "top"], "silhouette info reported")
+check(result["evaluations"]
+      <= result["strategy"]["planned_max_evaluations"],
+      "evaluations within the declared bound")
+check(result["best"]["constraints"][0]["actual"] > 0.88,
+      "constraint reads the injected silhouette_iou")
+
+# --- e2e: batch and process paths agree (small grid) ---
+grid_spec = {
+    "scene": "examples/search_silhouette.scene",
+    "params": {
+        "body_r": {"min": 0.55, "max": 0.7, "step": 0.075},
+        "spout_len": {"min": 0.5, "max": 0.8, "step": 0.15},
+    },
+    "constraints": [{"output": "silhouette_iou", "op": ">=",
+                     "value": 0.5}],
+    "objective": {"terms": [{"output": "silhouette_loss"}]},
+    "silhouette": trial["silhouette"],
+}
+batch_result = search.run_search(
+    grid_spec,
+    os.path.join(ROOT, "examples", "search_silhouette.scene"))
+process_spec = json.loads(json.dumps(grid_spec))
+process_spec["batch"] = False
+process_result = search.run_search(
+    process_spec,
+    os.path.join(ROOT, "examples", "search_silhouette.scene"))
+check(batch_result["best"]["params"]
+      == process_result["best"]["params"]
+      and batch_result["best"]["objective"]
+      == process_result["best"]["objective"],
+      "batch and process silhouette searches agree exactly")
+
+print(f"silhouette tests: {passed} passed")

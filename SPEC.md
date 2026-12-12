@@ -4131,6 +4131,69 @@ python3 tools/search.py examples/search_room.json
 # kind: estimate_exceeded、p95が中央値の5倍超は
 # kind: eval_cost_skew として警告する
 
+# シルエット比較（v1.36）：参照形状と候補形状の輪郭の差を
+# 機械可読な数値で返す計測道具 tools/silhouette.py。両形状を
+# 宣言した方向から直交投影し、共有フレーム（ワールド座標の
+# bounds）の中で輪郭マスクにラスタ化して、ビューごとに
+# IoU・Dice・面積比・重心差・bbox差（px）を返す。材質・照明は
+# 入らない（opacity<=0.01 の要素・面だけ除く）。splat は面が
+# 無いため対象外（splat のみのシーンはエラー）。ビューは
+# 方位・仰角（度、view.camera note と同じ約束：方位0は
+# カメラが +Z 側で画面右 +X・上 +Y の正面、方位90は
+# カメラ +X 側で画面右 -Z、仰角90は真上で画面右 +X・上 -Z）。
+# 名前付きビュー front/side/back/left/top/bottom も使える。
+# 全ビュー共通の world/px スケール（bounds 最大辺÷解像度）
+# なので面積 px はビュー間で比較できる。解像度は著者の
+# 費用・精度判断（96×96 の IoU は約1%刻みの計測で、正確な
+# 面積ではない）。フレームは著者が宣言するのが原則で、
+# 候補ごとに自動フィットすると測るべき寸法・位置の誤差が
+# 正規化で消える。CLI は --bounds 省略時に参照形状の
+# bounds を10%広げたフレームを使う（候補からは導かない）
+python3 tools/silhouette.py \
+  examples/search_silhouette_target.scene \
+  examples/search_silhouette.scene \
+  --bounds -1.15,0,-0.8,1.15,1.35,0.8 \
+  --views front,side,top --resolution 96 \
+  --mask-out build/silhouette_baked
+# -> JSON {views: {front: {iou, dice, area_ratio,
+#    centroid_delta_px, bbox_delta_px, ...}, ...}, iou
+#    (重み付き平均), loss}
+# --mask-out は <prefix>_<view>.png の重ね合わせ
+# （参照のみ緑・候補のみマゼンタ・重なり灰）を書く。
+# 目視用で、計測は JSON の方。終了コードは成功0
+# （IoU が低いのは計測結果でエラーではない）、道具・
+# シーンエラー2
+#
+# 数値探索への接続：探索宣言に "silhouette" を足すと、
+# 形状差分が評価関数になる。参照形状は1回だけ生成して
+# マスク化し（target_scene 省略時は探索対象シーン自体、
+# target_params は fixed_params への上書き）、候補評価は
+# 形状出力そのものが計測対象なので --values-only を外して
+# 走り、候補ごとに silhouette_iou（ビュー重み付き平均）・
+# silhouette_loss（1-IoU）・silhouette_iou_<view> が合成の
+# 名前付き output として注入される。制約・評価関数は通常の
+# 名前付き output と同じに読む：
+#     "silhouette": {
+#       "target_scene":
+#         "examples/search_silhouette_target.scene",
+#       "views": ["front", "side", "top"],
+#       "resolution": 96,
+#       "bounds": [[-1.15, 0, -0.8], [1.15, 1.35, 0.8]]},
+#     "constraints": [{"output": "silhouette_iou",
+#                      "op": ">=", "value": 0.8}],
+#     "objective": {"terms":
+#       [{"output": "silhouette_loss", "weight": 1.0}]}
+# bounds は必須（フレームは著者の宣言）。views は名前か
+# {name, azimuth, elevation, weight}。結果JSONには
+# silhouette 情報（対象・ビュー・解像度・フレーム・参照
+# 三角形数・準備時間）が付き、1評価費用には形状出力の
+# パースと候補ラスタ化が含まれる（timing で読める）。
+# 実例は参照急須へのパラメトリック急須の近似
+# examples/search_silhouette.scene + .json（6次元、
+# 1,168評価・約49秒・中央値40ms/評価、IoU 0.629→0.951。
+# 候補族が参照より貧しいため最適でも IoU<1 で、その上限
+# 自体が「この族でどこまで寄るか」の報告になる）
+
 # ブラウザプレイグラウンド（v0.65）：単一HTMLを生成する。
 # Wasmモジュール（base64埋め込み）とホストJSだけの自己完結
 # ファイルで、外部リクエストなしに file:// で開ける。

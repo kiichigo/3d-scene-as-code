@@ -1,0 +1,96 @@
+// Silhouette search candidate (v1.36): a coarse parametric
+// teapot -- six knobs -- tuned by numeric search so its
+// orthographic silhouettes match the reference teapot in
+// examples/search_silhouette_target.scene. The declaration
+// is examples/search_silhouette.json:
+//
+//   python3 tools/search.py examples/search_silhouette.json
+//
+// Unlike the earlier searches, the objective is not a
+// magnitude the scene itself can publish: outline agreement
+// is measured outside the scene by tools/silhouette.py
+// (front / side / top masks in a declared frame, IoU per
+// view), and search.py injects silhouette_loss /
+// silhouette_iou as synthetic named outputs the objective
+// and constraints read. The candidate family is deliberately
+// poorer than the reference (straight constant-radius spout,
+// seven-point profile, no foot ring), so the optimum IoU is
+// below 1: the search reports how close this family can get,
+// which is the modelling question a reference-image workflow
+// actually asks. Defaults below are the baked search result
+// (see the "search" note); the pre-search guess was
+// body_r=0.48 body_h=0.95 neck_r=0.34 spout_len=0.35
+// spout_angle=0.35 handle_out=0.22.
+import "../lib/parts.scene";
+
+scene(body_r: f32 = 0.625830 in [0.35, 0.8],
+      body_h: f32 = 1.046779 in [0.7, 1.4],
+      neck_r: f32 = 0.251602 in [0.12, 0.45],
+      spout_len: f32 = 0.709562 in [0.2, 0.9],
+      spout_angle: f32 = 0.583624 in [0.1, 1.2],
+      handle_out: f32 = 0.289401 in [0.1, 0.6]) {
+  note "search"
+    "random strategy seed=1 samples=400 starts=4 refine<=192/start, 1168 evaluations, objective silhouette_loss (front/side/top mean IoU at 96x96 in frame [-1.15,0,-0.8]..[1.15,1.35,0.8] vs search_silhouette_target.scene), constraint silhouette_iou>=0.8; baked defaults body_r=0.625830 body_h=1.046779 neck_r=0.251602 spout_len=0.709562 spout_angle=0.583624 handle_out=0.289401, IoU 0.9515 vs 0.629 at the pre-search guess";
+  note "search_silhouette"
+    "parametric teapot tuned against the reference teapot silhouettes (front/side/top IoU, tools/silhouette.py)";
+  note "view.camera"
+    "azimuth=32 elevation=16 distance=4.6 target=0,0.58,0";
+  note "view.sun"
+    "azimuth=-42 elevation=40 color=1.15,1.05,0.92 ambient=0.34,0.38,0.46 ground=0.3,0.28,0.25";
+  note "view.sky" "top=0.36,0.5,0.72 bottom=0.76,0.77,0.79";
+
+  // body: seven-point lathe profile scaled by the knobs
+  let profile = [
+    vec3(0.62 * body_r, 0.0, 0.0),
+    vec3(0.88 * body_r, 0.08 * body_h, 0.0),
+    vec3(body_r, 0.36 * body_h, 0.0),
+    vec3(0.92 * body_r, 0.64 * body_h, 0.0),
+    vec3(0.68 * body_r, 0.86 * body_h, 0.0),
+    vec3(neck_r, 0.97 * body_h, 0.0),
+    vec3(1.12 * neck_r, body_h, 0.0),
+  ];
+  let body = geometry_lathe_profile(profile, 22.0);
+  let knob = mat4_translation(vec3(0.0, body_h + 0.045, 0.0))
+    * geometry_sphere(0.055, 14.0, 10.0);
+
+  // spout: straight constant-radius cylinder from the belly
+  let spout_base = vec3(0.60 * body_r, 0.46 * body_h, 0.0);
+  let spout_tip = spout_base
+    + vec3(spout_len * cos(spout_angle),
+           spout_len * sin(spout_angle), 0.0);
+  let spout = cylinder_between(spout_base, spout_tip,
+                               0.085, 14.0);
+
+  // handle: cubic Bezier sweep, reach set by handle_out
+  let hx = body_r + handle_out;
+  let handle_path = collect i in range(15.0) {
+    let t = i / 14.0;
+    let u = 1.0 - t;
+    vec3(u * u * u * (0.0 - 0.52 * body_r)
+           + 3.0 * u * u * t * (0.0 - hx)
+           + 3.0 * u * t * t * (0.0 - hx - 0.03)
+           + t * t * t * (0.0 - 0.84 * body_r),
+         u * u * u * 0.86 * body_h
+           + 3.0 * u * u * t * 0.90 * body_h
+           + 3.0 * u * t * t * 0.32 * body_h
+           + t * t * t * 0.26 * body_h,
+         0.0)
+  };
+  let handle = geometry_sweep_tube(handle_path, 0.052, 10.0);
+
+  let teapot = geometry_material(
+    body + knob + spout.parts + handle,
+    vec3(0.55, 0.24, 0.16), 1.0, 0.38);
+  geometry "teapot_candidate" teapot;
+
+  output "body_r" body_r;
+  output "body_h" body_h;
+  output "height" geometry_bounds_max(teapot).y;
+  output "width" geometry_bounds_max(teapot).x
+    - geometry_bounds_min(teapot).x;
+
+  assert "candidate sits on y=0"
+    abs(geometry_bounds_min(teapot).y) < 0.01;
+  assert "knobs in range"
+    body_r > 0.3 && body_h > 0.6 && neck_r < body_r;
+}

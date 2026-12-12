@@ -124,6 +124,35 @@ Result (JSON on stdout):
   (random strategy instead reports strategy {...,
    planned_max_evaluations}, sample_evaluations, starts_used)
 Exit code: 0 feasible, 1 infeasible_*, 2 spec/tool error.
+
+Silhouette objective (v1.36): an optional "silhouette"
+declaration connects shape-difference measurement
+(tools/silhouette.py) to the objective. The reference shape
+is generated once (target_scene, default the searched
+scene, at target_params over fixed_params), its orthographic
+outline masks are rasterized in the declared frame, and each
+candidate evaluation -- which then runs without
+--values-only, since the shape itself is the measurement --
+gets synthetic named outputs injected before scoring:
+silhouette_iou (weighted mean over views), silhouette_loss
+(1 - iou), silhouette_iou_<view> per view. Constraints and
+objective terms read them like scene-published magnitudes,
+so "match this reference outline" is an ordinary search:
+
+    "silhouette": {
+      "target_scene": "examples/search_silhouette_target.scene",
+      "views": ["front", "side", "top"],
+      "resolution": 96,
+      "bounds": [[-1.15, 0, -0.8], [1.15, 1.35, 0.8]]
+    },
+    "objective": {"terms": [{"output": "silhouette_loss"}]}
+
+bounds (the shared world frame) is required, not derived:
+auto-fitting would normalize away the size/position error
+being measured. The per-evaluation cost then includes
+parsing the full shape output and rasterizing the candidate
+(the timing report shows it); reference masks are computed
+once. See SPEC.md silhouette section.
 """
 import itertools
 import json
@@ -136,6 +165,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import silhouette as silhouette_tool  # noqa: E402
 import time_report  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -314,11 +344,18 @@ class Evaluator:
     the same result dicts; batch per-evaluation times are the
     batch wall time amortized over its new candidates."""
 
-    def __init__(self, exe, fixed_params, t, batch=True):
+    def __init__(self, exe, fixed_params, t, batch=True,
+                 values_only=True, augment=None):
         self.exe = exe
         self.fixed = fixed_params
         self.t = t
         self.batch = batch
+        # silhouette search (v1.36) needs the shape output
+        # itself, so values_only turns off and augment(text)
+        # injects synthetic outputs (silhouette_iou/loss)
+        # into each candidate before scoring
+        self.values_only = values_only
+        self.augment = augment
         self.cache = {}
         self.times = []
         self.processes = 0  # batch process starts (incl. restarts)
@@ -326,7 +363,9 @@ class Evaluator:
 
     # -- process mode (pre-v1.34) --
     def _evaluate_process(self, params):
-        args = [self.exe, "--values-only"]
+        args = [self.exe]
+        if self.values_only:
+            args.append("--values-only")
         if self.t is not None:
             args += ["--time", repr(self.t)]
         merged = dict(self.fixed)
@@ -339,13 +378,21 @@ class Evaluator:
         return self._result(r.stdout, r.returncode,
                             r.stderr.strip()[:200])
 
-    @staticmethod
-    def _result(text, rc, stderr_note=""):
+    def _result(self, text, rc, stderr_note=""):
         assert_failures = text.count("assert FAIL") + \
             text.count("require FAIL")
         try:
             outputs = parse_named_outputs(text)
             error = None
+            if self.augment is not None and rc in (0, 1):
+                extra = self.augment(text)
+                clash = sorted(set(extra) & set(outputs))
+                if clash:
+                    raise ValueError(
+                        f"scene publishes {clash}, which the "
+                        "silhouette measurement also injects; "
+                        "rename the scene output")
+                outputs.update(extra)
         except ValueError as e:
             outputs, error = {}, str(e)
         if error is None and rc not in (0, 1):
@@ -357,7 +404,10 @@ class Evaluator:
 
     # -- batch mode (v1.34) --
     def _start_batch(self):
-        args = [self.exe, "--values-only", "--batch"]
+        args = [self.exe]
+        if self.values_only:
+            args.append("--values-only")
+        args.append("--batch")
         if self.t is not None:
             args += ["--time", repr(self.t)]
         for name, value in self.fixed.items():
@@ -678,6 +728,101 @@ def run_random(spec, names, evaluator, candidates, consider,
     }
 
 
+def silhouette_setup(spec, scene_path, exe, build=True):
+    """Prepare the silhouette objective (v1.36): build and
+    evaluate the reference shape once, rasterize its outline
+    masks, and return (augment, info) where augment(text)
+    maps a candidate's full numeric output to the synthetic
+    outputs silhouette_iou / silhouette_loss /
+    silhouette_iou_<view>. Raises ValueError with a clean
+    message on setup failure (the caller turns it into a
+    status error result)."""
+    decl = spec["silhouette"]
+    views = silhouette_tool.resolve_views(decl["views"])
+    bounds = decl["bounds"]
+    resolution = decl.get("resolution", 96)
+    target_scene = decl.get("target_scene", spec["scene"])
+    target_path = target_scene
+    if not os.path.isabs(target_path):
+        target_path = os.path.join(ROOT, target_path)
+    start = time.perf_counter()
+    target_exe = exe
+    if os.path.abspath(target_path) != \
+            os.path.abspath(scene_path):
+        stem = os.path.splitext(
+            os.path.basename(target_path))[0]
+        target_exe = os.path.join(
+            ROOT, "build", stem + "_silhouette_target")
+        if build:
+            r = subprocess.run(
+                [sys.executable,
+                 os.path.join(ROOT, "dcc.py"), "build",
+                 target_path, "-o", target_exe],
+                capture_output=True, text=True, cwd=ROOT)
+            if r.returncode != 0:
+                raise ValueError(
+                    "silhouette target build failed: "
+                    f"{r.stderr.strip()[:400]}")
+    params = dict(spec.get("fixed_params", {}))
+    params.update(decl.get("target_params", {}))
+    args = [target_exe]
+    if spec.get("time") is not None:
+        args += ["--time", repr(spec["time"])]
+    for name, value in params.items():
+        args += ["--param", f"{name}={value!r}"]
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode not in (0, 1):
+        raise ValueError(
+            "silhouette target evaluation failed "
+            f"(exit {r.returncode}): "
+            f"{r.stderr.strip()[:400]}")
+    ref_tris = silhouette_tool.triangles_from_output(r.stdout)
+    if len(ref_tris) == 0:
+        raise ValueError(
+            "silhouette target produced no triangles "
+            "(splats are not rasterized)")
+    ref_masks = {}
+    for view in views:
+        ref_masks[view["name"]] = silhouette_tool.rasterize(
+            ref_tris, view["azimuth"], view["elevation"],
+            bounds, resolution)
+    setup_s = time.perf_counter() - start
+
+    def augment(text):
+        cand_tris = silhouette_tool.triangles_from_output(text)
+        if len(cand_tris) == 0:
+            raise ValueError(
+                "candidate produced no triangles for the "
+                "silhouette measurement")
+        outputs = {}
+        weighted = 0.0
+        weight_sum = 0.0
+        for view in views:
+            cand_mask = silhouette_tool.rasterize(
+                cand_tris, view["azimuth"], view["elevation"],
+                bounds, resolution)
+            metrics = silhouette_tool.mask_metrics(
+                ref_masks[view["name"]], cand_mask)
+            outputs[f"silhouette_iou_{view['name']}"] = \
+                metrics["iou"]
+            weighted += view["weight"] * metrics["iou"]
+            weight_sum += view["weight"]
+        iou = weighted / weight_sum
+        outputs["silhouette_iou"] = iou
+        outputs["silhouette_loss"] = 1.0 - iou
+        return outputs
+
+    info = {
+        "target_scene": target_scene,
+        "views": [v["name"] for v in views],
+        "resolution": resolution,
+        "bounds": bounds,
+        "reference_triangles": int(len(ref_tris)),
+        "setup_s": setup_s,
+    }
+    return augment, info
+
+
 def run_search(spec, scene_path, build=True):
     total_start = time.perf_counter()
     names = list(spec["params"].keys())
@@ -725,9 +870,19 @@ def run_search(spec, scene_path, build=True):
                     "error": f"build failed: {r.stderr.strip()[:500]}"}
     compile_s = time.perf_counter() - compile_start
 
+    augment = None
+    silhouette_info = None
+    if "silhouette" in spec:
+        try:
+            augment, silhouette_info = silhouette_setup(
+                spec, scene_path, exe, build=build)
+        except ValueError as e:
+            return {"status": "error", "error": str(e)}
     evaluator = Evaluator(exe, spec.get("fixed_params", {}),
                           spec.get("time"),
-                          batch=spec.get("batch", True))
+                          batch=spec.get("batch", True),
+                          values_only=augment is None,
+                          augment=augment)
     candidates = []
     seen = set()
     cand_by_key = {}
@@ -779,6 +934,8 @@ def run_search(spec, scene_path, build=True):
             spec, evaluator, compile_s,
             time.perf_counter() - total_start, planned,
             planned_is_max)
+        if silhouette_info is not None:
+            result["silhouette"] = silhouette_info
         return result
     start = time.perf_counter()
     chunk = []
@@ -848,19 +1005,23 @@ def run_search(spec, scene_path, build=True):
     evaluator.close()
 
     if not candidates:
-        return {"status": "error",
-                "error": "no candidate produced the named outputs "
-                         "the spec reads (check output names)",
-                "evaluations": len(evaluator.cache),
-                "evaluation_errors": errors,
-                "timing": timing_dict(
-                    spec, evaluator, compile_s,
-                    time.perf_counter() - total_start, planned,
-                    planned_is_max)}
+        result = {"status": "error",
+                  "error": "no candidate produced the named "
+                           "outputs the spec reads (check "
+                           "output names)",
+                  "evaluations": len(evaluator.cache),
+                  "evaluation_errors": errors,
+                  "timing": timing_dict(
+                      spec, evaluator, compile_s,
+                      time.perf_counter() - total_start,
+                      planned, planned_is_max)}
+        if silhouette_info is not None:
+            result["silhouette"] = silhouette_info
+        return result
     candidates.sort(key=rank_key)
     best = candidates[0]
     feasible = best["total_violation"] == 0.0
-    return {
+    result = {
         "timing": timing_dict(
             spec, evaluator, compile_s,
             time.perf_counter() - total_start, planned,
@@ -885,6 +1046,9 @@ def run_search(spec, scene_path, build=True):
                  "bake best.params into the scene and keep the "
                  "search conditions as note/assert"),
     }
+    if silhouette_info is not None:
+        result["silhouette"] = silhouette_info
+    return result
 
 
 def _is_number(v):
@@ -906,7 +1070,8 @@ def validate_spec(spec):
     _check_keys(spec, ("scene", "params", "fixed_params", "time",
                        "constraints", "objective", "refine",
                        "max_evaluations", "strategy",
-                       "time_budget_s", "batch"), "spec")
+                       "time_budget_s", "batch", "silhouette"),
+                "spec")
     if "batch" in spec and not isinstance(spec["batch"], bool):
         raise ValueError("batch must be a boolean")
     for key in ("scene", "params", "constraints", "objective"):
@@ -1009,6 +1174,52 @@ def validate_spec(spec):
         if strategy.get("starts", 4) > strategy["samples"]:
             raise ValueError(
                 "strategy.starts must not exceed samples")
+    if "silhouette" in spec:
+        decl = spec["silhouette"]
+        _check_keys(decl, ("target_scene", "target_params",
+                           "views", "resolution", "bounds"),
+                    "silhouette")
+        if "target_scene" in decl and (
+                not isinstance(decl["target_scene"], str)
+                or not decl["target_scene"]):
+            raise ValueError(
+                "silhouette.target_scene must be a non-empty "
+                "string")
+        target_params = decl.get("target_params", {})
+        if not isinstance(target_params, dict) or not all(
+                _is_number(v) for v in target_params.values()):
+            raise ValueError(
+                "silhouette.target_params must be an object "
+                "of finite numbers")
+        if "views" not in decl \
+                or not isinstance(decl["views"], list):
+            raise ValueError(
+                "silhouette.views must be a list of view "
+                "names or {name, azimuth, elevation, weight}")
+        # resolve now so a malformed view is a declaration
+        # error, not a mid-search surprise
+        silhouette_tool.resolve_views(decl["views"])
+        resolution = decl.get("resolution", 96)
+        if not isinstance(resolution, int) \
+                or isinstance(resolution, bool) \
+                or not 8 <= resolution <= 512:
+            raise ValueError(
+                "silhouette.resolution must be an int in "
+                "[8, 512]")
+        bounds = decl.get("bounds")
+        if not isinstance(bounds, list) or len(bounds) != 2 \
+                or any(not isinstance(corner, list)
+                       or len(corner) != 3
+                       or not all(_is_number(v)
+                                  for v in corner)
+                       for corner in bounds) \
+                or any(bounds[0][i] >= bounds[1][i]
+                       for i in range(3)):
+            raise ValueError(
+                "silhouette.bounds is required and must be "
+                "[[minx,miny,minz],[maxx,maxy,maxz]] with "
+                "min < max per axis (the shared frame is the "
+                "author's declaration, not derived)")
 
 USAGE = """usage: search.py <spec.json>
 
@@ -1048,6 +1259,21 @@ Numeric search over scene parameters. The spec JSON declares:
                  default 4; samples is required. Under random,
                  refine.rounds (default 3) counts step shrinks
                  after the declared step.
+  silhouette     {target_scene, target_params, views,
+                 resolution, bounds} shape-difference
+                 objective (optional, v1.36): the reference
+                 shape's orthographic outline masks are
+                 rasterized once in the declared bounds
+                 frame, each candidate is rasterized too,
+                 and silhouette_iou / silhouette_loss /
+                 silhouette_iou_<view> are injected as
+                 synthetic named outputs for constraints
+                 and objective terms. views are names
+                 (front side back left top bottom) or
+                 {name, azimuth, elevation, weight};
+                 resolution defaults to 96; bounds is
+                 required. Candidate evaluation then reads
+                 the full shape output, not --values-only.
 
 Result JSON on stdout. Exit: 0 feasible, 1 infeasible_in_grid
 / infeasible_in_samples, 2 spec/tool error. See SPEC.md

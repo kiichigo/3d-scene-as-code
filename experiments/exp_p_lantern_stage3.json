@@ -1,0 +1,198 @@
+{
+ "scene": "experiments/exp_p_lantern.scene",
+ "params": {
+  "base_w": {
+   "min": 0.75953,
+   "max": 0.83953,
+   "step": 0.01333
+  },
+  "base_top": {
+   "min": 0.05679,
+   "max": 0.10679,
+   "step": 0.00833
+  },
+  "plinth_diag": {
+   "min": 0.50008,
+   "max": 0.58008,
+   "step": 0.01333
+  },
+  "plinth_top": {
+   "min": 0.18986,
+   "max": 0.24986,
+   "step": 0.01
+  },
+  "shaft_r": {
+   "min": 0.10479,
+   "max": 0.12879,
+   "step": 0.004
+  },
+  "column_top": {
+   "min": 0.76297,
+   "max": 0.84297,
+   "step": 0.01333
+  },
+  "collar_r": {
+   "min": 0.09389,
+   "max": 0.14389,
+   "step": 0.00833
+  },
+  "under_w": {
+   "min": 0.28514,
+   "max": 0.36514,
+   "step": 0.01333
+  },
+  "under_top": {
+   "min": 0.81797,
+   "max": 0.88797,
+   "step": 0.01167
+  },
+  "platform_w": {
+   "min": 0.62026,
+   "max": 0.70026,
+   "step": 0.01333
+  },
+  "platform_top": {
+   "min": 0.8733,
+   "max": 0.9333,
+   "step": 0.01
+  },
+  "floor_w": {
+   "min": 0.44818,
+   "max": 0.52818,
+   "step": 0.01333
+  },
+  "floor_top": {
+   "min": 0.9133,
+   "max": 0.9733,
+   "step": 0.01
+  },
+  "post_off": {
+   "min": 0.17333,
+   "max": 0.21333,
+   "step": 0.00667
+  },
+  "post_w": {
+   "min": 0.07433,
+   "max": 0.11433,
+   "step": 0.00667
+  },
+  "fire_top": {
+   "min": 1.18912,
+   "max": 1.25912,
+   "step": 0.01167
+  },
+  "glow_w": {
+   "min": 0.13662,
+   "max": 0.20662,
+   "step": 0.01167
+  },
+  "roof_w": {
+   "min": 0.81604,
+   "max": 0.85604,
+   "step": 0.00667
+  },
+  "roof_top": {
+   "min": 1.30622,
+   "max": 1.36622,
+   "step": 0.01
+  },
+  "roof_taper": {
+   "min": 0.94455,
+   "max": 1.04455,
+   "step": 0.01667
+  },
+  "dome_r": {
+   "min": 0.36744,
+   "max": 0.42744,
+   "step": 0.01
+  },
+  "dome_top": {
+   "min": 1.49702,
+   "max": 1.56702,
+   "step": 0.01167
+  },
+  "dome_pow": {
+   "min": 0.91415,
+   "max": 1.81415,
+   "step": 0.15
+  },
+  "finial_r": {
+   "min": 0.0496,
+   "max": 0.0736,
+   "step": 0.004
+  }
+ },
+ "constraints": [
+  {
+   "output": "silhouette_iou",
+   "op": ">=",
+   "value": 0.92
+  },
+  {
+   "output": "total_h",
+   "op": ">=",
+   "value": 1.6
+  },
+  {
+   "output": "total_h",
+   "op": "<=",
+   "value": 1.66
+  },
+  {
+   "output": "max_w",
+   "op": ">=",
+   "value": 0.82
+  },
+  {
+   "output": "max_w",
+   "op": "<=",
+   "value": 0.86
+  }
+ ],
+ "objective": {
+  "terms": [
+   {
+    "output": "silhouette_loss",
+    "weight": 1.0
+   },
+   {
+    "output": "surface_loss",
+    "weight": 0.35
+   }
+  ]
+ },
+ "silhouette": {
+  "target_scene": "experiments/exp_p_reference_lantern.scene",
+  "views": [
+   "front",
+   "top"
+  ],
+  "resolution": 160,
+  "bounds": [
+   [
+    -0.55,
+    -0.05,
+    -0.55
+   ],
+   [
+    0.55,
+    1.75,
+    0.55
+   ]
+  ],
+  "surface": true
+ },
+ "strategy": {
+  "method": "random",
+  "seed": 17,
+  "samples": 600,
+  "starts": 5,
+  "refine_evaluations": 300
+ },
+ "refine": {
+  "rounds": 5,
+  "factor": 0.35
+ },
+ "max_evaluations": 4000,
+ "time_budget_s": 360
+}

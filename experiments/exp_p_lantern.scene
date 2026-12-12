@@ -1,0 +1,201 @@
+// Experiment 15: stone lantern (toro) reproduced from reference images.
+// Interpretation (bottom to top): square rounded base slab, square plinth
+// rotated 45 degrees, round shaft with a torus-like collar at its foot,
+// small square neck, wide square middle platform, firebox floor slab,
+// four corner posts around a glowing core, firebox ceiling slab, wide
+// tapered square roof slab, curved four-sided (diamond plan) dome made
+// as a 4-segment lathe, and a spherical finial.
+// Origin at the centre of the bottom face, Y up, metres.
+// Overall target: height about 1.63, maximum width about 0.84 (roof).
+
+compound stone(g: geometry) -> (g: geometry) {
+  return geometry_material(g, vec3(0.34, 0.34, 0.35), 1.0, 0.85);
+}
+
+// Square slab with bevelled top/bottom edges: a 4-segment lathe whose
+// vertices lie on the axes, rotated 45 degrees so the faces are
+// axis-aligned. w is the face-to-face width, bevel is a fraction.
+compound square_slab(w: f32, h: f32, bevel: f32) -> (g: geometry) {
+  require "w > 0" w > 0.0;
+  require "h > 0" h > 0.0;
+  let r = w * 0.70710678;
+  let prof = [vec3(r * (1.0 - bevel), 0.0, 0.0),
+              vec3(r, h * 0.38, 0.0),
+              vec3(r, h * 0.62, 0.0),
+              vec3(r * (1.0 - bevel), h, 0.0)];
+  let g = geometry_lathe_profile(prof, 4.0);
+  return mat4_rotation_y(pi * 0.25) * g;
+}
+
+// Heights are parameterised as absolute top levels of each storey
+// (base_top, plinth_top, ...), not storey thicknesses: moving one
+// interface then does not shift everything above it, which keeps
+// coordinate-wise numeric search from fighting coupled heights.
+compound lantern(base_w: f32, base_top: f32,
+                 plinth_diag: f32, plinth_top: f32,
+                 shaft_r: f32, column_top: f32, collar_bulge: f32,
+                 under_w: f32, under_top: f32,
+                 platform_w: f32, platform_top: f32,
+                 floor_w: f32, floor_top: f32,
+                 post_off: f32, post_w: f32, fire_top: f32,
+                 glow_w: f32,
+                 roof_w: f32, roof_top: f32, roof_taper: f32,
+                 dome_r: f32, dome_top: f32, dome_pow: f32,
+                 finial_r: f32)
+    -> (g: geometry, total_h: f32) {
+  let y0 = 0.0;
+  let y1 = base_top;
+  let y2 = plinth_top;
+  let y3 = column_top;
+  let y4 = under_top;
+  let y5 = platform_top;
+  let y6 = floor_top;
+  let y7 = fire_top;
+  let ceil_h = 0.045;
+  let y8 = y7 + ceil_h;
+  let y9 = roof_top;
+  let y10 = dome_top;
+  let base_h = y1 - y0;
+  let plinth_h = y2 - y1;
+  let column_h = y3 - y2;
+  let under_h = y4 - y3;
+  let platform_h = y5 - y4;
+  let floor_h = y6 - y5;
+  let fire_h = y7 - y6;
+  let roof_h = y9 - y8;
+  let dome_h = y10 - y9;
+  require "levels increase" base_h > 0.02 && plinth_h > 0.02
+    && column_h > 0.1 && under_h > 0.01 && platform_h > 0.01
+    && floor_h > 0.01 && fire_h > 0.05 && roof_h > 0.01
+    && dome_h > 0.03;
+  let finial_cy = y10 + finial_r * 0.62;
+  let total_h = finial_cy + finial_r;
+
+  // Base slab: rounded square box.
+  let base = geometry_prefix(stone(mat4_translation(vec3(0.0, y0 + base_h * 0.5, 0.0))
+    * geometry_rounded_box(vec3(base_w, base_h, base_w), 0.028, 3.0)).g, "lantern/base");
+
+  // Plinth: rounded square box rotated 45 degrees (diamond plan).
+  let plinth_side = plinth_diag * 0.70710678;
+  let plinth = geometry_prefix(stone(mat4_translation(vec3(0.0, y1 + plinth_h * 0.5, 0.0))
+    * mat4_rotation_y(pi * 0.25)
+    * geometry_rounded_box(vec3(plinth_side, plinth_h, plinth_side), 0.024, 3.0)).g, "lantern/plinth");
+
+  // Shaft with collar bulge at the foot: one round lathe profile.
+  let collar_h = 0.075;
+  // Collar radius is shaft_r + collar_bulge (a bulge, not an absolute
+  // radius): with an absolute radius the search collapsed the collar
+  // onto the shaft and the profile zig-zagged (curvature p95 148deg).
+  let shaft_prof = [vec3(shaft_r, 0.0, 0.0),
+                    vec3(shaft_r + collar_bulge * 0.85, collar_h * 0.16, 0.0),
+                    vec3(shaft_r + collar_bulge, collar_h * 0.50, 0.0),
+                    vec3(shaft_r + collar_bulge * 0.85, collar_h * 0.84, 0.0),
+                    vec3(shaft_r, collar_h, 0.0),
+                    vec3(shaft_r, column_h, 0.0)];
+  let shaft = geometry_prefix(stone(mat4_translation(vec3(0.0, y2, 0.0))
+    * geometry_lathe_profile(shaft_prof, 40.0)).g, "lantern/shaft");
+
+  // Neck block under the middle platform.
+  let under = geometry_prefix(stone(mat4_translation(vec3(0.0, y3 + under_h * 0.5, 0.0))
+    * geometry_box(vec3(under_w, under_h, under_w))).g, "lantern/under");
+
+  // Middle platform and firebox floor: bevelled square slabs.
+  let platform = geometry_prefix(stone(mat4_translation(vec3(0.0, y4, 0.0))
+    * square_slab(platform_w, platform_h, 0.055).g).g, "lantern/platform");
+  let floor_slab = geometry_prefix(stone(mat4_translation(vec3(0.0, y5, 0.0))
+    * square_slab(floor_w, floor_h, 0.07).g).g, "lantern/floor");
+
+  // Four corner posts of the firebox.
+  let posts = collect i in range(4.0) {
+    let sx = if i == 0.0 || i == 3.0 { -1.0 } else { 1.0 };
+    let sz = if i < 2.0 { -1.0 } else { 1.0 };
+    mat4_translation(vec3(sx * post_off, y6 + fire_h * 0.5, sz * post_off))
+      * geometry_rounded_box(vec3(post_w, fire_h, post_w), 0.012, 2.0)
+  };
+  let posts_g = geometry_prefix(stone(posts).g, "lantern/posts");
+
+  // Glowing core.
+  let glow = geometry_prefix(
+    geometry_material(
+      mat4_translation(vec3(0.0, y6 + fire_h * 0.5, 0.0))
+        * geometry_box(vec3(glow_w, fire_h * 0.94, glow_w)),
+      vec3(0.45, 0.30, 0.10), 1.0, 0.6, vec3(1.6, 1.05, 0.42)),
+    "lantern/glow");
+
+  // Firebox ceiling slab.
+  let ceiling = geometry_prefix(stone(mat4_translation(vec3(0.0, y7, 0.0))
+    * square_slab(floor_w, ceil_h, 0.07).g).g, "lantern/ceiling");
+
+  // Roof slab: square, underside tapered inwards (chamfered eaves).
+  let roof_r = roof_w * 0.70710678;
+  let roof_prof = [vec3(roof_r * roof_taper, 0.0, 0.0),
+                   vec3(roof_r, roof_h * 0.52, 0.0),
+                   vec3(roof_r, roof_h * 0.94, 0.0),
+                   vec3(roof_r * 0.995, roof_h, 0.0)];
+  let roof = geometry_prefix(stone(mat4_translation(vec3(0.0, y8, 0.0))
+    * mat4_rotation_y(pi * 0.25)
+    * geometry_lathe_profile(roof_prof, 4.0)).g, "lantern/roof");
+
+  // Dome: curved four-sided pyramid (diamond plan) as a 4-segment
+  // lathe with a superellipse profile. Vertices on the axes give the
+  // diamond seen from above; the profile gives the curved silhouette.
+  let dome_prof = collect i in range(13.0) {
+    let t = i / 12.0;
+    let r = dome_r * pow(max(0.0, 1.0 - pow(t, dome_pow)), 1.0 / dome_pow);
+    vec3(r, dome_h * t, 0.0)
+  };
+  let dome = geometry_prefix(stone(mat4_translation(vec3(0.0, y9, 0.0))
+    * geometry_lathe_profile(dome_prof, 4.0)).g, "lantern/dome");
+
+  // Spherical finial.
+  let finial = geometry_prefix(stone(mat4_translation(vec3(0.0, finial_cy, 0.0))
+    * geometry_sphere(finial_r, 32.0, 20.0)).g, "lantern/finial");
+
+  let g = base + plinth + shaft + under + platform + floor_slab
+        + posts_g + glow + ceiling + roof + dome + finial;
+  return (g: g, total_h: total_h);
+}
+
+scene(base_w: f32 = 0.79500 in [0.5, 0.85],
+      base_top: f32 = 0.09845 in [0.04, 0.16],
+      plinth_diag: f32 = 0.54008 in [0.35, 0.7],
+      plinth_top: f32 = 0.21986 in [0.14, 0.32],
+      shaft_r: f32 = 0.11250 in [0.06, 0.14],
+      column_top: f32 = 0.80297 in [0.6, 1.0],
+      collar_bulge: f32 = 0.00000 in [0.0, 0.07],
+      under_w: f32 = 0.32000 in [0.15, 0.4],
+      under_top: f32 = 0.81797 in [0.68, 1.02],
+      platform_w: f32 = 0.63100 in [0.45, 0.75],
+      platform_top: f32 = 0.90330 in [0.74, 1.06],
+      floor_w: f32 = 0.50400 in [0.32, 0.6],
+      floor_top: f32 = 0.96330 in [0.78, 1.1],
+      post_off: f32 = 0.19250 in [0.1, 0.24],
+      post_w: f32 = 0.09250 in [0.04, 0.14],
+      fire_top: f32 = 1.22412 in [1.02, 1.42],
+      glow_w: f32 = 0.19700 in [0.1, 0.32],
+      roof_w: f32 = 0.83604 in [0.65, 0.95],
+      roof_top: f32 = 1.33622 in [1.16, 1.5],
+      roof_taper: f32 = 0.99455 in [0.75, 1.0],
+      dome_r: f32 = 0.40000 in [0.22, 0.45],
+      dome_top: f32 = 1.53202 in [1.36, 1.68],
+      dome_pow: f32 = 1.27500 in [1.2, 3.5],
+      finial_r: f32 = 0.06250 in [0.035, 0.1]) {
+  let result = lantern(base_w, base_top, plinth_diag, plinth_top,
+                       shaft_r, column_top, collar_bulge,
+                       under_w, under_top, platform_w, platform_top,
+                       floor_w, floor_top, post_off, post_w, fire_top,
+                       glow_w, roof_w, roof_top, roof_taper,
+                       dome_r, dome_top, dome_pow, finial_r);
+  geometry "lantern" result.g;
+  output "total_h" result.total_h;
+  output "max_w" roof_w;
+  output "face_count" geometry_face_count(result.g);
+  assert "total height near 1.63" abs(result.total_h - 1.63) < 0.01;
+  assert "roof is widest, near 0.84" abs(roof_w - 0.84) < 0.03;
+  assert "all faces pathed" geometry_unpathed_face_count(result.g) == 0.0;
+  assert "all faces materialed" geometry_unmaterialed_face_count(result.g) == 0.0;
+  note "search" "random silhouette+surface search (front+top, side=front by symmetry), stage1 2650 evals res96 IoU 0.966, stage2 1500 evals res160 IoU 0.959, stage3 (level-parameterised heights) 2100 evals res160 IoU 0.974, stage4 (collar as bulge, width subset) 1200 evals res160 IoU 0.979; declarations/results exp_p_lantern*.json and exp_p_lantern_stage{2,3,4}*.json; defaults baked from stage4 best";
+  note "surface.intent" "smooth=lantern/base,lantern/plinth,lantern/posts,lantern/finial sharp=lantern/roof,lantern/dome,lantern/platform,lantern/floor,lantern/ceiling,lantern/under,lantern/glow";
+  note "shaft_intent" "shaft side is smooth but lathe cap rims are 90deg, so no single smooth/sharp intent is declared for lantern/shaft";
+  note "view.camera" "azimuth=35 elevation=18 distance=3.4 target=0,0.8,0";
+}

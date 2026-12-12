@@ -1,0 +1,492 @@
+{
+  "status": "feasible",
+  "scene": "experiments/exp_p_lantern.scene",
+  "strategy": {
+    "method": "random",
+    "seed": 16,
+    "samples": 500,
+    "starts": 4,
+    "refine_evaluations_per_start": 250,
+    "planned_max_evaluations": 1500
+  },
+  "best": {
+    "params": {
+      "base_h": 0.08179,
+      "base_w": 0.7995300000000001,
+      "collar_r": 0.11889,
+      "column_h": 0.58311,
+      "dome_h": 0.1958,
+      "dome_pow": 1.36415,
+      "dome_r": 0.39744,
+      "finial_r": 0.0616,
+      "fire_h": 0.28082,
+      "floor_w": 0.48818,
+      "glow_w": 0.17162,
+      "platform_h": 0.05033,
+      "platform_w": 0.6602600000000001,
+      "plinth_diag": 0.5400799999999999,
+      "plinth_h": 0.13807,
+      "post_off": 0.19333,
+      "post_w": 0.09433,
+      "roof_h": 0.06709999999999999,
+      "roof_taper": 0.99455,
+      "roof_w": 0.83604,
+      "shaft_r": 0.11679,
+      "under_w": 0.32514
+    },
+    "objective": 0.06280755885513717,
+    "total_violation": 0.0,
+    "constraints": [
+      {
+        "output": "silhouette_iou",
+        "op": ">=",
+        "value": 0.92,
+        "actual": 0.9592648730579765,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "total_h",
+        "op": ">=",
+        "value": 1.6,
+        "actual": 1.6318121,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "total_h",
+        "op": "<=",
+        "value": 1.66,
+        "actual": 1.6318121,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "max_w",
+        "op": ">=",
+        "value": 0.82,
+        "actual": 0.83604002,
+        "violation": 0.0,
+        "satisfied": true
+      },
+      {
+        "output": "max_w",
+        "op": "<=",
+        "value": 0.86,
+        "actual": 0.83604002,
+        "violation": 0.0,
+        "satisfied": true
+      }
+    ],
+    "assert_failures": 0
+  },
+  "top": [
+    {
+      "params": {
+        "base_h": 0.08179,
+        "base_w": 0.7995300000000001,
+        "collar_r": 0.11889,
+        "column_h": 0.58311,
+        "dome_h": 0.1958,
+        "dome_pow": 1.36415,
+        "dome_r": 0.39744,
+        "finial_r": 0.0616,
+        "fire_h": 0.28082,
+        "floor_w": 0.48818,
+        "glow_w": 0.17162,
+        "platform_h": 0.05033,
+        "platform_w": 0.6602600000000001,
+        "plinth_diag": 0.5400799999999999,
+        "plinth_h": 0.13807,
+        "post_off": 0.19333,
+        "post_w": 0.09433,
+        "roof_h": 0.06709999999999999,
+        "roof_taper": 0.99455,
+        "roof_w": 0.83604,
+        "shaft_r": 0.11679,
+        "under_w": 0.32514
+      },
+      "objective": 0.06280755885513717,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.92,
+          "actual": 0.9592648730579765,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": ">=",
+          "value": 1.6,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": "<=",
+          "value": 1.66,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": ">=",
+          "value": 0.82,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": "<=",
+          "value": 0.86,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "base_h": 0.08179,
+        "base_w": 0.7795300000000001,
+        "collar_r": 0.11889,
+        "column_h": 0.58311,
+        "dome_h": 0.1958,
+        "dome_pow": 1.36415,
+        "dome_r": 0.39744,
+        "finial_r": 0.0616,
+        "fire_h": 0.28082,
+        "floor_w": 0.48818,
+        "glow_w": 0.17162,
+        "platform_h": 0.05033,
+        "platform_w": 0.64026,
+        "plinth_diag": 0.5400799999999999,
+        "plinth_h": 0.13807,
+        "post_off": 0.19333,
+        "post_w": 0.09433,
+        "roof_h": 0.06709999999999999,
+        "roof_taper": 0.99455,
+        "roof_w": 0.83604,
+        "shaft_r": 0.11679,
+        "under_w": 0.32514
+      },
+      "objective": 0.06303163603574766,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.92,
+          "actual": 0.958997722095672,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": ">=",
+          "value": 1.6,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": "<=",
+          "value": 1.66,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": ">=",
+          "value": 0.82,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": "<=",
+          "value": 0.86,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "base_h": 0.08179,
+        "base_w": 0.7795300000000001,
+        "collar_r": 0.11889,
+        "column_h": 0.58311,
+        "dome_h": 0.1958,
+        "dome_pow": 1.36415,
+        "dome_r": 0.39744,
+        "finial_r": 0.06760000000000001,
+        "fire_h": 0.28082,
+        "floor_w": 0.48818,
+        "glow_w": 0.17162,
+        "platform_h": 0.05033,
+        "platform_w": 0.6602600000000001,
+        "plinth_diag": 0.5400799999999999,
+        "plinth_h": 0.13807,
+        "post_off": 0.19333,
+        "post_w": 0.09433,
+        "roof_h": 0.06709999999999999,
+        "roof_taper": 0.99455,
+        "roof_w": 0.83604,
+        "shaft_r": 0.11679,
+        "under_w": 0.32514
+      },
+      "objective": 0.06308971291765306,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.92,
+          "actual": 0.9587589860007567,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": ">=",
+          "value": 1.6,
+          "actual": 1.64153206,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": "<=",
+          "value": 1.66,
+          "actual": 1.64153206,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": ">=",
+          "value": 0.82,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": "<=",
+          "value": 0.86,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 1
+    },
+    {
+      "params": {
+        "base_h": 0.08179,
+        "base_w": 0.7795300000000001,
+        "collar_r": 0.11889,
+        "column_h": 0.58311,
+        "dome_h": 0.1958,
+        "dome_pow": 1.36415,
+        "dome_r": 0.39744,
+        "finial_r": 0.0616,
+        "fire_h": 0.28082,
+        "floor_w": 0.50818,
+        "glow_w": 0.17162,
+        "platform_h": 0.05033,
+        "platform_w": 0.6602600000000001,
+        "plinth_diag": 0.5400799999999999,
+        "plinth_h": 0.13807,
+        "post_off": 0.19333,
+        "post_w": 0.09433,
+        "roof_h": 0.06709999999999999,
+        "roof_taper": 0.99455,
+        "roof_w": 0.83604,
+        "shaft_r": 0.11679,
+        "under_w": 0.32514
+      },
+      "objective": 0.06319209496564371,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.92,
+          "actual": 0.9590909090909091,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": ">=",
+          "value": 1.6,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": "<=",
+          "value": 1.66,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": ">=",
+          "value": 0.82,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": "<=",
+          "value": 0.86,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "base_h": 0.08179,
+        "base_w": 0.7795300000000001,
+        "collar_r": 0.11889,
+        "column_h": 0.58311,
+        "dome_h": 0.1958,
+        "dome_pow": 1.36415,
+        "dome_r": 0.39744,
+        "finial_r": 0.0616,
+        "fire_h": 0.28082,
+        "floor_w": 0.48818,
+        "glow_w": 0.18762,
+        "platform_h": 0.05033,
+        "platform_w": 0.6602600000000001,
+        "plinth_diag": 0.5400799999999999,
+        "plinth_h": 0.13807,
+        "post_off": 0.19333,
+        "post_w": 0.09433,
+        "roof_h": 0.06709999999999999,
+        "roof_taper": 0.99455,
+        "roof_w": 0.83604,
+        "shaft_r": 0.11679,
+        "under_w": 0.32514
+      },
+      "objective": 0.06325661224301142,
+      "total_violation": 0.0,
+      "constraints": [
+        {
+          "output": "silhouette_iou",
+          "op": ">=",
+          "value": 0.92,
+          "actual": 0.9588547591960561,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": ">=",
+          "value": 1.6,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "total_h",
+          "op": "<=",
+          "value": 1.66,
+          "actual": 1.6318121,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": ">=",
+          "value": 0.82,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        },
+        {
+          "output": "max_w",
+          "op": "<=",
+          "value": 0.86,
+          "actual": 0.83604002,
+          "violation": 0.0,
+          "satisfied": true
+        }
+      ],
+      "assert_failures": 0
+    }
+  ],
+  "evaluations": 1500,
+  "sample_evaluations": 500,
+  "refine_evaluations": 1000,
+  "starts_used": 4,
+  "feasible_count": 930,
+  "evaluation_errors": 311,
+  "elapsed_s": 143.23125812800026,
+  "eval_ms_median": 114.88178111908167,
+  "stop_reason": "random samples + 4-start coordinate refinement exhausted (4 start(s) hit the refine budget)",
+  "note": "bake best.params into the scene and keep the search conditions as note/assert",
+  "timing": {
+    "total_s": 145.34459097699983,
+    "compile_s": 1.8875772249994043,
+    "search_s": 143.45701375200042,
+    "evaluation_mode": "batch",
+    "batch_processes": 1,
+    "eval_ms_median": 114.88178111908167,
+    "eval_ms_mean": 95.45385626732846,
+    "eval_ms_p95": 123.10683438092728,
+    "eval_ms_max": 123.28060048644515,
+    "planned_evaluations": 1500,
+    "planned_is_max": true,
+    "estimate_s": 174.2102489036219,
+    "budget_s": 300,
+    "warnings": []
+  },
+  "silhouette": {
+    "target_scene": "experiments/exp_p_reference_lantern.scene",
+    "views": [
+      "front",
+      "top"
+    ],
+    "resolution": 160,
+    "bounds": [
+      [
+        -0.55,
+        -0.05,
+        -0.55
+      ],
+      [
+        0.55,
+        1.75,
+        0.55
+      ]
+    ],
+    "reference_triangles": 756,
+    "setup_s": 0.22214519299996027,
+    "surface": {
+      "depth_weight": 1.0,
+      "normal_weight": 1.0
+    }
+  }
+}

@@ -1,0 +1,84 @@
+// Experiment 15 reference shape (coordinator-generated):
+// a stone garden lantern, ~1.52 m tall. The maker agent
+// must not read this file; it receives rendered views and
+// measurement tools only.
+scene {
+  note "reference" "experiment 15 stone lantern reference";
+  note "view.camera"
+    "azimuth=28 elevation=14 distance=4.2 target=0,0.75,0";
+  note "view.sun"
+    "azimuth=-45 elevation=42 color=1.12,1.04,0.92 ambient=0.36,0.4,0.48 ground=0.3,0.29,0.26";
+  note "view.sky" "top=0.38,0.52,0.74 bottom=0.78,0.79,0.8";
+
+  let stone = vec3(0.52, 0.53, 0.55);
+  let dark = vec3(0.34, 0.35, 0.37);
+
+  // base platform and plinth
+  let base = geometry_color(
+    mat4_translation(vec3(0.0, 0.05, 0.0))
+      * geometry_box(vec3(0.78, 0.10, 0.78)), dark);
+  let plinth = geometry_color(
+    mat4_translation(vec3(0.0, 0.16, 0.0))
+      * geometry_box(vec3(0.52, 0.12, 0.52)), stone);
+
+  // pillar with collar rings
+  let pillar = geometry_color(
+    mat4_translation(vec3(0.0, 0.52, 0.0))
+      * geometry_cylinder(0.11, 0.60, 20.0), stone);
+  let collar_lo = geometry_color(
+    mat4_translation(vec3(0.0, 0.30, 0.0))
+      * geometry_cylinder(0.16, 0.07, 20.0), dark);
+  let collar_hi = geometry_color(
+    mat4_translation(vec3(0.0, 0.78, 0.0))
+      * geometry_cylinder(0.15, 0.07, 20.0), dark);
+
+  // middle platform (chudai)
+  let platform = geometry_color(
+    mat4_translation(vec3(0.0, 0.86, 0.0))
+      * geometry_box(vec3(0.62, 0.09, 0.62)), stone);
+
+  // firebox: four corner posts + top/bottom slabs,
+  // open windows on all sides, glowing core inside
+  let post = geometry_box(vec3(0.09, 0.34, 0.09));
+  let posts = geometry_color(
+    mat4_translation(vec3(0.19, 1.08, 0.19)) * post
+    + mat4_translation(vec3(0.0 - 0.19, 1.08, 0.19)) * post
+    + mat4_translation(vec3(0.19, 1.08, 0.0 - 0.19)) * post
+    + mat4_translation(vec3(0.0 - 0.19, 1.08, 0.0 - 0.19)) * post,
+    stone);
+  let fb_bottom = geometry_color(
+    mat4_translation(vec3(0.0, 0.93, 0.0))
+      * geometry_box(vec3(0.50, 0.06, 0.50)), dark);
+  let fb_top = geometry_color(
+    mat4_translation(vec3(0.0, 1.23, 0.0))
+      * geometry_box(vec3(0.50, 0.06, 0.50)), dark);
+  let core = geometry_emissive(
+    geometry_color(
+      mat4_translation(vec3(0.0, 1.08, 0.0))
+        * geometry_box(vec3(0.20, 0.22, 0.20)),
+      vec3(0.2, 0.14, 0.06)),
+    vec3(1.6, 0.95, 0.35));
+
+  // roof: square pyramid-ish lathe with upturned eaves,
+  // approximated by a 4-sided extruded profile stack
+  let eave = geometry_color(
+    mat4_translation(vec3(0.0, 1.30, 0.0))
+      * geometry_box(vec3(0.84, 0.07, 0.84)), stone);
+  let roof_profile = [
+    vec3(0.40, 1.33, 0.0),
+    vec3(0.30, 1.42, 0.0),
+    vec3(0.16, 1.49, 0.0),
+    vec3(0.05, 1.52, 0.0),
+  ];
+  let roof = geometry_color(
+    geometry_lathe_profile(roof_profile, 4.0), dark);
+
+  // jewel on top
+  let jewel = geometry_color(
+    mat4_translation(vec3(0.0, 1.56, 0.0))
+      * geometry_sphere(0.07, 16.0, 12.0), stone);
+
+  geometry "lantern_reference" base + plinth + pillar
+    + collar_lo + collar_hi + platform + posts + fb_bottom
+    + fb_top + core + eave + roof + jewel;
+}

@@ -1,0 +1,128 @@
+{
+ "scene": "experiments/exp_p_lantern.scene",
+ "params": {
+  "shaft_r": {
+   "min": 0.095,
+   "max": 0.13,
+   "step": 0.006
+  },
+  "collar_bulge": {
+   "min": 0.0,
+   "max": 0.06,
+   "step": 0.01
+  },
+  "under_w": {
+   "min": 0.29,
+   "max": 0.38,
+   "step": 0.015
+  },
+  "platform_w": {
+   "min": 0.62,
+   "max": 0.69,
+   "step": 0.012
+  },
+  "glow_w": {
+   "min": 0.15,
+   "max": 0.22,
+   "step": 0.012
+  },
+  "floor_w": {
+   "min": 0.45,
+   "max": 0.53,
+   "step": 0.014
+  },
+  "post_off": {
+   "min": 0.175,
+   "max": 0.21,
+   "step": 0.007
+  },
+  "post_w": {
+   "min": 0.075,
+   "max": 0.11,
+   "step": 0.007
+  },
+  "dome_r": {
+   "min": 0.37,
+   "max": 0.43,
+   "step": 0.01
+  },
+  "dome_pow": {
+   "min": 0.95,
+   "max": 1.9,
+   "step": 0.15
+  },
+  "finial_r": {
+   "min": 0.05,
+   "max": 0.075,
+   "step": 0.005
+  },
+  "base_w": {
+   "min": 0.76,
+   "max": 0.83,
+   "step": 0.012
+  }
+ },
+ "constraints": [
+  {
+   "output": "silhouette_iou",
+   "op": ">=",
+   "value": 0.92
+  },
+  {
+   "output": "total_h",
+   "op": ">=",
+   "value": 1.6
+  },
+  {
+   "output": "total_h",
+   "op": "<=",
+   "value": 1.66
+  }
+ ],
+ "objective": {
+  "terms": [
+   {
+    "output": "silhouette_loss",
+    "weight": 1.0
+   },
+   {
+    "output": "surface_loss",
+    "weight": 0.35
+   }
+  ]
+ },
+ "silhouette": {
+  "target_scene": "experiments/exp_p_reference_lantern.scene",
+  "views": [
+   "front",
+   "top"
+  ],
+  "resolution": 160,
+  "bounds": [
+   [
+    -0.55,
+    -0.05,
+    -0.55
+   ],
+   [
+    0.55,
+    1.75,
+    0.55
+   ]
+  ],
+  "surface": true
+ },
+ "strategy": {
+  "method": "random",
+  "seed": 18,
+  "samples": 400,
+  "starts": 4,
+  "refine_evaluations": 200
+ },
+ "refine": {
+  "rounds": 5,
+  "factor": 0.35
+ },
+ "max_evaluations": 3000,
+ "time_budget_s": 300
+}

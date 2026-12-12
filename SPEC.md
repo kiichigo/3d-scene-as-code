@@ -3902,6 +3902,56 @@ compound hydrant() -> (mesh: geometry)
 compound trash_bin() -> (mesh: geometry)
 compound manhole(cx: f32, cz: f32, top_y: f32) -> (mesh: geometry)
 
+// lib/bezier.scene — Bezier断面曲線（v1.38）。
+// 少数の制御点で書ける曲線は LLM 向きで、パラメータ数が
+// 少ない分シルエット/表面探索の対象にもなる、という
+// ChatGPT提案（参考画像モデリング）への小さい第一歩。
+// 新しい型は作らず、曲線は制御点（vec3 / vec3[]）そのもの
+// で、ここは既存の生成操作（lathe/extrude/sweep）が取る
+// 点列へ標本化する lib 定型。分割数は他の segment 数と
+// 同じく著者の予算として呼び出し側に見える。t は
+// クランプしない（範囲外は多項式の外挿）。接線は微分
+// dP/dt で正規化しない（向きが要れば呼び出し側で
+// normalize）。実例：examples/bezier_sections.scene
+// （回転体・押し出し輪郭・掃引アーチ）と
+// examples/search_bezier.scene（制御点6つまみの
+// シルエット探索）
+compound bezier2(p0: vec3, p1: vec3, p2: vec3, t: f32)
+    -> (p: vec3)
+compound bezier3(p0: vec3, p1: vec3, p2: vec3, p3: vec3,
+                 t: f32) -> (p: vec3)
+compound bezier2_tangent(p0: vec3, p1: vec3, p2: vec3,
+                         t: f32) -> (d: vec3)
+compound bezier3_tangent(p0: vec3, p1: vec3, p2: vec3,
+                         p3: vec3, t: f32) -> (d: vec3)
+compound bezier2_points(p0: vec3, p1: vec3, p2: vec3,
+                        n: f32) -> (points: vec3[])
+    // n 区間・n+1 点（両端含む）。require: n >= 1
+compound bezier3_points(p0: vec3, p1: vec3, p2: vec3,
+                        p3: vec3, n: f32) -> (points: vec3[])
+// 制御点列の区分3次チェーン。制御点数は 3k+1
+// （アンカー, 制御, 制御, アンカー, ...）で、
+// require が形を守る。継ぎ目の連続性（G1 は隣接制御点の
+// 共線）は著者の選択で、強制しない（唇・足のような
+// 意図的な角が正当な断面形状のため）
+compound bezier_chain_points(ctrl: vec3[], per: f32)
+    -> (points: vec3[])
+    // 1区間あたり per 分割、k*per+1 点、継ぎ目は1回だけ
+compound bezier_chain_loop_points(ctrl: vec3[], per: f32)
+    -> (points: vec3[])
+    // 閉ループ用（押し出し輪郭）。最後のアンカーは最初と
+    // 一致が require で、重複する終点は落として k*per 点
+// 断面形の生成操作。制御点の約束は各操作のプロファイル
+// 規約通り（lathe は x=半径・y=高さ、extrude は x/z 平面、
+// sweep は3Dパス）
+compound bezier_chain_lathe(ctrl: vec3[], per: f32,
+                            segments: f32) -> (parts: geometry)
+compound bezier_chain_extrude(ctrl: vec3[], per: f32,
+                              height: f32) -> (parts: geometry)
+compound bezier_chain_sweep(ctrl: vec3[], per: f32,
+                            radius: f32, sides: f32)
+    -> (parts: geometry)
+
 ## 最小の実例
 
 ```text

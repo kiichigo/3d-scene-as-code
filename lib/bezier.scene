@@ -1,0 +1,170 @@
+// Library: Bezier section curves (v1.38).
+//
+// The ChatGPT proposal on reference-image modelling pointed at
+// NURBS/Bezier as an LLM-friendly shaping means: a shape
+// described by a few control points is cheap to write, cheap to
+// edit, and -- because the parameter count is small -- well
+// suited to numeric search against a measured target
+// (silhouette / surface loss). This library is the small first
+// form: quadratic/cubic Bezier curves and piecewise cubic
+// chains, sampled into the vec3[] point lists the existing
+// generation operations already take (lathe profile, extrude
+// profile, sweep path). No new language type and no curve
+// value: a curve is its control points (ordinary vec3 values /
+// arrays) plus these sampling idioms, so the control polygon
+// stays visible and editable in the scene text and the
+// tessellation count stays an explicit author budget, like
+// every other segment count.
+//
+// Before this, scenes hand-expanded the Bernstein polynomial
+// per component (the v1.36 teapot handle wrote out all three
+// coordinates of a cubic). The point/tangent compounds below
+// replace that expansion; the *_points compounds replace the
+// collect boilerplate around it.
+//
+// Conventions:
+// - t is not clamped: t outside [0, 1] extrapolates the
+//   polynomial, which is occasionally what an author wants and
+//   never silently different from the formula.
+// - Tangents are derivatives dP/dt, not normalized: the
+//   magnitude carries the parameterization speed, and callers
+//   that want a direction normalize explicitly.
+// - Sampling counts are segment counts: bezier3_points(..., n)
+//   returns n + 1 points including both ends. Chain sampling
+//   takes a per-segment count and does not duplicate joints.
+// - A chain control array has 3k + 1 points for k cubic
+//   segments: anchor, control, control, anchor, control,
+//   control, anchor, ... Continuity at joints is the author's
+//   choice (collinear neighbouring controls give G1); nothing
+//   is enforced, because a deliberate corner at an anchor is a
+//   legitimate section shape (a lip, a foot).
+// - bezier_chain_loop_points is for closed sections (extrude
+//   profiles): the last anchor must repeat the first, and the
+//   duplicated end point is dropped so the polygon has no
+//   zero-length closing edge.
+
+compound bezier2(p0: vec3, p1: vec3, p2: vec3, t: f32)
+    -> (p: vec3) {
+  let u = 1.0 - t;
+  return (p: p0 * (u * u) + p1 * (2.0 * u * t)
+              + p2 * (t * t));
+}
+
+compound bezier3(p0: vec3, p1: vec3, p2: vec3, p3: vec3,
+                 t: f32) -> (p: vec3) {
+  let u = 1.0 - t;
+  return (p: p0 * (u * u * u) + p1 * (3.0 * u * u * t)
+              + p2 * (3.0 * u * t * t) + p3 * (t * t * t));
+}
+
+compound bezier2_tangent(p0: vec3, p1: vec3, p2: vec3,
+                         t: f32) -> (d: vec3) {
+  return (d: (p1 - p0) * (2.0 * (1.0 - t))
+              + (p2 - p1) * (2.0 * t));
+}
+
+compound bezier3_tangent(p0: vec3, p1: vec3, p2: vec3,
+                         p3: vec3, t: f32) -> (d: vec3) {
+  let u = 1.0 - t;
+  return (d: (p1 - p0) * (3.0 * u * u)
+              + (p2 - p1) * (6.0 * u * t)
+              + (p3 - p2) * (3.0 * t * t));
+}
+
+compound bezier2_points(p0: vec3, p1: vec3, p2: vec3,
+                        n: f32) -> (points: vec3[]) {
+  require "n >= 1" n >= 1.0;
+  let points = collect i in range(n + 1.0) {
+    bezier2(p0, p1, p2, i / n).p
+  };
+  return (points: points);
+}
+
+compound bezier3_points(p0: vec3, p1: vec3, p2: vec3,
+                        p3: vec3, n: f32)
+    -> (points: vec3[]) {
+  require "n >= 1" n >= 1.0;
+  let points = collect i in range(n + 1.0) {
+    bezier3(p0, p1, p2, p3, i / n).p
+  };
+  return (points: points);
+}
+
+// Number of cubic segments in a chain control array,
+// require-checked. Shared by the chain samplers so the
+// 3k + 1 shape rule is stated once.
+compound bezier_chain_segments(ctrl: vec3[]) -> (k: f32) {
+  let len = array_len(ctrl);
+  require "chain needs at least 4 control points"
+    len >= 4.0;
+  require "chain control count is 3k + 1"
+    mod(len - 1.0, 3.0) == 0.0;
+  return (k: (len - 1.0) / 3.0);
+}
+
+// Piecewise cubic chain sampled at `per` segments per cubic.
+// Returns k * per + 1 points, joints included once. The final
+// point is the last anchor exactly (t = 1 on the last segment,
+// clamped segment index), not an extrapolation.
+compound bezier_chain_points(ctrl: vec3[], per: f32)
+    -> (points: vec3[]) {
+  require "per >= 1" per >= 1.0;
+  let k = bezier_chain_segments(ctrl).k;
+  let points = collect i in range(k * per + 1.0) {
+    let seg = min(floor(i / per), k - 1.0);
+    let t = (i - seg * per) / per;
+    let j = seg * 3.0;
+    bezier3(ctrl[j], ctrl[j + 1.0], ctrl[j + 2.0],
+            ctrl[j + 3.0], t).p
+  };
+  return (points: points);
+}
+
+// Closed-loop chain for extrude profiles: the last anchor
+// repeats the first; the sampled end point (== start) is
+// dropped, giving k * per polygon points.
+compound bezier_chain_loop_points(ctrl: vec3[], per: f32)
+    -> (points: vec3[]) {
+  require "per >= 1" per >= 1.0;
+  let k = bezier_chain_segments(ctrl).k;
+  require "loop chain closes (last anchor == first)"
+    length(ctrl[array_len(ctrl) - 1.0] - ctrl[0]) < 0.000001;
+  let points = collect i in range(k * per) {
+    let seg = floor(i / per);
+    let t = (i - seg * per) / per;
+    let j = seg * 3.0;
+    bezier3(ctrl[j], ctrl[j + 1.0], ctrl[j + 2.0],
+            ctrl[j + 3.0], t).p
+  };
+  return (points: points);
+}
+
+// Section-curve forms of the three generation operations.
+// The control points use each operation's profile convention:
+// lathe x = radius (>= 0), y = height; extrude x/z = profile
+// plane (y ignored), extruded along Y; sweep is a 3D path.
+// These are one-line compositions on purpose -- the value is
+// the naming and the shared sampling, not hidden machinery.
+compound bezier_chain_lathe(ctrl: vec3[], per: f32,
+                            segments: f32)
+    -> (parts: geometry) {
+  return (parts: geometry_lathe_profile(
+                   bezier_chain_points(ctrl, per).points,
+                   segments));
+}
+
+compound bezier_chain_extrude(ctrl: vec3[], per: f32,
+                              height: f32)
+    -> (parts: geometry) {
+  return (parts: geometry_extrude_profile(
+                   bezier_chain_loop_points(ctrl, per).points,
+                   height));
+}
+
+compound bezier_chain_sweep(ctrl: vec3[], per: f32,
+                            radius: f32, sides: f32)
+    -> (parts: geometry) {
+  return (parts: geometry_sweep_tube(
+                   bezier_chain_points(ctrl, per).points,
+                   radius, sides));
+}

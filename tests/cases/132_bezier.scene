@@ -1,0 +1,78 @@
+// Bezier section curves (v1.38, lib/bezier): analytic values
+// for point/tangent/sampling, and the lathe/extrude/sweep
+// section forms checked closed from the generated mesh.
+import "../../lib/bezier.scene";
+
+scene {
+  let q = bezier2(vec3(0.0, 0.0, 0.0), vec3(1.0, 2.0, 0.0),
+                  vec3(2.0, 0.0, 0.0), 0.5);
+  output q.p;
+  let qt = bezier2_tangent(vec3(0.0, 0.0, 0.0),
+                           vec3(1.0, 2.0, 0.0),
+                           vec3(2.0, 0.0, 0.0), 0.5);
+  output qt.d;
+
+  let c = bezier3(vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+                  vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0),
+                  0.5);
+  output c.p;
+  let ct = bezier3_tangent(vec3(0.0, 0.0, 0.0),
+                           vec3(0.0, 1.0, 0.0),
+                           vec3(1.0, 1.0, 0.0),
+                           vec3(1.0, 0.0, 0.0), 0.5);
+  output ct.d;
+  // Endpoints are the anchors exactly.
+  output bezier3(vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+                 vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0),
+                 1.0).p;
+
+  let pts = bezier3_points(vec3(0.0, 0.0, 0.0),
+                           vec3(0.0, 1.0, 0.0),
+                           vec3(1.0, 1.0, 0.0),
+                           vec3(1.0, 0.0, 0.0), 4.0).points;
+  output array_len(pts);
+  output pts[2];
+
+  // Two-segment chain: joint sampled once, ends exact.
+  let chain = [
+    vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0),
+    vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0),
+    vec3(1.0, 0.0 - 1.0, 0.0), vec3(2.0, 0.0 - 1.0, 0.0),
+    vec3(2.0, 0.0, 0.0),
+  ];
+  let cpts = bezier_chain_points(chain, 2.0).points;
+  output array_len(cpts);
+  output cpts[1];
+  output cpts[2];
+  output cpts[4];
+
+  // Closed loop in the x/z plane for extrusion: the repeated
+  // closing anchor is dropped from the polygon.
+  let loop = [
+    vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 1.0),
+    vec3(0.0 - 1.0, 0.0, 1.0), vec3(0.0 - 1.0, 0.0, 0.0),
+    vec3(0.0 - 1.0, 0.0, 0.0 - 1.0),
+    vec3(1.0, 0.0, 0.0 - 1.0), vec3(1.0, 0.0, 0.0),
+  ];
+  let lpts = bezier_chain_loop_points(loop, 4.0).points;
+  output array_len(lpts);
+  output lpts[0];
+
+  // Section forms: lathe profile, extruded loop, swept path.
+  let vase = bezier_chain_lathe(
+    [vec3(0.3, 0.0, 0.0), vec3(0.55, 0.1, 0.0),
+     vec3(0.55, 0.5, 0.0), vec3(0.25, 0.8, 0.0)],
+    8.0, 24.0).parts;
+  assert "bezier lathe closed" geometry_closed(vase);
+  assert "bezier lathe top"
+    abs(geometry_bounds_max(vase).y - 0.8) < 0.0001;
+  assert "bezier lathe volume" geometry_volume(vase) > 0.1;
+
+  let plate = bezier_chain_extrude(loop, 8.0, 0.2).parts;
+  assert "bezier extrude closed" geometry_closed(plate);
+  assert "bezier extrude height"
+    abs(geometry_bounds_max(plate).y - 0.1) < 0.0001;
+
+  let arch = bezier_chain_sweep(chain, 8.0, 0.05, 8.0).parts;
+  assert "bezier sweep closed" geometry_closed(arch);
+}

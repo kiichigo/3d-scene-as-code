@@ -3913,3 +3913,29 @@ Blinn-Phong、地面プレーン、透視投影カメラ自動フィット）を
   （zずれで IoU 1 のまま深度MAE=ずれ量、傾斜面の法線
   角度=傾斜角、同一形状で損失0、重なり無しの扱い、
   CLI --surface、宣言検証、縮小探索での膨らみ復元）。
+
+## v1.38 Bezier断面曲線（2026-12-12）
+
+- lib/bezier.scene 新規：bezier2/bezier3 の点・接線、
+  標本化（bezier2_points/bezier3_points、区分3次
+  チェーン bezier_chain_points、閉ループ
+  bezier_chain_loop_points）、断面形の生成操作
+  （bezier_chain_lathe/extrude/sweep）。新しい型は作らず
+  制御点は vec3/vec3[] のまま、既存の点列操作へ
+  標本化する lib 定型。チェーン制御点数 3k+1 と
+  ループ閉合は require。言語・組み込み・ランタイム
+  無変更。
+- 実例：examples/bezier_sections.scene（回転体・押し出し
+  輪郭・掃引アーチ、閉性 assert、レンダ目視確認済み）。
+  探索実例 examples/search_bezier.scene +
+  search_bezier.json（参照は search_bezier_target.scene）：
+  花瓶プロファイルの制御点6つまみを front+top
+  シルエットで探索、1,040評価・40.2秒
+  （中央値37.1ms/評価）、IoU 0.700→0.996。形は復元
+  したが制御点は参照と一致しない（シルエット等価は
+  制御多角形を一意に決めない）ことを search note に
+  記録。結果は既定値に焼き込み、結果JSONは
+  examples/search_bezier_result.json。
+- 検証追加：言語テスト 132_bezier（解析値：中点・接線・
+  標本数・継ぎ目・ループ終点除去、lathe/extrude/sweep
+  の閉性）で計321ケース。

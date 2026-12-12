@@ -1,0 +1,54 @@
+// Bezier control-point search candidate (v1.38): the same
+// vase family as examples/search_bezier_target.scene, with
+// six profile control-point coordinates exposed as scene
+// parameters. The declaration is examples/search_bezier.json:
+//
+//   python3 tools/search.py examples/search_bezier.json
+//
+// The objective is silhouette_loss (front + top orthographic
+// outlines vs the reference, tools/silhouette.py injected as
+// synthetic outputs by the search declaration). Defaults
+// below are the baked search result (see the "search" note);
+// the pre-search guess was r_base=0.45 c1_r=0.40
+// belly_r=0.38 belly_y=0.40 c2_r=0.30 r_neck=0.35.
+import "../lib/bezier.scene";
+
+scene(r_base: f32 = 0.305184 in [0.15, 0.5],
+      c1_r: f32 = 0.612611 in [0.3, 0.8],
+      belly_r: f32 = 0.466219 in [0.3, 0.75],
+      belly_y: f32 = 0.613689 in [0.35, 0.75],
+      c2_r: f32 = 0.350963 in [0.15, 0.6],
+      r_neck: f32 = 0.236189 in [0.1, 0.45]) {
+  note "search"
+    "random strategy seed=1 samples=400 starts=4 refine<=160/start, 1040 evaluations in 40.2s (37.1ms/eval median), objective silhouette_loss front+top at 96x96 in frame [-0.85,0,-0.85]..[0.85,1.25,0.85] vs search_bezier_target.scene; baked defaults r_base=0.305184 c1_r=0.612611 belly_r=0.466219 belly_y=0.613689 c2_r=0.350963 r_neck=0.236189, silhouette IoU 0.996 vs 0.700 at the pre-search guess. The shape is recovered but the control points are not the reference's (belly anchor y 0.61 vs 0.55): silhouette equivalence does not identify a unique control polygon";
+  note "search_bezier"
+    "profile control points tuned against the reference silhouette (front+top, tools/silhouette.py)";
+  note "view.camera"
+    "azimuth=26 elevation=14 distance=3.6 target=0,0.55,0";
+  note "view.sun"
+    "azimuth=-40 elevation=42 color=1.14,1.05,0.93 ambient=0.35,0.39,0.47 ground=0.3,0.28,0.25";
+  note "view.sky" "top=0.36,0.5,0.72 bottom=0.76,0.77,0.79";
+
+  let ctrl = [
+    vec3(r_base, 0.0, 0.0), vec3(c1_r, 0.04, 0.0),
+    vec3(c1_r, belly_y - 0.25, 0.0),
+    vec3(belly_r, belly_y, 0.0),
+    vec3(c2_r, belly_y + 0.23, 0.0),
+    vec3(r_neck, 0.92, 0.0), vec3(r_neck, 1.10, 0.0),
+  ];
+  let vase = geometry_material(
+    bezier_chain_lathe(ctrl, 10.0, 36.0).parts,
+    vec3(0.2, 0.36, 0.46), 1.0, 0.3);
+  geometry "bezier_vase_candidate" vase;
+
+  output "r_base" r_base;
+  output "c1_r" c1_r;
+  output "belly_r" belly_r;
+  output "belly_y" belly_y;
+  output "c2_r" c2_r;
+  output "r_neck" r_neck;
+
+  assert "candidate closed" geometry_closed(vase);
+  assert "profile radii positive"
+    r_base > 0.0 && belly_r > 0.0 && r_neck > 0.0;
+}

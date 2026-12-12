@@ -1,0 +1,146 @@
+{
+  "status": "feasible",
+  "scene": "examples/search_bezier.scene",
+  "strategy": {
+    "method": "random",
+    "seed": 1,
+    "samples": 400,
+    "starts": 4,
+    "refine_evaluations_per_start": 160,
+    "planned_max_evaluations": 1040
+  },
+  "best": {
+    "params": {
+      "belly_r": 0.46621948345935094,
+      "belly_y": 0.6136886655853065,
+      "c1_r": 0.6126112865300517,
+      "c2_r": 0.35096335055926375,
+      "r_base": 0.3051838537515727,
+      "r_neck": 0.23618924188416449
+    },
+    "objective": 0.0038967421831117566,
+    "total_violation": 0.0,
+    "constraints": [],
+    "assert_failures": 0
+  },
+  "top": [
+    {
+      "params": {
+        "belly_r": 0.46621948345935094,
+        "belly_y": 0.6136886655853065,
+        "c1_r": 0.6126112865300517,
+        "c2_r": 0.35096335055926375,
+        "r_base": 0.3051838537515727,
+        "r_neck": 0.23618924188416449
+      },
+      "objective": 0.0038967421831117566,
+      "total_violation": 0.0,
+      "constraints": [],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "belly_r": 0.46371948345935093,
+        "belly_y": 0.6136886655853065,
+        "c1_r": 0.6126112865300517,
+        "c2_r": 0.35096335055926375,
+        "r_base": 0.3051838537515727,
+        "r_neck": 0.23618924188416449
+      },
+      "objective": 0.0038984610237537964,
+      "total_violation": 0.0,
+      "constraints": [],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "belly_r": 0.46621948345935094,
+        "belly_y": 0.6111886655853066,
+        "c1_r": 0.6126112865300517,
+        "c2_r": 0.35096335055926375,
+        "r_base": 0.3051838537515727,
+        "r_neck": 0.23618924188416449
+      },
+      "objective": 0.0042243961804905306,
+      "total_violation": 0.0,
+      "constraints": [],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "belly_r": 0.46621948345935094,
+        "belly_y": 0.6136886655853065,
+        "c1_r": 0.6126112865300517,
+        "c2_r": 0.34846335055926375,
+        "r_base": 0.3051838537515727,
+        "r_neck": 0.23618924188416449
+      },
+      "objective": 0.0042243961804905306,
+      "total_violation": 0.0,
+      "constraints": [],
+      "assert_failures": 0
+    },
+    {
+      "params": {
+        "belly_r": 0.46621948345935094,
+        "belly_y": 0.6111886655853066,
+        "c1_r": 0.6126112865300517,
+        "c2_r": 0.35096335055926375,
+        "r_base": 0.3033088537515727,
+        "r_neck": 0.23618924188416449
+      },
+      "objective": 0.0045520501778693045,
+      "total_violation": 0.0,
+      "constraints": [],
+      "assert_failures": 0
+    }
+  ],
+  "evaluations": 1040,
+  "sample_evaluations": 400,
+  "refine_evaluations": 640,
+  "starts_used": 4,
+  "feasible_count": 1040,
+  "evaluation_errors": 0,
+  "elapsed_s": 38.582312198999716,
+  "eval_ms_median": 37.09801015999801,
+  "stop_reason": "random samples + 4-start coordinate refinement exhausted (4 start(s) hit the refine budget)",
+  "note": "bake best.params into the scene and keep the search conditions as note/assert",
+  "timing": {
+    "total_s": 40.21234350300074,
+    "compile_s": 0.8971982499988371,
+    "search_s": 39.3151452530019,
+    "evaluation_mode": "batch",
+    "batch_processes": 1,
+    "eval_ms_median": 37.09801015999801,
+    "eval_ms_mean": 37.082082981730586,
+    "eval_ms_p95": 38.9715151000928,
+    "eval_ms_max": 40.46936390004703,
+    "planned_evaluations": 1040,
+    "planned_is_max": true,
+    "estimate_s": 39.479128816396766,
+    "budget_s": 180,
+    "warnings": []
+  },
+  "silhouette": {
+    "target_scene": "examples/search_bezier_target.scene",
+    "views": [
+      "front",
+      "top"
+    ],
+    "resolution": 96,
+    "bounds": [
+      [
+        -0.85,
+        0.0,
+        -0.85
+      ],
+      [
+        0.85,
+        1.25,
+        0.85
+      ]
+    ],
+    "reference_triangles": 1512,
+    "setup_s": 0.7300714480006718
+  }
+}

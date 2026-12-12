@@ -1,0 +1,251 @@
+// Classic spiral staircase showcase (v1.41): the accumulated
+// modelling means pointed at one familiar object -- wedge
+// treads with generation-time wood grain, a streamlined
+// handrail swept along a Bezier chain that approximates the
+// helix (lib/bezier), turned balusters and an ornate central
+// newel (lathe profiles), a brass lower rail and stringer,
+// a volute entry curl, and a stone checker floor. Material
+// shader notes designate wood/stone patterns for the
+// playground; the renderer reads the generation-time colors,
+// the view notes, and nothing else.
+//
+//   python3 tools/render.py examples/classic_spiral_stairs.scene \
+//     --gi 16 --bloom 0.25
+import "../lib/bezier.scene";
+import "../lib/procedural.scene";
+
+// Bezier control chain for a helix: anchors every quarter
+// turn, controls offset along the helix tangent by a third
+// of the quarter-turn parameter step, so the cubic chain
+// tracks the true helix closely while staying a handful of
+// editable control points. y0 is the height at angle 0 and
+// dy is the rise per radian. Seven anchors = 1.5 turns.
+compound helix_bezier_ctrl(radius: f32, y0: f32, dy: f32)
+    -> (ctrl: vec3[]) {
+  let ctrl = collect j in range(19.0) {
+    let seg = floor(j / 3.0);
+    let role = mod(j, 3.0);
+    let k = if role == 2.0 { seg + 1.0 } else { seg };
+    let sign = if role == 1.0 { 1.0 }
+               else { if role == 2.0 { 0.0 - 1.0 } else { 0.0 } };
+    let a = k * pi * 0.5;
+    let anchor = vec3(radius * cos(a), y0 + dy * a,
+                      0.0 - radius * sin(a));
+    let tangent = vec3(0.0 - radius * sin(a), dy,
+                       0.0 - radius * cos(a));
+    anchor + tangent * (sign * pi / 6.0)
+  };
+  return (ctrl: ctrl);
+}
+
+scene {
+  note "classic_spiral_stairs"
+    "wedge treads, Bezier-swept handrail, turned balusters, ornate newel, stone checker floor (v1.41 showcase)";
+  note "view.camera"
+    "azimuth=38 elevation=16 distance=7.8 target=0,1.75,0";
+  note "view.sun"
+    "azimuth=-48 elevation=40 color=1.22,1.06,0.86 ambient=0.34,0.37,0.46 ground=0.30,0.26,0.21";
+  note "view.sky" "top=0.30,0.42,0.66 bottom=0.78,0.75,0.70";
+  note "stairs/treads" "material.shader"
+    "kind=wood freq=5 seed=7 dark=0.13,0.07,0.035 light=0.40,0.24,0.12";
+  note "floor" "material.shader"
+    "kind=stone scale=1.6 seed=4 dark=0.10,0.10,0.11 light=0.58,0.56,0.52";
+  note "surface.intent"
+    "smooth=stairs/handrail sharp=floor";
+
+  let steps = 18.0;
+  let riser = 0.18;
+  let total_h = steps * riser;          // 3.24
+  let da = 1.5 * tau / steps;           // 30 degrees
+  let outer_r = 1.38;
+  let inner_r = 0.24;
+  let rail_r = 1.26;
+  let rail_h = 0.92;
+
+  // --- wedge treads: sector profile extruded, wood grain
+  // evaluated at each tread center (generation-time texture)
+  let sector = collect k in range(10.0) {
+    let side = if k < 5.0 { 0.0 } else { 1.0 };
+    let idx = if k < 5.0 { k } else { 9.0 - k };
+    let ang = (idx / 4.0 - 0.5) * da * 1.06;
+    let r = if side == 0.0 { outer_r } else { inner_r };
+    vec3(r * cos(ang), 0.0, 0.0 - r * sin(ang))
+  };
+  let treads = collect i in range(steps) {
+    let a = i * da;
+    let top_y = (i + 1.0) * riser;
+    let center = vec3(0.82 * cos(a), top_y,
+                      0.0 - 0.82 * sin(a));
+    let grain = wood_factor(center * 1.4, 5.0, 7.0).v;
+    let tint = 0.88 + 0.24 * hash01(vec3(i, 0.0, 0.0), 11.0);
+    let color = color_lerp(vec3(0.13, 0.07, 0.035),
+                           vec3(0.40, 0.24, 0.12),
+                           grain).color * tint;
+    geometry_prefix_numbered(
+      geometry_material(
+        mat4_translation(vec3(0.0, top_y - 0.045, 0.0))
+          * mat4_rotation_y(a)
+          * geometry_extrude_profile(sector, 0.09),
+        color, 1.0, 0.42),
+      "stairs/treads/tread", i + 1.0)
+  };
+  // brass nosing strip on each tread's outer edge
+  let nosings = collect i in range(steps) {
+    let a = i * da;
+    let top_y = (i + 1.0) * riser;
+    let p0 = vec3((outer_r - 0.015) * cos(a - da * 0.5),
+                  top_y - 0.012,
+                  0.0 - (outer_r - 0.015) * sin(a - da * 0.5));
+    let p1 = vec3((outer_r - 0.015) * cos(a),
+                  top_y - 0.012,
+                  0.0 - (outer_r - 0.015) * sin(a));
+    let p2 = vec3((outer_r - 0.015) * cos(a + da * 0.5),
+                  top_y - 0.012,
+                  0.0 - (outer_r - 0.015) * sin(a + da * 0.5));
+    geometry_material(
+      geometry_sweep_tube([p0, p1, p2], 0.014, 8.0),
+      vec3(0.45, 0.32, 0.13), 1.0, 0.30)
+  };
+
+  // --- ornate central newel: lathe profile with plinth,
+  // collars and a ball finial above the top tread
+  let newel_profile = [
+    vec3(0.27, 0.00, 0.0), vec3(0.27, 0.10, 0.0),
+    vec3(0.21, 0.16, 0.0), vec3(0.155, 0.30, 0.0),
+    vec3(0.13, 0.55, 0.0), vec3(0.165, 0.62, 0.0),
+    vec3(0.165, 0.70, 0.0), vec3(0.12, 0.78, 0.0),
+    vec3(0.115, 1.55, 0.0), vec3(0.15, 1.63, 0.0),
+    vec3(0.15, 1.71, 0.0), vec3(0.11, 1.79, 0.0),
+    vec3(0.105, 2.55, 0.0), vec3(0.145, 2.63, 0.0),
+    vec3(0.145, 2.71, 0.0), vec3(0.105, 2.79, 0.0),
+    vec3(0.10, 3.30, 0.0), vec3(0.135, 3.38, 0.0),
+    vec3(0.135, 3.46, 0.0), vec3(0.085, 3.54, 0.0),
+    vec3(0.125, 3.66, 0.0), vec3(0.135, 3.78, 0.0),
+    vec3(0.09, 3.92, 0.0), vec3(0.0, 4.02, 0.0),
+  ];
+  let newel = geometry_prefix(
+    geometry_material(
+      geometry_lathe_profile(newel_profile, 40.0),
+      vec3(0.16, 0.09, 0.05), 1.0, 0.38),
+    "stairs/newel");
+  assert "newel closed" geometry_closed(newel);
+  assert "newel finial height"
+    abs(geometry_bounds_max(newel).y - 4.02) < 0.001;
+
+  // --- turned balusters, two per tread, dark bronze
+  let baluster_profile = [
+    vec3(0.030, 0.00, 0.0), vec3(0.034, 0.03, 0.0),
+    vec3(0.018, 0.08, 0.0), vec3(0.016, 0.22, 0.0),
+    vec3(0.034, 0.40, 0.0), vec3(0.038, 0.50, 0.0),
+    vec3(0.020, 0.64, 0.0), vec3(0.015, 0.78, 0.0),
+    vec3(0.028, 0.84, 0.0), vec3(0.028, 0.88, 0.0),
+    vec3(0.0, 0.90, 0.0),
+  ];
+  let baluster = geometry_lathe_profile(baluster_profile, 14.0);
+  let balusters = collect k in range(steps * 2.0) {
+    let i = floor(k / 2.0);
+    let frac = mod(k, 2.0) * 0.5 + 0.25;
+    let a = (i + frac) * da;
+    let base_y = (i + 1.0) * riser;
+    geometry_material(
+      mat4_translation(vec3(rail_r * cos(a), base_y,
+                            0.0 - rail_r * sin(a)))
+        * mat4_scale(vec3(1.0, 0.94, 1.0))
+        * baluster,
+      vec3(0.10, 0.09, 0.085), 1.0, 0.35)
+  };
+
+  // --- streamlined handrail: Bezier chain approximating the
+  // helix, swept as a tube; brass lower rail the same way
+  let dy = riser / da;
+  let rail_ctrl = helix_bezier_ctrl(
+    rail_r, riser + rail_h, dy).ctrl;
+  let handrail = geometry_prefix(
+    geometry_material(
+      bezier_chain_sweep(rail_ctrl, 16.0, 0.048, 14.0).parts,
+      vec3(0.20, 0.11, 0.055), 1.0, 0.34),
+    "stairs/handrail");
+  assert "handrail closed" geometry_closed(handrail);
+  assert "handrail reaches top"
+    geometry_bounds_max(handrail).y
+      > total_h + rail_h + riser;
+  let lower_ctrl = helix_bezier_ctrl(
+    rail_r, riser + rail_h - 0.46, dy).ctrl;
+  let lower_rail = geometry_material(
+    bezier_chain_sweep(lower_ctrl, 16.0, 0.016, 10.0).parts,
+    vec3(0.45, 0.32, 0.13), 1.0, 0.30);
+
+  // outer stringer under the tread edge, same Bezier helix
+  let stringer_ctrl = helix_bezier_ctrl(
+    outer_r - 0.06, riser - 0.17, dy).ctrl;
+  let stringer = geometry_material(
+    bezier_chain_sweep(stringer_ctrl, 16.0, 0.045, 12.0).parts,
+    vec3(0.12, 0.10, 0.09), 1.0, 0.45);
+
+  // --- volute entry curl: a flat Bezier spiral at the foot
+  // of the handrail, ending in a ball on a short post
+  let volute_ctrl = [
+    vec3(rail_r, riser + rail_h, 0.0),
+    vec3(rail_r + 0.42, riser + rail_h, 0.30),
+    vec3(rail_r + 0.55, riser + rail_h - 0.10, 0.78),
+    vec3(rail_r + 0.18, riser + rail_h - 0.22, 1.02),
+    vec3(rail_r - 0.18, riser + rail_h - 0.30, 0.86),
+    vec3(rail_r - 0.22, riser + rail_h - 0.34, 0.52),
+    vec3(rail_r + 0.02, riser + rail_h - 0.36, 0.40),
+  ];
+  let volute = geometry_material(
+    bezier_chain_sweep(volute_ctrl, 18.0, 0.046, 14.0).parts,
+    vec3(0.20, 0.11, 0.055), 1.0, 0.34);
+  let entry_post = geometry_material(
+    mat4_translation(vec3(rail_r + 0.02, 0.0, 0.40))
+      * geometry_lathe_profile([
+          vec3(0.11, 0.00, 0.0), vec3(0.11, 0.06, 0.0),
+          vec3(0.055, 0.14, 0.0), vec3(0.045, 0.55, 0.0),
+          vec3(0.075, 0.63, 0.0), vec3(0.075, 0.70, 0.0),
+          vec3(0.04, 0.76, 0.0), vec3(0.0, 0.80, 0.0),
+        ], 24.0),
+    vec3(0.16, 0.09, 0.05), 1.0, 0.38);
+  let entry_ball = geometry_material(
+    mat4_translation(vec3(rail_r + 0.02,
+                          riser + rail_h - 0.36, 0.40))
+      * geometry_sphere(0.085, 24.0, 16.0),
+    vec3(0.24, 0.13, 0.065), 1.0, 0.30);
+
+  // --- stone checker floor: tiles colored by stone_factor
+  let floor = collect k in range(100.0) {
+    let i = mod(k, 10.0);
+    let j = floor(k / 10.0);
+    let cx = (i - 4.5) * 0.46;
+    let cz = (j - 4.5) * 0.46;
+    let center = vec3(cx, 0.0, cz);
+    let dark_tile = mod(i + j, 2.0) < 1.0;
+    let base = if dark_tile {
+      vec3(0.20, 0.20, 0.21)
+    } else {
+      vec3(0.58, 0.56, 0.51)
+    };
+    let shade = 0.82 + 0.36 * stone_factor(center, 1.6, 4.0).v;
+    geometry_prefix(
+      geometry_material(
+        mat4_translation(vec3(cx, 0.0 - 0.035, cz))
+          * geometry_box(vec3(0.445, 0.07, 0.445)),
+        base * shade, 1.0, 0.62),
+      "floor")
+  };
+
+  let stairs = treads + nosings + newel + balusters
+    + handrail + lower_rail + stringer + volute
+    + entry_post + entry_ball;
+  assert "tread count"
+    geometry_count_path(stairs, "stairs/treads") > 0.0;
+  assert "material coverage"
+    geometry_unmaterialed_face_count(stairs) == 0.0;
+  assert "top tread height"
+    abs(geometry_bounds_max(treads).y - total_h) < 0.001;
+  assert "face budget" geometry_face_count(stairs) < 60000.0;
+  output "face_count" geometry_face_count(stairs);
+  output "total_h" total_h;
+
+  geometry "classic_spiral_stairs" stairs;
+  geometry "classic_spiral_floor" floor;
+}

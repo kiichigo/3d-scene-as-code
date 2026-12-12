@@ -829,7 +829,8 @@ assert "baluster count" instances_count_shape(s.parts, "baluster") == 26.0;
   変え、パスは保持する。グループ内だけの材質変更は
   `without_path` ＋ `rename(filter_path(...))` ＋ マージで書く。
 - パスの文法：形状名と同じ文字規則のセグメントを `/` でつないだ
-  文字列リテラルのみ（変数不可）。セグメントは数字始まり可
+  パスを指定する。リテラルのほか、let で束縛した path 値や
+  path 型の引数も使える（v0.52）。セグメントは数字始まり可
   （`"chair/2"` と直接書けるため）。空セグメント・先頭/末尾の
   `/`・空白はエラー。形状名自体には `/` を含められない。
 - ビュー側の扱い：色・材質と `--summary` の個数は形状名（最後の
@@ -860,6 +861,31 @@ assert "third chair replaced, identity kept"
 `instances_without_path(chairs, "chairs/chair3")` ＋
 `instances_prefix_numbered(placed_tall_chair(2.0).parts,
 "chairs/chair", 3.0)`（実例 `examples/chair_circle3.scene`）。
+
+**連番付き部品の隙間を測る**（実行例 [slat_gap.scene](examples/slat_gap.scene)）。
+`instances_prefix(board, "slat", i)` で番号を付け、移動・差し替えを
+済ませた集合 `finished` から実際に出力する部品を選ぶ。0始まりの
+4枚目は `"slat/3"` で、末尾の形状名を含む `slat/3/board` に一致する。
+`instances_prefix_numbered` なら `slat3` になるので区別する。
+
+```text
+let key = "slat/3";
+let a = instances_filter_path(finished, key);
+let b = instances_filter_path(finished, "slat/4");
+let valid = instances_count(a) == 1.0 && instances_count(b) == 1.0;
+assert "one board per path" valid;
+let gap = if valid {
+  geometry_distance(instances_to_geometry(a), instances_to_geometry(b))
+} else { 0.0 };
+assert "clearance" valid && gap >= 0.5;
+```
+
+この例は各板が単位箱1個で、中心間隔1.5、表面間の隙間0.5。
+片方でも空だと `geometry_distance` は **+inf** を返し、下限だけを
+比較すると誤って合格する。assert は失敗後も評価を続けるので、
+期待件数を確認し、両方が正しい場合だけ if で距離を測る。
+複数部品の組なら期待件数も合わせる。プロトタイプ形状を使う場合は
+両方の変換に同じ束縛表を渡す（`instances_to_geometry(a, table)`）。
 
 上書き時の注意（実験2で確認）：
 

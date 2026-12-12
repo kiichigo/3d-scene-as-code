@@ -1,0 +1,20 @@
+// Inspect the actual assembly after placement, not a rebuilt proxy.
+scene {
+  let row = collect i in range(5.0) {
+    instances_prefix(instances_one("board",
+      mat4_translation(vec3(i * 1.5, 0.0, 0.0))), "slat", i)
+  };
+  let finished = mat4_translation(vec3(2.0, 0.0, 0.0)) * row;
+  instance finished;
+
+  let key = "slat/3";
+  let a = instances_filter_path(finished, key);
+  let b = instances_filter_path(finished, "slat/4");
+  let valid = instances_count(a) == 1.0 && instances_count(b) == 1.0;
+  assert "one board per path" valid;
+  let gap = if valid {
+    geometry_distance(instances_to_geometry(a), instances_to_geometry(b))
+  } else { 0.0 };
+  assert "clearance" valid && gap >= 0.5;
+  output gap;
+}

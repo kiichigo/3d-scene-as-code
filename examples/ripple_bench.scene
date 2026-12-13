@@ -1,0 +1,12 @@
+scene(t: f32, count: i32 = 9 in [1, 200], gap: f32 = 0.12 in [0.02, 0.5], amplitude: f32 = 2.4 in [0.0, 4.0], phase: f32 = 0.0 in [0.0, 6.2832]) {
+  let n = f32(count);
+  let field_boxes = collect i in range(n*n) {
+    let x = mod(i,n) - (n - 1.0)*0.5;
+    let z = floor(i/n) - (n - 1.0)*0.5;
+    let wave = 0.5 + 0.5*cos(sqrt(x*x + z*z)*1.24 - phase - t);
+    let h = 0.5 + amplitude*wave;
+    instances_one("tile", mat4_translation(vec3(x*(1.0+gap),h*0.5,z*(1.0+gap))) * mat4_scale(vec3(1.0,h,1.0)))
+  };
+  assert "count" instances_count(field_boxes) == n*n;
+  instance field_boxes;
+}

@@ -828,7 +828,23 @@ static void emit_instance(const char *name, const float *m) {
     emit_instance_faces(name, m, 12);
 }
 
+#ifdef DCC_DIRECT_V1
+/* Borrowed wasm32 data. The host must consume synchronously, before
+ * arena_frame_reset. The original dcc_eval and main remain text APIs. */
+static int direct_output;
+static void direct_one(const char *, const float *);
+__attribute__((import_module("env"), import_name("dcc_instances_v1")))
+void host_instances(const void *items, int count, int stride);
+#endif
+
 void rt_instance(const char *name, const float *m) {
+#ifdef DCC_DIRECT_V1
+    if (direct_output) {
+        /* The standalone instance form has no path or material. */
+        direct_one(name, m);
+        return;
+    }
+#endif
     emit_instance(name, m);
 }
 
@@ -1529,7 +1545,26 @@ static void print_material_line(const char *keyword,
     printf("\n");
 }
 
+#ifdef DCC_DIRECT_V1
+_Static_assert(sizeof(RtInst) == 108 && __builtin_offsetof(RtInst, m) == 8 &&
+               __builtin_offsetof(RtInst, color) == 72 &&
+               __builtin_offsetof(RtInst, has_material) == 104, "instances v1 layout");
+
+static void direct_one(const char *name, const float *m) {
+    RtInst item = {0};
+    item.shape = name;
+    memcpy(item.m, m, sizeof(item.m));
+    host_instances(&item, 1, sizeof(item));
+}
+#endif
+
 void rt_instances_emit(RtInstances *a) {
+#ifdef DCC_DIRECT_V1
+    if (direct_output) {
+        if (a->count) host_instances(a->items, a->count, sizeof(RtInst));
+        return;
+    }
+#endif
     for (int i = 0; i < a->count; i++) {
         const RtInst *it = &a->items[i];
         if (!it->path) {
@@ -11657,6 +11692,16 @@ int dcc_eval(double t) {
     arena_frame_reset();
     return assert_failures ? 1 : 0;
 }
+
+#ifdef DCC_DIRECT_V1
+__attribute__((export_name("dcc_eval_direct_v1")))
+int dcc_eval_direct_v1(double t) {
+    direct_output = 1;
+    int status = dcc_eval(t);
+    direct_output = 0;
+    return status;
+}
+#endif
 
 /* Batch evaluation (v1.34): --batch keeps one process alive for
  * many evaluations. Protocol on stdin/stdout, one request per

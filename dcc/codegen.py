@@ -89,7 +89,9 @@ def f32_const(v: float) -> str:
         return f"0x{bits:016X}"
     if v32 == int(v32) and abs(v32) < 1e15:
         return f"{v32:.1f}"
-    s = format(v32, ".9g")
+    # LLVM 19 parses decimal constants as doubles before checking exact
+    # f32 representability. Round-trip the promoted value, not just f32.
+    s = format(v32, ".17g")
     # LLVM float literals need a decimal point, also in
     # exponent form ("1e-30" is rejected, "1.0e-30" is not);
     # found while verifying rt_fmodf extremes (v0.83).

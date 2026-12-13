@@ -1,0 +1,24 @@
+// node tests/direct_three.mjs build/direct_fixture.direct.wasm
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+import {threeFrame, disposeThreeFrame} from '../tools/wasm/direct_three.mjs';
+const require = createRequire(import.meta.url);
+const T = require('three');
+const {directImports, directFrame} = require('../tools/wasm/direct.js');
+const {frame, sink} = directFrame();
+let e;
+const env = {...directImports(() => e.memory, sink), host_write(){}, host_exit(){throw Error();}};
+e = (await WebAssembly.instantiate(fs.readFileSync(process.argv[2]), {env})).instance.exports;
+assert.equal(e.dcc_eval_direct_v1(0), 0);
+const group = threeFrame(T, frame);
+const wall = group.getObjectByName('wall');
+assert.equal(wall.geometry.attributes.uv.count, wall.geometry.attributes.position.count);
+assert.ok(wall.geometry.userData.paths.every(p => p === 'wall/top'));
+assert.equal(wall.material[0].color.r, .25);
+assert.ok(group.getObjectByName('panel'));
+assert.equal(group.getObjectByName('hidden'), undefined);
+assert.equal(group.children.find(o=>o.isInstancedMesh).count, 1);
+for (const v of wall.geometry.attributes.normal.array) assert.ok(Number.isFinite(v));
+disposeThreeFrame(group);
+console.log('Three.js adapter OK');

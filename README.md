@@ -595,6 +595,7 @@ python3 dcc.py run examples/pendulum.scene --frames 96 --dt 0.0416667
 # スライダー等を自動生成し、変更のたびにブラウザ内でWasm評価
 # して等角投影プレビューを描く（WebGPU非対応時はCanvas 2D）。
 # 外部リクエストなしで file:// のまま開ける
+# 直接参照版は --direct を追加（DESIGN.md「WASM 直接参照 v1」参照）。
 python3 tools/wasm/playground.py examples/scene_params.scene
 # -> build/scene_params_playground.html（-o で出力先変更可）
 

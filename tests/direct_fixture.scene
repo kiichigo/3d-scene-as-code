@@ -1,0 +1,12 @@
+scene {
+  let panel = geometry_prefix(geometry_material(
+    geometry_box(vec3(1.0, 2.0, 0.5)), vec3(0.25, 0.5, 1.0), 1.0, 0.5), "wall/top");
+  geometry "wall" geometry_uv_planar(panel, 2.0);
+  geometry "empty" geometry_empty();
+  instance instances_one_material("tile", mat4_identity(),
+    vec3(1.0, 0.5, 0.0), 1.0, 0.25);
+  let table = prototypes_bind_paint(prototypes_empty(), "panel", panel, "wall");
+  let bound = prototypes_bind(table, "hidden", geometry_empty());
+  let items = instances_one("panel", mat4_identity()) + instances_one("hidden", mat4_identity());
+  instanced items with bound;
+}

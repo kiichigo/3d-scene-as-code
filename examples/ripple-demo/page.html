@@ -1,0 +1,11 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ripple — 波紋</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:#f9faf7;color:#193635}main{display:grid;grid-template-columns:1fr 320px;min-height:100svh}section{position:relative;min-width:0;background:#e7e5de}canvas{position:absolute;width:100%;height:100%;cursor:grab}header,footer{position:absolute;left:5%;pointer-events:none}header{top:5%}footer{bottom:4%;font-size:12px}aside{padding:36px 26px;align-self:center}small,output,#stats{font:12px monospace;letter-spacing:.04em}small{color:#29726c}h1{font:500 44px Georgia;margin:6px 0}h2{font-size:19px;margin:0 0 18px}label{display:block;margin:17px 0}output{float:right;font-size:14px}input{display:block;width:100%;accent-color:#14776f;margin:8px 0;height:22px}button{border:none;border-radius:9px;background:#e2e9e6;color:inherit;font:inherit;padding:12px;cursor:pointer}nav{display:flex;gap:8px}nav button{flex:1}#play{background:#146960;color:white}#stats{margin-top:24px;border-top:1px solid #cedad4;padding-top:14px;line-height:1.95;white-space:pre}#error{color:#942b20}#palette{display:flex;gap:12px;margin:12px 0 24px}#palette button{border-radius:100%;width:30px;height:30px}button[aria-pressed=true]{outline:2px solid #213b39;outline-offset:3px}
+@media(max-width:760px){main{display:block}section{height:45svh;min-height:280px;position:sticky;top:0;z-index:2}aside{padding:18px 24px}h1{font-size:28px}h2{display:none}label{margin:8px 0}input{margin:3px 0}#palette{margin:12px 0}small{font-size:10px}footer{font-size:10px}}
+section{position:sticky;top:0;height:100svh}@media(max-width:760px){section{height:46svh}}
+</style>
+<main><section><canvas></canvas><header><small>3D SCENE AS CODE</small><h1>Ripple</h1></header><footer>ドラッグで回転　ピンチ・ホイールで拡大</footer></section>
+<aside><h2>波紋をつくる</h2><div id="error"></div><div id="params"></div>
+<div id="palette"></div><nav><button id="play">▶ 再生</button><button id="reset">初期化</button></nav>
+</aside></main>
+<script>/*BUNDLE*/</script></html>

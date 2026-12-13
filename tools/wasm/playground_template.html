@@ -170,6 +170,8 @@
  * createWebGpuRenderer) are exported for the Node test harness;
  * DOM wiring only runs in a browser.
  */
+__DIRECT_JS__
+const DIRECT_MODE = __DIRECT_MODE__;
 const WASM_B64 = __WASM_B64__;
 const SCENE_NAME = __SCENE_NAME_JSON__;
 /* Material shader designations (v1.21 wood, v1.35 scene-side
@@ -1406,8 +1408,13 @@ async function initPlayground() {
   class ExitError extends Error {
     constructor(code) { super('exit ' + code); this.code = code; }
   }
+  let snapshot;
   const imports = {
     env: {
+      ...(DIRECT_MODE ? directImports(() => memory, {
+        instances: batch => snapshot.sink.instances(batch),
+        geometry: mesh => snapshot.sink.geometry(mesh),
+      }) : {}),
       host_write(fd, ptr, len) {
         const chunk = new Uint8Array(memory.buffer, ptr, len).slice();
         if (fd === 2) stderrChunks.push(chunk);
@@ -1495,7 +1502,10 @@ async function initPlayground() {
     const t0 = performance.now();
     let code;
     try {
-      code = e.dcc_eval(state.time);
+      if (DIRECT_MODE) {
+        snapshot = directFrame();
+        code = e.dcc_eval_direct_v1(state.time);
+      } else code = e.dcc_eval(state.time);
     } catch (err) {
       statusEl.textContent = '評価中に終了: ' + err.message;
       statusEl.classList.add('bad');
@@ -1506,13 +1516,14 @@ async function initPlayground() {
     const ms = performance.now() - t0;
     const stderr = decodeChunks(stderrChunks);
     state.parsed = parseOutput(decodeChunks(stdoutChunks));
+    if (DIRECT_MODE) Object.assign(state.parsed, snapshot.frame);
     redraw();
     const parsed = state.parsed;
     const geoFaces = parsed.geometries
       .reduce((s, g) => s + g.faces.length, 0);
     const fails = parsed.assertFails.length
       + parsed.requireFails.length;
-    statusEl.textContent =
+    statusEl.textContent = (DIRECT_MODE ? 'Direct v1  ' : '') +
       `t=${formatValue(state.time)}  評価 ${ms.toFixed(1)} ms  ` +
       `instance ${parsed.instances.length}  ` +
       `geometry面 ${geoFaces}  ` +

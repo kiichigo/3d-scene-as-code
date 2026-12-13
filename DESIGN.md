@@ -7790,3 +7790,50 @@ LLM向けには絵ではなく、決まった光源方向のセットで
 - 常駐WebGPUプレビュー（PR #1済み、VM内SwiftShaderで実測）
   を計測の実行基盤にする。視点・光源だけ変える再描画は安い
 - 計測結果は名前付きoutputと同格に扱い、assertと探索に接続
+
+## WASM 直接参照 v1（試験運用）
+
+`python3 tools/wasm/playground.py examples/ripple_bench.scene --direct`
+で直接参照版の単一HTMLを生成する。既定のCLI、通常のWASMビルド、
+および直接参照版モジュールの `dcc_eval` はテキスト出力のまま。
+直接参照版は `build/<名前>.direct.wasm` に分け、追加のenv importsを要求する。
+HTMLの出力先を分ける場合は -o を使う。
+
+`build_wasm(..., direct=True)` で生成したモジュールを使う最小例。
+direct.js は通常の script として読み込むか CommonJS 経由で使う。
+host_write、host_exit は既存のホストが用意する。
+
+```js
+let e, snapshot;
+const callbacks = directImports(() => e.memory, {
+  instances: batch => snapshot.sink.instances(batch),
+  geometry: mesh => snapshot.sink.geometry(mesh),
+});
+const result = await WebAssembly.instantiate(bytes, {
+  env: { host_write, host_exit, ...callbacks }
+});
+e = result.instance.exports;
+snapshot = directFrame(); // 毎評価、新規作成
+if (e.dcc_eval_direct_v1(0) !== 0) throw Error("scene failed");
+const frame = snapshot.frame;
+```
+
+- 同期・再入不可。コールバックの配列、名前取得関数は呼び出し中のみ有効。
+  次のemitでもmemory.growが起こり得る。例外で中断したモジュールは再生成する。
+  描画後も使う値はコピーする。directFrame は再描画可能な所有コピーを作る。
+  直接転送する場合は sink を自作し、batch.data の
+  i * batch.stride + batch.matrixOffset から16個のf32を列優先で読む。
+- instances はshape、path、材質（RGB、opacity、roughness、発光RGB）を持つ。
+  geometry は頂点、三角形インデックス、任意のUV、材質表、由来パス表と面ごとの
+  スロットを持つ。prototype は直後のバッチ限定。空の束縛は要素を抑制する。
+  法線は評価結果に無く、WebGPU は面から、Three.js は computeVertexNormals
+  で生成する。Three.js の既定表示は flatShading。UVとパスは保持するが、
+  自動テクスチャ割り当ては行わない。
+- WebGPU と Canvas は従来の描画経路を共有。assert、note、output、splat は
+  host_write で受け取る。Three.js は別途 direct_three.mjs から
+  threeFrame(THREE, frame) で Group を作り、交換時に disposeThreeFrame(group)
+  を呼ぶ。色未指定は白。splat、手続き材質、シーン固有の照明は対象外。
+  Three.js 自体は同梱しない。既存プレイグラウンドの描画先は WebGPU / Canvas。
+- 検証は python3 tests/test_wasm_direct.py。続いて three@0.180.0 が
+  Node から解決できる環境で node tests/direct_three.mjs build/direct_fixture.direct.wasm。
+  通常経路は tests/test_wasm.py と tests/test_playground.py で確認する。

@@ -70,7 +70,7 @@ def scene_material_shaders(scene_path):
 
 
 def generate(scene_path, out_html, title=None, include_source=True,
-             material_shader_cfgs=None):
+             material_shader_cfgs=None, direct=False):
     """Build the scene's wasm module and write the playground HTML.
     material_shader_cfgs: None reads the scene's material.shader
     notes, a list designates exactly those (empty = none).
@@ -78,9 +78,11 @@ def generate(scene_path, out_html, title=None, include_source=True,
     name = os.path.splitext(os.path.basename(scene_path))[0]
     build_dir = os.path.join(ROOT, "build")
     os.makedirs(build_dir, exist_ok=True)
-    wasm_path = os.path.join(build_dir, name + ".wasm")
+    artifact = name + (".direct" if direct else "")
+    wasm_path = os.path.join(build_dir, artifact + ".wasm")
     build_wasm.build_wasm(
-        scene_path, wasm_path, os.path.join(build_dir, "wasm-" + name))
+        scene_path, wasm_path, os.path.join(build_dir, "wasm-" + artifact),
+        direct=direct)
     with open(wasm_path, "rb") as f:
         wasm = f.read()
     b64 = base64.b64encode(wasm).decode("ascii")
@@ -97,7 +99,11 @@ def generate(scene_path, out_html, title=None, include_source=True,
         page = f.read()
     if material_shader_cfgs is None:
         material_shader_cfgs = scene_material_shaders(scene_path)
+    with open(os.path.join(WASM_DIR, "direct.js"), encoding="utf-8") as f:
+        direct_js = f.read() if direct else ""
     replacements = {
+        "__DIRECT_JS__": direct_js,
+        "__DIRECT_MODE__": json.dumps(direct),
         "__TITLE__": html.escape(
             title or f"{name} — llvm-dcc playground"),
         "__SCENE_NAME__": html.escape(os.path.basename(scene_path)),
@@ -131,6 +137,8 @@ def main(argv):
     parser.add_argument("-o", "--output",
                         help="output HTML "
                              "(default build/<scene>_playground.html)")
+    parser.add_argument("--direct", action="store_true",
+                        help="read instances and meshes via WASM memory callbacks")
     parser.add_argument("--title", help="page title")
     parser.add_argument("--no-source", action="store_true",
                         help="do not embed the scene source text")
@@ -170,7 +178,7 @@ def main(argv):
         html_size, wasm_size = generate(
             args.scene, out, title=args.title,
             include_source=not args.no_source,
-            material_shader_cfgs=cfgs)
+            material_shader_cfgs=cfgs, direct=args.direct)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

@@ -33,7 +33,7 @@ def run(cmd, **kw):
     return r
 
 
-def build_wasm(scene_path, out_wasm, workdir):
+def build_wasm(scene_path, out_wasm, workdir, *, direct=False):
     # dcc.py (driver) shadows the dcc/ package name; load by path.
     import importlib.util
     spec = importlib.util.spec_from_file_location(
@@ -65,6 +65,8 @@ def build_wasm(scene_path, out_wasm, workdir):
               "-I", os.path.join(WASM_DIR, "include"),
               "-fno-builtin", "-Wall", "-Wextra", "-Wno-unused-parameter",
               "-c"]
+    if direct:
+        cflags.append("-DDCC_DIRECT_V1")
     run([clang] + cflags + [os.path.join(ROOT, "runtime", "runtime.c"),
                             "-o", runtime_obj])
     run([clang] + cflags + [os.path.join(WASM_DIR, "shim.c"),

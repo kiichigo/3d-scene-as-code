@@ -1,0 +1,184 @@
+// KASANE 02. Lengths in metres, angles in radians, tabletop at Y=0.
+// Import paths assume the delivered scene-authoring-lab/lamp layout.
+import "../../lib/parts.scene";
+import "../../lib/paint.scene";
+
+compound round_span(a: vec3, b: vec3, radius: f32, color: vec3,
+                    roughness: f32) -> (g: geometry, len: f32, frame: mat4) {
+  let core = cylinder_between(a, b, radius, 14);
+  return (g: geometry_material(core.parts, color, 1.0, roughness),
+          len: core.len, frame: core.frame);
+}
+
+// A pivot collar and two flush screw heads share the same transverse axis.
+compound hinge(p: vec3, axis: vec3, r: f32, width: f32,
+               sea: vec3, brass: vec3) -> (g: geometry) {
+  let collar = round_span(p - axis * (width * 0.5), p + axis * (width * 0.5),
+                          r, sea, 0.32);
+  let pin = round_span(p - axis * (width * 0.5 + 0.002),
+                       p + axis * (width * 0.5 + 0.002),
+                       r * 0.53, brass, 0.21);
+  return (g: collar.g + pin.g);
+}
+
+compound arm(a: vec3, b: vec3, axis: vec3, offset: f32, rail_r: f32,
+             sea: vec3, brass: vec3) -> (g: geometry) {
+  let rails = collect i in range(2) {
+    let delta = axis * (offset * (f32(i) * 2.0 - 1.0));
+    round_span(a + delta, b + delta, rail_r, sea, 0.30).g
+  };
+  let tie_center = a + (b - a) * 0.42;
+  let tie = round_span(tie_center - axis * offset,
+                       tie_center + axis * offset, 0.005, brass, 0.21);
+  return (g: rails + tie.g);
+}
+
+compound head(pivot: vec3, target: vec3, sea: vec3, brass: vec3,
+              light_on: bool)
+    -> (shell: geometry, mount: geometry, lens: geometry, optical: mat4, aperture: vec3) {
+  let optical = mat4_look_at(pivot, target, vec3(0.0, 1.0, 0.0));
+  // Local +Y of revolve geometry maps to optical +Z.
+  let form = optical * mat4_rotation_x(pi * 0.5);
+  let hood_form = form * mat4_translation(vec3(0.0, 0.045, 0.0));
+  let shade_profile = [
+    vec3(0.024, 0.012, 0.0),
+    vec3(0.030, 0.017, 0.0),
+    vec3(0.033, 0.026, 0.0),
+    vec3(0.046, 0.055, 0.0),
+    vec3(0.068, 0.093, 0.0),
+    vec3(0.083, 0.118, 0.0),
+    vec3(0.087, 0.130, 0.0),
+    vec3(0.087, 0.134, 0.0)
+  ];
+  let shell_raw = geometry_lathe_shell(shade_profile, 48, 0.003);
+  let painted = geometry_material(shell_raw, sea, 1.0, 0.27);
+  let lined = paint_geometry_path(painted, "inner",
+                vec3(0.85, 0.77, 0.62), 1.0, 0.53).parts;
+  let rim = mat4_translation(vec3(0.0, 0.132, 0.0))
+          * geometry_torus(0.085, 0.0024, 48, 8);
+  let puck = mat4_translation(vec3(0.0, 0.034, 0.0))
+           * geometry_cylinder(0.024, 0.068, 28);
+  let aperture = pivot + transform_dir(optical, vec3(0.0, 0.0, 0.175));
+  let lens_disk = mat4_translation(vec3(0.0, 0.108, 0.0))
+                * geometry_cylinder(0.066, 0.0035, 40);
+  let emi = if light_on { vec3(32.0, 21.5, 12.5) } else { vec3(0.0, 0.0, 0.0) };
+  let diffuser = geometry_material(lens_disk, vec3(0.69, 0.57, 0.38),
+                                   1.0, 0.68, emi);
+  return (shell: hood_form * (lined + geometry_material(rim, brass, 1.0, 0.18)),
+          mount: form * geometry_material(puck, sea, 1.0, 0.32),
+          lens: hood_form * diffuser, optical: optical, aperture: aperture);
+}
+
+scene(t: f32,
+      swing: bool = true,
+      reach: f32 = 0.25 in [0.0, 1.0],
+      yaw_trim: f32 = 0.0 in [-0.12, 0.12],
+      shoulder_trim: f32 = 0.0 in [-0.10, 0.10],
+      elbow_trim: f32 = 0.0 in [-0.10, 0.10],
+      target_offset: vec3 = vec3(0.0, 0.0, 0.0),
+      light_on: bool = true,
+      guide: bool = false) {
+  note "view.camera" "azimuth=32 elevation=28 distance=1.52 target=0,0.13,0.06";
+  note "view.sun" "azimuth=-45 elevation=52 color=0.70,0.76,0.88 ambient=0.12,0.14,0.18 ground=0.09,0.08,0.07";
+  note "view.sky" "top=0.07,0.097,0.12 bottom=0.18,0.22,0.25";
+  let sea = vec3(0.018, 0.176, 0.165);
+  let brass = vec3(0.72, 0.39, 0.13);
+  let black = vec3(0.023, 0.032, 0.034);
+  let base_origin = vec3(-0.30, 0.0, -0.055);
+  let x = if swing { (1.0 - cos(t * tau / 4.0)) * 0.5 } else { reach };
+  let yaw = lerp(0.28, 0.95, x) + yaw_trim;
+  let shoulder = lerp(1.37, 0.94, x) + shoulder_trim;
+  let elbow = lerp(-0.14, 0.24, x) + elbow_trim;
+  let forward = vec3(cos(yaw), 0.0, sin(yaw));
+  let side = vec3(0.0 - sin(yaw), 0.0, cos(yaw));
+  let up = vec3(0.0, 1.0, 0.0);
+  let a = base_origin + up * 0.093;
+  let b = a + (forward * cos(shoulder) + up * sin(shoulder)) * 0.290;
+  let c = b + (forward * cos(elbow) + up * sin(elbow)) * 0.268;
+  let target = vec3(lerp(0.125, -0.030, x) + target_offset.x,
+                    0.0, lerp(-0.105, 0.285, x) + target_offset.z);
+
+  let base_profile = [
+    vec3(0.079, 0.0, 0.0), vec3(0.084, 0.004, 0.0),
+    vec3(0.084, 0.013, 0.0), vec3(0.077, 0.023, 0.0),
+    vec3(0.059, 0.030, 0.0), vec3(0.035, 0.034, 0.0)
+  ];
+  let foot = mat4_translation(base_origin)
+    * geometry_material(geometry_lathe_profile(base_profile, 48), black, 1.0, 0.51);
+  let inlay = mat4_translation(base_origin + up * 0.012)
+    * geometry_material(geometry_torus(0.083, 0.0015, 48, 8), brass, 1.0, 0.22);
+  let plinth = round_span(base_origin + up * 0.032,
+                          a, 0.022, sea, 0.33).g;
+  let switch_pos = base_origin + vec3(0.040, 0.026, 0.026);
+  let switch = round_span(switch_pos, switch_pos + up * 0.008, 0.013,
+                         brass, 0.25).g;
+  let base = foot + plinth + inlay + switch;
+  let arm1 = arm(a, b, side, 0.027, 0.009, sea, brass).g;
+  let arm2 = arm(b, c, side, 0.009, 0.0068, sea, brass).g;
+  let joint_a = hinge(a, side, 0.019, 0.066, sea, brass).g;
+  let joint_b = hinge(b, side, 0.022, 0.068, sea, brass).g;
+  let joint_c = hinge(c, side, 0.018, 0.047, sea, brass).g;
+  let joints = joint_a + joint_b + joint_c;
+  let h = head(c, target, sea, brass, light_on);
+
+  let desk_geom = mat4_translation(vec3(0.0, -0.022, 0.06))
+    * geometry_rounded_box(vec3(1.04, 0.044, 0.74), 0.013, 3);
+  let desk = geometry_material(desk_geom, vec3(0.245, 0.171, 0.107), 1.0, 0.60);
+  let cast_dir = transform_dir(h.optical, vec3(0.0, 0.0, 1.0));
+  let distance = geometry_raycast_distance(desk, h.aperture, cast_dir);
+  let impact = h.aperture + cast_dir * distance;
+
+  // Clearances: surfaces on the finished meshes, not just bounding boxes.
+  let shade_arm = geometry_distance(h.shell, arm1);
+  let shade_desk = geometry_distance(h.shell, desk);
+  let upper_base = geometry_distance(arm2, base);
+  let moving_desk = geometry_distance(arm1 + arm2 + joints, desk);
+  let base_desk = geometry_distance(foot, desk);
+  let arm_gap = geometry_distance(arm1, arm2);
+  let shade_upper_gap = geometry_distance(h.shell, arm2);
+
+  assert "base contact, no float" base_desk < 0.00001
+      && abs(geometry_bounds_min(foot).y - geometry_bounds_max(desk).y) < 0.00001;
+  assert "lower span fixed 290 mm" abs(length(b - a) - 0.290) < 0.00002;
+  assert "upper span fixed 268 mm" abs(length(c - b) - 0.268) < 0.00002;
+  assert "both ends of both arms meet assigned hinges"
+      geometry_distance(arm1, joint_a) < 0.00001 && geometry_distance(arm1, joint_b) < 0.00001
+      && geometry_distance(arm2, joint_b) < 0.00001 && geometry_distance(arm2, joint_c) < 0.00001;
+  assert "head mount connects joint and shade"
+      geometry_distance(h.mount, joint_c) < 0.00001 && geometry_distance(h.mount, h.shell) < 0.00001;
+  assert "fork rails clear one another" arm_gap > 0.001;
+  assert "shade clears upper arm beyond its fitting" shade_upper_gap > 0.005;
+  assert "not folded back into itself" dot(normalize(b - a), normalize(c - b)) > 0.035;
+  assert "shade clears lower arm" shade_arm > 0.015;
+  assert "shade clears worktop" shade_desk > 0.115;
+  assert "upper arm clears base" upper_base > 0.18;
+  assert "moving mechanism clears tabletop" moving_desk > 0.058;
+  assert "target remains on tabletop" abs(target.x) < 0.49
+      && target.z > -0.28 && target.z < 0.40;
+  assert "optical axis hits requested point" cast_dir.y < 0.0 &&
+      distance > 0.10 && length(impact - target) < 0.0001;
+
+  geometry "desk" desk;
+  geometry "lamp.base" base;
+  geometry "lamp.lower_arm" arm1;
+  geometry "lamp.upper_arm" arm2;
+  geometry "lamp.joints" joints;
+  geometry "lamp.shade" h.shell + h.mount;
+  geometry "lamp.lens" h.lens;
+  let ring = mat4_translation(impact + up * 0.0025)
+           * geometry_torus(0.047, 0.0018, 40, 6);
+  let marker = if guide {
+    geometry_material(ring, vec3(0.92, 0.61, 0.22), 1.0, 0.40,
+                      vec3(0.30, 0.12, 0.03))
+  } else { geometry_empty() };
+  geometry "diagnostic.aim_marker" marker;
+
+  output impact;
+  output length(impact - target);
+  output shade_arm;
+  output shade_desk;
+  output upper_base;
+  output moving_desk;
+  output arm_gap;
+  output shade_upper_gap;
+}

@@ -9,6 +9,7 @@ LLMが使う前提のDCC試作。型付きポートを持つコンパウンド�
 著者向け仕様は [SPEC.md](SPEC.md)、設計判断は [DESIGN.md](DESIGN.md)、
 検証と改善の履歴は [CHANGES.md](CHANGES.md)、
 記述しやすさの実験記録は [EXPERIMENTS.md](EXPERIMENTS.md)。
+Dot（つむぎ）の[木製ベンチと可動ライトの制作レポート・実行例](examples/dot/)も参照。
 
 ## 現在地（v1.44、2026-12-12）
 

@@ -1,0 +1,150 @@
+// Fieldwork / 公園ベンチ  •  metres, +Z = front
+// Run in the v1.44 checkout with LLVM_BIN set. No engine changes.
+import "../../lib/parts.scene";
+
+compound plank(center: vec3, size: vec3, color: vec3) -> (parts: geometry) {
+  return (parts: mat4_translation(center) *
+    geometry_material(geometry_rounded_box(size, 0.007, 3.0), color, 1.0, 0.56));
+}
+
+compound iron_box(center: vec3, size: vec3, radius: f32, color: vec3)
+    -> (parts: geometry) {
+  return (parts: mat4_translation(center) *
+    geometry_material(geometry_rounded_box(size, radius, 3.0), color, 1.0, 0.32));
+}
+
+compound bent_side(x: f32, back_frame: mat4, iron: vec3)
+    -> (parts: geometry, rail: geometry, support: geometry, pads: geometry) {
+  let front_pad = iron_box(vec3(x, 0.010, 0.225),
+    vec3(0.102, 0.020, 0.104), 0.008, iron).parts;
+  let back_pad = iron_box(vec3(x, 0.010, -0.220),
+    vec3(0.102, 0.020, 0.104), 0.008, iron).parts;
+  let pads = geometry_prefix(front_pad, "front_pad") +
+    geometry_prefix(back_pad, "rear_pad");
+  let rail = iron_box(vec3(x, 0.386, 0.0), vec3(0.055, 0.056, 0.510),
+    0.006, iron).parts;
+  let front_leg = cylinder_between_painted(vec3(x, 0.013, 0.225),
+    vec3(x, 0.397, 0.185), 0.027, 20.0, iron, 0.31).parts;
+  let rear_leg = cylinder_between_painted(vec3(x, 0.013, -0.220),
+    vec3(x, 0.405, -0.211), 0.027, 20.0, iron, 0.31).parts;
+  // Sharing the back datum keeps the boards and their supports aligned.
+  let upright = back_frame * iron_box(vec3(x, 0.084, -0.027),
+    vec3(0.052, 0.450, 0.044), 0.008, iron).parts;
+  let arm_path = [
+    vec3(x, 0.400, 0.183), vec3(x, 0.479, 0.184),
+    vec3(x, 0.569, 0.176), vec3(x, 0.627, 0.150),
+    vec3(x, 0.653, 0.113), vec3(x, 0.662, 0.065),
+    vec3(x, 0.665, -0.010), vec3(x, 0.660, -0.092),
+    vec3(x, 0.645, -0.169), vec3(x, 0.625, -0.252),
+  ];
+  let arm = geometry_material(geometry_sweep_tube(arm_path, 0.023, 20.0),
+    iron, 1.0, 0.30);
+  require "front leg meets foot" geometry_distance(front_leg, front_pad) < 0.001;
+  require "rear leg meets foot" geometry_distance(rear_leg, back_pad) < 0.001;
+  require "front leg meets rail" geometry_distance(front_leg, rail) < 0.001;
+  require "rear leg meets rail" geometry_distance(rear_leg, rail) < 0.001;
+  require "arm front meets front leg/rail" geometry_distance(arm, front_leg + rail) < 0.001;
+  require "arm rear meets back support" geometry_distance(arm, upright) < 0.001;
+  require "back support meets underframe" geometry_distance(upright, rear_leg + rail) < 0.001;
+  return (parts: pads + geometry_prefix(front_leg, "front_leg") +
+      geometry_prefix(rear_leg, "rear_leg") + geometry_prefix(rail, "seat_rail") +
+      geometry_prefix(upright, "back_upright") + geometry_prefix(arm, "arm"),
+    rail: rail, support: upright, pads: pads);
+}
+
+compound seat_board(width: f32, i: f32) -> (parts: geometry) {
+  let z = (i - 2.0) * 0.096;
+  let c = vec3(0.38 + 0.017 * i, 0.177 + 0.008 * i, 0.068 + 0.003 * i);
+  return (parts: plank(vec3(0.0, 0.432, z),
+    vec3(width, 0.040, 0.085), c).parts);
+}
+
+compound back_board(width: f32, i: f32, datum: mat4) -> (parts: geometry) {
+  let y = i * 0.084;
+  let c = vec3(0.39 + 0.023 * i, 0.181 + 0.009 * i, 0.071 + 0.003 * i);
+  return (parts: datum * plank(vec3(0.0, y, 0.0),
+    vec3(width, 0.071, 0.031), c).parts);
+}
+
+scene(width: f32 = 1.76 in [1.20, 2.20], studio: bool = false) {
+  note "title" "Fieldwork / Walnut slats and dark green cast frame";
+  note "view.sun" "azimuth=-40 elevation=48 color=1.15,1.03,0.87 ambient=0.39,0.44,0.46";
+  let iron = vec3(0.057, 0.115, 0.096);
+  let fastener = vec3(0.42, 0.36, 0.25);
+  let x = width * 0.5 - 0.125;
+  let back_frame = mat4_translation(vec3(0.0, 0.533, -0.215)) *
+    mat4_rotation_x(-0.17);
+  let left = bent_side(-x, back_frame, iron);
+  let right = bent_side(x, back_frame, iron);
+
+  let seat = collect i in range(5.0) {
+    geometry_prefix_numbered(seat_board(width, i).parts, "seat/slat", i)
+  };
+  let back = collect i in range(4.0) {
+    geometry_prefix_numbered(back_board(width, i, back_frame).parts, "back/slat", i)
+  };
+  let seat_bolts = collect i in range(5.0) {
+    let z = (i - 2.0) * 0.096;
+    let a = cylinder_between_painted(vec3(-x, 0.450, z),
+      vec3(-x, 0.453, z), 0.007, 16.0, fastener, 0.44).parts;
+    let b = mat4_translation(vec3(2.0 * x, 0.0, 0.0)) * a;
+    a + b
+  };
+  let back_bolts = back_frame * collect i in range(4.0) {
+    let y = i * 0.084;
+    let a = cylinder_between_painted(vec3(-x, y, 0.014),
+      vec3(-x, y, 0.017), 0.007, 16.0, fastener, 0.44).parts;
+    let b = mat4_translation(vec3(2.0 * x, 0.0, 0.0)) * a;
+    a + b
+  };
+  let crossbar = cylinder_between_painted(vec3(-x, 0.382, -0.065),
+    vec3(x, 0.382, -0.065), 0.018, 20.0, iron, 0.40).parts;
+  let bench = seat + back + geometry_prefix(left.parts, "frame/left") +
+    geometry_prefix(right.parts, "frame/right") + geometry_prefix(crossbar, "crossbar") +
+    geometry_prefix(seat_bolts, "seat_fasteners") +
+    geometry_prefix(back_bolts, "back_fasteners");
+
+  let low = geometry_bounds_min(bench);
+  let high = geometry_bounds_max(bench);
+  assert "requested width within 1 mm" abs(high.x - low.x - width) < 0.001;
+  assert "each pair of pads at ground" abs(geometry_bounds_min(left.pads).y) < 0.0001 &&
+    abs(geometry_bounds_min(right.pads).y) < 0.0001;
+  assert "no part below grade" low.y > -0.0001;
+  assert "seat height 452 mm" abs(geometry_bounds_max(seat).y - 0.452) < 0.0001;
+  assert "tie bar connected to both rails" geometry_distance(crossbar, left.rail) < 0.001 &&
+    geometry_distance(crossbar, right.rail) < 0.001;
+  assert "seat and back do not clash" geometry_distance(seat, back) > 0.020;
+  assert "all triangles have materials" geometry_unmaterialed_face_count(bench) == 0.0;
+  for i in range(5.0) {
+    let board = seat_board(width, i).parts;
+    assert "selected seat board exists" geometry_face_count(board) > 0.0;
+    assert "seat slat contacts both rails" geometry_distance(board, left.rail) < 0.001 &&
+      geometry_distance(board, right.rail) < 0.001;
+  }
+  for i in range(4.0) {
+    let board = back_board(width, i, back_frame).parts;
+    assert "selected back board exists" geometry_face_count(board) > 0.0;
+    assert "back slat contacts both uprights" geometry_distance(board, left.support) < 0.001 &&
+      geometry_distance(board, right.support) < 0.001;
+  }
+  for i in range(4.0) {
+    let gap = geometry_distance(seat_board(width, i).parts,
+      seat_board(width, i + 1.0).parts);
+    assert "seat slat gap is 11 mm" abs(gap - 0.011) < 0.001;
+  }
+  for i in range(3.0) {
+    let gap = geometry_distance(back_board(width, i, back_frame).parts,
+      back_board(width, i + 1.0, back_frame).parts);
+    assert "back slat gap is 13 mm" abs(gap - 0.013) < 0.001;
+  }
+  // Optional neutral matte stage; excluded from the bench's bounds and assertions.
+  let stage = if studio {
+    mat4_translation(vec3(0.0, -0.04, 0.0)) *
+      geometry_material(geometry_box(vec3(18.0, 0.08, 18.0)),
+        vec3(0.43, 0.44, 0.425), 1.0, 0.95)
+  } else { geometry_empty() };
+  geometry "bench" bench;
+  geometry "studio_stage" stage;
+  output high - low;
+  output geometry_distance(seat, back);
+}

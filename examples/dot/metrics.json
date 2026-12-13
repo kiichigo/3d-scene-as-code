@@ -1,0 +1,84 @@
+{
+  "frames": 41,
+  "assertions_passed": 574,
+  "assertions_failed": 0,
+  "selected_poses": [
+    {
+      "frame": 0,
+      "time": 0.0,
+      "hit": [
+        0.124999993,
+        -1.49011612e-08,
+        -0.104999997
+      ],
+      "hit_error": 1.66600049e-08,
+      "shade_lower": 0.244576842,
+      "shade_desk": 0.140877426,
+      "upper_base": 0.279839605,
+      "moving_desk": 0.0744763687,
+      "arm_fork": 0.00232152967,
+      "shade_upper": 0.0488381572
+    },
+    {
+      "frame": 10,
+      "time": 1.0,
+      "hit": [
+        0.0474999994,
+        0.0,
+        0.0899999961
+      ],
+      "hit_error": 0.0,
+      "shade_lower": 0.210623384,
+      "shade_desk": 0.177925438,
+      "upper_base": 0.275807083,
+      "moving_desk": 0.0744763762,
+      "arm_fork": 0.00242311065,
+      "shade_upper": 0.0458748639
+    },
+    {
+      "frame": 20,
+      "time": 2.0,
+      "hit": [
+        -0.0300000012,
+        -1.49011612e-08,
+        0.284999996
+      ],
+      "hit_error": 1.49011612e-08,
+      "shade_lower": 0.195744067,
+      "shade_desk": 0.207009733,
+      "upper_base": 0.273253649,
+      "moving_desk": 0.0744763762,
+      "arm_fork": 0.00220002187,
+      "shade_upper": 0.0430073254
+    }
+  ],
+  "min_clearance_mm": {
+    "shade_lower": 195.744067,
+    "shade_desk": 140.877426,
+    "upper_base": 273.253649,
+    "moving_desk": 74.47636870000001,
+    "arm_fork": 2.19998392,
+    "shade_upper": 43.0073254
+  },
+  "max_ray_error_mm": 2.10734239e-05,
+  "luminance_comparison": {
+    "aim_pixel": [
+      371,
+      324
+    ],
+    "side_px": 21,
+    "local_srgb_code_luma_on": 157.09,
+    "local_srgb_code_luma_off": 92.29,
+    "image_srgb_code_luma_on": 101.74,
+    "image_srgb_code_luma_off": 98.1
+  },
+  "render_seconds": {
+    "A": 23.02755588399998,
+    "B": 20.298510512000007,
+    "C": 21.42096588900006,
+    "B-unlit": 16.67093325999997
+  },
+  "animation_render_seconds": 57.42916002400011,
+  "animation_render_frames": 20,
+  "elapsed_s": 257
+}

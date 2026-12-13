@@ -7372,7 +7372,29 @@ static void print_geometry_body(RtGeometry *a, const char *prefix) {
     }
 }
 
+#ifdef DCC_DIRECT_V1
+_Static_assert(sizeof(RtMaterial) == 8 * sizeof(float), "materials v1 layout");
+__attribute__((import_module("env"), import_name("dcc_geometry_v1")))
+void host_geometry(const char *name, int nv, const float *xyz, const float *uv,
+                   int nf, const int *indices, int nm, const RtMaterial *materials,
+                   const int *face_mat, int np, const char **paths,
+                   const int *face_path, int prototype, const char *paint);
+
+static void direct_geometry(RtGeometry *g, const char *name, int prototype,
+                            const char *paint) {
+    host_geometry(name, g->vcount, g->verts, g->has_uv ? g->uvs : NULL,
+                  g->fcount, g->faces, g->mcount, g->materials, g->face_mat,
+                  g->pcount, g->paths, g->face_path, prototype, paint);
+}
+#endif
+
 void rt_geometry_emit(RtGeometry *a, const char *name) {
+#ifdef DCC_DIRECT_V1
+    if (direct_output) {
+        direct_geometry(a, name, 0, NULL);
+        return;
+    }
+#endif
     if (!values_only)
         printf("geometry %s %d %d\n", name ? name : "(none)",
                a->vcount, a->fcount);
@@ -7438,6 +7460,37 @@ void rt_instanced_emit(RtInstances *a, RtPrototypes *table) {
             continue; /* suppressed by empty binding */
         nelem++;
     }
+#ifdef DCC_DIRECT_V1
+    if (direct_output) {
+        if (!nelem) return;
+        /* Keep table scope local to this one callback. Compact only
+         * when empty bindings suppress some of the input elements. */
+        for (int i = 0; i < table->count; i++) {
+            RtGeometry *g = table->items[i].geom;
+            if (!g->fcount) continue;
+            for (int j = 0; j < a->count; j++) {
+                const char *shape = a->items[j].shape;
+                if (shape && strcmp(shape, table->items[i].shape) == 0) {
+                    direct_geometry(g, shape, 1, table->items[i].paint_path);
+                    break;
+                }
+            }
+        }
+        RtInst *items = a->items;
+        if (nelem != a->count) {
+            items = arena_alloc(sizeof(RtInst) * (size_t)nelem);
+            int j = 0;
+            for (int i = 0; i < a->count; i++) {
+                const char *shape = a->items[i].shape;
+                int at = shape ? prototypes_find(table, shape) : -1;
+                if (at < 0 || table->items[at].geom->fcount)
+                    items[j++] = a->items[i];
+            }
+        }
+        host_instances(items, nelem, sizeof(RtInst));
+        return;
+    }
+#endif
     if (!values_only) printf("instanced %d %d\n", nproto, nelem);
     for (int i = 0; i < table->count; i++) {
         RtGeometry *g = table->items[i].geom;

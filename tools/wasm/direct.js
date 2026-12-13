@@ -15,6 +15,21 @@ function directImports(memory, sink) {
     };
   }
   return {
+    dcc_geometry_v1(name, nv, xyz, uv, nf, indices, nm, materials, slots,
+                    np, paths, groups, prototype, paint) {
+      const buffer = memory().buffer;
+      const str = strings(buffer);
+      sink.geometry({
+        name: str(name >>> 0), prototype: !!prototype, paint: str(paint >>> 0),
+        positions: new Float32Array(buffer, xyz >>> 0, nv * 3),
+        uv: uv ? new Float32Array(buffer, uv >>> 0, nv * 2) : null,
+        indices: new Uint32Array(buffer, indices >>> 0, nf * 3),
+        materials: new Float32Array(buffer, materials >>> 0, nm * 8),
+        slots: new Int32Array(buffer, slots >>> 0, nf),
+        paths: Array.from(new Uint32Array(buffer, paths >>> 0, np), str),
+        groups: new Int32Array(buffer, groups >>> 0, nf),
+      });
+    },
     dcc_instances_v1(ptr, count, stride) {
       const buffer = memory().buffer;
       const word = stride / 4;

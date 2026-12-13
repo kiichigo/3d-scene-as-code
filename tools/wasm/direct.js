@@ -46,4 +46,48 @@ function directImports(memory, sink) {
     },
   };
 }
-if (typeof module !== 'undefined') module.exports = { directImports };
+
+// Owned snapshot for viewers that redraw after evaluation. Numeric data is
+// copied once here because the arena and even memory.buffer may be replaced.
+function directFrame() {
+  const frame = {instances: [], geometries: [], prototypes: [], expandedFaces: 0};
+  const bindings = new Map();
+  const sink = {
+    geometry(g) {
+      const geo = {
+        name: g.name, paint: g.paint, paths: g.paths,
+        positions: g.positions.slice(), indices: g.indices.slice(),
+        uv: g.uv && g.uv.slice(), materials: [], verts: [], faces: [],
+      };
+      for (let i = 0; i < geo.positions.length; i += 3)
+        geo.verts.push(geo.positions.subarray(i, i + 3));
+      for (let i = 0; i < g.materials.length; i += 8)
+        geo.materials.push(Array.from(g.materials.subarray(i, i + 8)));
+      for (let i = 0; i < g.slots.length; ++i)
+        geo.faces.push({idx: Array.from(g.indices.subarray(i*3, i*3+3)),
+                        slot: g.slots[i], pathSlot: g.groups[i]});
+      if (g.prototype) {
+        geo.shape = g.name;
+        bindings.set(g.name, geo);
+        frame.prototypes.push(geo);
+      } else frame.geometries.push(geo);
+    },
+    instances(batch) {
+      for (let i = 0; i < batch.count; ++i) {
+        const start = i * batch.stride + batch.matrixOffset;
+        const shape = batch.shape(i), path = batch.path(i);
+        const material = batch.material(i);
+        const prototype = bindings.get(shape) || null;
+        if (prototype) frame.expandedFaces += prototype.faces.length;
+        frame.instances.push({
+          name: path ? path + '/' + shape : shape, shape, path,
+          m: batch.data.slice(start, start + 16),
+          material: material && Array.from(material), prototype,
+        });
+      }
+      bindings.clear();
+    },
+  };
+  return {frame, sink};
+}
+if (typeof module !== 'undefined') module.exports = {directImports, directFrame};

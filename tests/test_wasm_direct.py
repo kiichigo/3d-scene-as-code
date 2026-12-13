@@ -7,6 +7,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/wasm'))
 from build_wasm import build_wasm
+import playground
 
 
 def main():
@@ -18,6 +19,10 @@ def main():
             build_wasm(str(ROOT / src), str(wasm), work, direct=True)
             files.append(wasm)
         subprocess.run(['node', ROOT / 'tests/direct.cjs', *files], check=True)
+        page = Path(work) / 'direct.html'
+        playground.generate(str(ROOT / 'tests/direct_fixture.scene'), str(page),
+                            direct=True, material_shader_cfgs=[])
+        subprocess.run(['node', ROOT / 'tests/direct_view.cjs', page], check=True)
 
 
 if __name__ == '__main__':

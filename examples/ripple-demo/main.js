@@ -26,10 +26,10 @@ async function init(){
  sun.position.set(-9,14,5);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024)
  sun.shadow.normalBias=.015;sun.shadow.bias=-.00015
  world.add(sun,new T.HemisphereLight(0xe2f2ff,0xded7cb,.44))
- const plane=new T.Mesh(new T.PlaneGeometry(400,400),new T.MeshStandardMaterial({color:0xd1cec3,roughness:.91}))
+ const plane=new T.Mesh(new T.PlaneGeometry(1200,1200),new T.MeshStandardMaterial({color:0xd1cec3,roughness:.91}))
  plane.rotation.x=-Math.PI/2;plane.receiveShadow=true;world.add(plane)
  let dirty=true,draw=true,play=false,t=0,prev=0,pal=0
- const fields=[['一辺の個数',1,24,1,9],['間隔',.02,.5,.01,.12],['波の高さ',0,4,.05,2.4],['位相',0,6.28,.01,0]]
+ const fields=[['一辺の個数',1,200,1,9],['間隔',.02,.5,.01,.12],['波の高さ',0,4,.05,2.4],['位相',0,6.28,.01,0]]
  const sliders=fields.map(([name,min,max,step,value])=>{
  const label=document.createElement('label')
  label.innerHTML=name+'<output>'+value+'</output><input type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'">'
@@ -53,11 +53,11 @@ async function init(){
  control.addEventListener('change',()=>draw=true)
  new ResizeObserver(()=>{draw=true}).observe(canvas)
  const matrix=new T.Matrix4()
- const height=new T.InstancedBufferAttribute(new Float32Array(576),1).setUsage(T.DynamicDrawUsage)
+ const height=new T.InstancedBufferAttribute(new Float32Array(40000),1).setUsage(T.DynamicDrawUsage)
  const geo=new T.BoxGeometry()
  geo.setAttribute('tileHeight',height)
  const uni={amp:{value:1},low:{value:new T.Color()},mid:{value:new T.Color()},high:{value:new T.Color()}}
- const fast=new T.InstancedMesh(geo,new T.MeshStandardMaterial({metalness:.28,roughness:.27}),576)
+ const fast=new T.InstancedMesh(geo,new T.MeshStandardMaterial({metalness:.28,roughness:.27}),40000)
  fast.customDepthMaterial=new T.MeshDepthMaterial({depthPacking:T.RGBADepthPacking})
  for(const m of [fast.material,fast.customDepthMaterial]){
    m.onBeforeCompile=shader=>{

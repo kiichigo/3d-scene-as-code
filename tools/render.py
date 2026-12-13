@@ -470,7 +470,7 @@ def parse_output(text):
     return instances, geometries
 
 
-def build_triangles(instances, geometries, texture_wrap_u=False):
+def build_triangles(instances, geometries, texture_wrap_u=False, flat_paths=()):
     """Flatten everything to triangles with per-vertex normals,
     per-triangle linear colors, opacities, roughnesses and
     emissive colors (v0.57), plus per-vertex UVs, texture-set
@@ -497,7 +497,7 @@ def build_triangles(instances, geometries, texture_wrap_u=False):
                  opacity=1.0, roughness=DEFAULT_ROUGHNESS,
                  emissive=(0.0, 0.0, 0.0), uvs=None,
                  vertex_normals=None, tex_set=-1,
-                 alpha_mode=ALPHA_OPAQUE, alpha_cutoff=0.5):
+                 alpha_mode=ALPHA_OPAQUE, alpha_cutoff=0.5, flat=None):
         # color / emissive / opacity / roughness: scalar-per-mesh
         # values, or per-face arrays (colors/emissives (m,3),
         # opacities/roughnesses (m,)) for geometry materials
@@ -515,13 +515,18 @@ def build_triangles(instances, geometries, texture_wrap_u=False):
             if smooth:
                 vn = np.zeros_like(verts)
                 for c in range(3):
-                    np.add.at(vn, faces[:, c], fn)
+                    if flat is None:
+                        np.add.at(vn, faces[:, c], fn)
+                    else:
+                        np.add.at(vn, faces[~flat, c], fn[~flat])
                 vn /= np.maximum(
                     np.linalg.norm(vn, axis=1, keepdims=True), 1e-20)
                 n = np.stack([vn[faces[:, 0]], vn[faces[:, 1]],
                               vn[faces[:, 2]]], axis=1)
             else:
                 n = np.repeat(fn[:, None, :], 3, axis=1)
+            if flat is not None:
+                n[flat] = fn[flat, None, :]
         tris.append(np.stack([v0, v1, v2], axis=1))
         normals.append(n)
         if uvs is not None:
@@ -596,6 +601,12 @@ def build_triangles(instances, geometries, texture_wrap_u=False):
                      alpha_mode=shading["alpha_mode"],
                      alpha_cutoff=shading["alpha_cutoff"])
             continue
+        flat = None
+        if flat_paths:
+            paths = geo[7] if len(geo) > 7 else [name] * len(faces)
+            flat = np.array([any(path == prefix or path.startswith(prefix + "/")
+                                 for prefix in flat_paths)
+                             if path else False for path in paths], dtype=bool)
         materials = geo[3] if len(geo) > 3 else []
         face_mats = geo[4] if len(geo) > 4 else None
         if materials and face_mats is not None:
@@ -619,10 +630,10 @@ def build_triangles(instances, geometries, texture_wrap_u=False):
             add_mesh(verts, faces, face_colors, smooth=True,
                      opacity=face_opacities,
                      roughness=face_roughnesses,
-                     emissive=face_emissives)
+                     emissive=face_emissives, flat=flat)
         else:
             add_mesh(verts, faces, srgb_to_linear(shape_color(name)),
-                     smooth=True)
+                     smooth=True, flat=flat)
     if not tris:
         return (np.empty((0, 3, 3)), np.empty((0, 3, 3)),
                 np.empty((0, 3)), np.empty(0), np.empty(0),
@@ -1362,11 +1373,12 @@ def render(instances, geometries, width, height, ss, azimuth, elevation,
            distance, fov_deg, use_ground, use_shadow, gi_samples=0,
            bloom=0.0, bloom_threshold=1.0, bloom_radius=16.0,
            texture_sets=(), texture_wrap_u=False, target=None,
-           lighting=DEFAULT_LIGHTING):
+           lighting=DEFAULT_LIGHTING, flat_paths=()):
     (tris, tri_normals, tri_colors, tri_opacity,
      tri_roughness, tri_emissive, tri_uvs, tri_tex,
      tri_alpha_mode, tri_alpha_cutoff) = build_triangles(
-         instances, geometries, texture_wrap_u=texture_wrap_u)
+         instances, geometries, texture_wrap_u=texture_wrap_u,
+         flat_paths=flat_paths)
     if len(tris) == 0:
         raise ValueError("no instances or geometry in scene output")
     pts = tris.reshape(-1, 3)
@@ -1968,6 +1980,8 @@ def main(argv):
                     help="time budget; exceeding it is a warning "
                          "in the stderr time-report line, not "
                          "an error (v1.31)")
+    ap.add_argument("--flat-path", action="append", default=[],
+                    help="shade scene faces at this provenance path or below as flat; repeatable")
     ap.add_argument("--no-view-notes", action="store_true",
                     help="ignore the scene's view.camera / view.sun "
                     "/ view.sky notes (v1.23); fixed defaults "
@@ -2067,7 +2081,7 @@ def main(argv):
                      texture_wrap_u=args.texture_wrap_u,
                      target=target if target is not None
                      else cam.get("target"),
-                     lighting=lighting_from_view(view))
+                     lighting=lighting_from_view(view), flat_paths=args.flat_path)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

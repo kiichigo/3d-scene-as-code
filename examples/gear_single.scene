@@ -1,0 +1,51 @@
+// A 24-tooth spur gear study. Nine rings form the bore, faces and tooth wall.
+// The involute flanks use a 20-degree pressure angle. The root transition and
+// small chamfer are visual approximations.
+scene {
+  let teeth = 24;
+  let per_tooth = 24;
+  let samples = teeth * per_tooth;
+  let pitch = 0.60;
+  let base = pitch * cos(pi / 9.0);
+  let tip = 0.65;
+  let root = 0.5375;
+  let bore = 0.19;
+  let pitch_t = tan(pi / 9.0);
+  let tip_t = sqrt((tip / base) * (tip / base) - 1.0);
+  let half_base = pi / (2.0 * teeth) + pitch_t - atan2(pitch_t, 1.0);
+
+  let points = collect index in range((samples + 1.0) * 9.0) {
+    let ring = floor(index / (samples + 1.0));
+    let column = mod(index, samples + 1.0);
+    let sample = mod(column, samples);
+    let tooth = floor(sample / per_tooth);
+    let k = mod(sample, per_tooth);
+    let t = tip_t * min(1.0, max(0.0, if k < 12.0 { (k - 3.0) / 7.0 } else { (17.0 - k) / 6.0 }));
+    let flank = half_base - t + atan2(t, 1.0);
+    let angle = (tooth + 0.5) * tau / teeth +
+      (if k < 3.0 { -pi / teeth + k * (pi / teeth - half_base) / 3.0 }
+       else { if k < 11.0 { -flank }
+       else { if k < 18.0 { flank }
+       else { half_base + (k - 17.0) * (pi / teeth - half_base) / 6.0 } } });
+    let edge = if k < 3.0 || k >= 18.0 { root } else { base * sqrt(1.0 + t*t) };
+    // Outer wall, top chamfer and face, bore, bottom face and chamfer.
+    let heights = [-0.052, 0.052, 0.060, 0.060, 0.052, -0.052, -0.060, -0.060, -0.052];
+    let radii = [edge, edge, edge - 0.008, bore + 0.008, bore, bore,
+                 bore + 0.008, edge - 0.008, edge];
+    let height = heights[i32(ring)];
+    let r = radii[i32(ring)];
+    vec3(r*cos(angle), height, r*sin(angle))
+  };
+  let bands = collect band in range(8.0) {
+    let vertices = collect column in range(2.0 * (samples + 1.0)) {
+      points[i32(band * (samples + 1.0) + column)]
+    };
+    let strip = geometry_grid(vertices, i32(samples + 1.0), 2);
+    if band == 2.0 || band == 6.0 { geometry_prefix(strip, "flat") }
+    else { strip }
+  };
+  let gear = geometry_weld(bands, 0.00001);
+  assert "closed gear" geometry_closed(gear);
+  assert "outward winding" geometry_volume(gear) > 0.0;
+  geometry "gear" geometry_material(gear, vec3(0.64, 0.37, 0.12), 1.0, 0.29);
+}
